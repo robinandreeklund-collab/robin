@@ -55,6 +55,16 @@ ffmpeg -i private\lp\robin_1024--d14.mp4 -r 25 -an private\robin_rorelse.mp4
 .venv\Scripts\python.exe run_demo.py --video private\robin_rorelse.mp4 --audio private\rost.wav --name robin_foto
 ```
 
+**Bättre: egen tomgångsrörelse** ([`idle_motion.py`](idle_motion.py)). Ingen annans video behövs. Skriptet
+genererar lugna huvudrörelser (mjuka svängningar, högst `--amp` grader, standard 2,5) och blinkningar
+(ca 0,2 s, var 2:a–6:e sekund, ibland dubbla) genom LivePortraits retargeting. 20 s tar ca 1,5 min.
+
+```powershell
+.venv\Scripts\python.exe idle_motion.py private\robin_1024.jpg private\robin_tomgang.mp4 --seconds 20
+.venv\Scripts\python.exe run_demo.py --video private\robin_tomgang.mp4 --audio private\rost.wav --name robin_tomgang
+```
+
+Om exempelvideon ovan:
 - `--animation_region pose` tar bara huvudrörelsen. Exempelvideornas miner är överdrivna (himlande ögon och
   grimaser), så uttrycken lämnas kvar. Det betyder också att **blinkningar saknas**.
 - [`run_liveportrait.py`](run_liveportrait.py) kör LivePortrait utan MIOpen (samma batchnorm-fel) och med
