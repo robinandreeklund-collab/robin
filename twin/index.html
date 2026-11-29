@@ -48,6 +48,11 @@ const img = new Image();
 img.src = window.TWIN_IMAGE || 'photo.jpg';
 await img.decode();
 
+let teethImg = null;
+if (window.TWIN_TEETH || model.teeth) {
+  teethImg = new Image(); teethImg.src = window.TWIN_TEETH || 'teeth.png';
+  try { await teethImg.decode(); } catch (e) { teethImg = null; }
+}
 const N = model.x.length, W = model.W, H = model.H, F = model.face, I = model.idx;
 const rx = Float32Array.from(model.x), ry = Float32Array.from(model.y), rd = Float32Array.from(model.d);
 const wHead = model.wHead, wJaw = model.wJaw, wMouth = model.wMouth, wBrow = model.wBrow, wBody = model.wBody;
@@ -66,10 +71,25 @@ const VS = `attribute vec2 aPos; attribute vec2 aUV; uniform vec4 uView; varying
   void main(){ vUV = aUV; vPos = aPos; vec2 p = aPos * uView.xy + uView.zw; gl_Position = vec4(p.x, -p.y, 0., 1.); }`;
 const pTex = prog(VS, `precision mediump float; varying vec2 vUV; uniform sampler2D uTex;
   void main(){ gl_FragColor = texture2D(uTex, vUV); }`);
+const pTeeth = prog(VS, `precision mediump float; varying vec2 vUV; varying vec2 vPos; uniform sampler2D uTex;
+  uniform vec2 uC; uniform vec2 uR; uniform float uShade;
+  void main(){ vec4 c = texture2D(uTex, vUV); vec2 q = (vPos - uC) / uR;
+    float sh = mix(1.0, 0.55, clamp(abs(q.x), 0., 1.)) * uShade; // mörkare mot mungiporna
+    gl_FragColor = vec4(mix(vec3(0.12, 0.04, 0.045), c.rgb, sh), c.a); }`);
 const pCol = prog(VS, `precision mediump float; varying vec2 vPos; uniform vec3 uCol; uniform vec3 uCol2;
   uniform vec2 uC; uniform vec2 uR; void main(){ vec2 q = (vPos - uC) / uR; float t = clamp(length(q), 0., 1.);
   gl_FragColor = vec4(mix(uCol, uCol2, t), 1.); }`);
 
+function makeTex(im) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  return t; }
+const teethTex = teethImg && model.teeth ? makeTex(teethImg) : null;
+const teethUV = (() => { if (!teethTex) return null; const T = model.teeth, a = [];
+  for (let k = 0; k < T.up.length - 1; k++) { const u1 = T.up[k], u2 = T.up[k+1], l1 = T.lo[k], l2 = T.lo[k+1];
+    a.push(u1[0]/T.w, u1[1]/T.h, u2[0]/T.w, u2[1]/T.h, l1[0]/T.w, l1[1]/T.h, u2[0]/T.w, u2[1]/T.h, l2[0]/T.w, l2[1]/T.h, l1[0]/T.w, l1[1]/T.h); }
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(a), gl.STATIC_DRAW); return b; })();
+const teethPosBuf = gl.createBuffer();
 const tex = gl.createTexture();
 gl.bindTexture(gl.TEXTURE_2D, tex);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
@@ -80,6 +100,9 @@ gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
 const uv = new Float32Array(N * 2);
 for (let i = 0; i < N; i++) { uv[2*i] = rx[i] / W; uv[2*i+1] = ry[i] / H; }
+// Läpparnas inre kant: sampla en bit in i läppen så att den ljusa skarven i fotot inte sträcks ut
+for (const i of I.innerUpper.slice(1, -1)) uv[2*i+1] -= 2.0 / H;
+for (const i of I.innerLower.slice(1, -1)) uv[2*i+1] += 2.0 / H;
 const uvBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf); gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
 const posArr = new Float32Array(N * 2);
 const posBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, posBuf); gl.bufferData(gl.ARRAY_BUFFER, posArr, gl.DYNAMIC_DRAW);
@@ -102,9 +125,11 @@ function resize() {
   gl.viewport(0, 0, cv.width, cv.height);
   // "cover" med fokus på ansiktet
   const sa = cv.width / cv.height, ia = W / H;
-  let vw, vh; if (sa > ia) { vw = W; vh = W / sa; } else { vh = H; vw = H * sa; }
-  if (sa > ia * 1.15) { vh = H; vw = H * sa; } // brett fönster: visa hela höjden
-  let cx = Math.min(Math.max(F.cx, vw/2), W - vw/2), cy = Math.min(Math.max(F.cy + F.h*0.25, vh/2), H - vh/2);
+  // Zooma så att huvud och axlar fyller skärmen (som ett videosamtal)
+  let vh = Math.min(H, F.h * 2.1), vw = vh * sa;
+  if (vw > W) { vw = W; vh = W / sa; }
+  if (vh > H) { vh = H; vw = H * sa; }
+  let cx = Math.min(Math.max(F.cx, vw/2), W - vw/2), cy = Math.min(Math.max(F.cy + F.h*0.18, vh/2), H - vh/2);
   if (vw > W) cx = W/2; if (vh > H) cy = H/2;
   view = [2/vw, 2/vh, -cx*2/vw, -cy*2/vh];
 }
@@ -217,7 +242,7 @@ function deform(t, dt) {
   if (browUp > 0.01) for (let i = 0; i < N; i++) if (wBrow[i] > 0.01) py[i] -= wBrow[i] * browUp;
 
   // --- mun: käke, bredd, leende ---
-  const jaw = S.open * F.h * 0.085;
+  const jaw = S.open * F.h * 0.065;
   const wid = S.width * F.mouthHalf * 0.10 + S.smile * F.mouthHalf * 0.06 - S.open * F.mouthHalf * 0.06;
   const lift = S.smile * F.h * 0.012;
   for (let i = 0; i < N; i++) {
@@ -307,22 +332,37 @@ function render() {
 
   // munhåla (stencil = 1)
   const up = I.innerUpper, lo = I.innerLower;
-  const poly = up.map(i => [px[i], py[i]]).concat(lo.slice(1, -1).reverse().map(i => [px[i], py[i]]));
-  let mcx = 0, mcy = 0; for (const p of poly) { mcx += p[0]; mcy += p[1]; } mcx /= poly.length; mcy /= poly.length;
-  const fan = []; for (let k = 0; k < poly.length; k++) { const a = poly[k], b = poly[(k + 1) % poly.length]; fan.push(mcx, mcy, a[0], a[1], b[0], b[1]); }
+  // munhålan som band mellan övre och undre inre läpp (täcker exakt hålet i nätet)
+  let mcx = 0, mcy = 0; for (const i of up.concat(lo)) { mcx += px[i]; mcy += py[i]; } mcx /= up.length + lo.length; mcy /= up.length + lo.length;
+  const fan = []; for (let k = 0; k < up.length - 1; k++) { const a = up[k], b = up[k+1], c = lo[k], d = lo[k+1];
+    fan.push(px[a], py[a], px[b], py[b], px[c], py[c], px[b], py[b], px[d], py[d], px[c], py[c]); }
   const openPx = (py[I.innerLower[5]] - py[I.innerUpper[5]]) - (ry[I.innerLower[5]] - ry[I.innerUpper[5]]);
   gl.enable(gl.STENCIL_TEST);
   gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
-  drawPoly(fan, [0.16, 0.05, 0.06], [0.30, 0.11, 0.11], [mcx, mcy], [F.mouthHalf, Math.max(openPx, 2)]);
+  drawPoly(fan, [0.07, 0.025, 0.03], [0.13, 0.045, 0.05], [mcx, mcy], [F.mouthHalf, Math.max(openPx, 2)]);
   if (openPx > 2) {
-    // tänder: övre rad fäst vid överläppen, undre rad vid underläppen
+    // tänder: dina egna tänder (utklippta ur ett leende foto), fästa vid överläppen
     gl.stencilFunc(gl.EQUAL, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-    const th = F.h * 0.022, strip = (idx, dir, h) => { const a = []; for (let k = 0; k < idx.length - 1; k++) {
-        const i = idx[k], j = idx[k + 1], x1 = px[i], y1 = py[i], x2 = px[j], y2 = py[j];
-        a.push(x1, y1, x2, y2, x1, y1 + dir * h, x2, y2, x2, y2 + dir * h, x1, y1 + dir * h); } return a; };
-    const tw = F.mouthHalf * 0.75;
-    drawPoly(strip(up.slice(2, -2), 1, th), [0.82, 0.79, 0.73], [0.30, 0.22, 0.21], [mcx, py[up[5]] - th * 0.3], [tw * 0.95, th * 1.5]);
-    drawPoly(strip(lo.slice(3, -3), -1, th * 0.55), [0.66, 0.62, 0.58], [0.30, 0.22, 0.22], [mcx, py[lo[5]]], [tw, th * 1.4]);
+    if (teethTex) {
+      const T = model.teeth, pos = [];
+      for (let k = 0; k < up.length - 1; k++) {
+        const i = up[k], j = up[k+1];
+        const t1 = [px[i], py[i]], t2 = [px[j], py[j]];
+        const b1 = [t1[0] + T.lo[k][0] - T.up[k][0], t1[1] + T.lo[k][1] - T.up[k][1]];
+        const b2 = [t2[0] + T.lo[k+1][0] - T.up[k+1][0], t2[1] + T.lo[k+1][1] - T.up[k+1][1]];
+        pos.push(...t1, ...t2, ...b1, ...t2, ...b2, ...b1);
+      }
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(pTeeth); gl.uniform4fv(gl.getUniformLocation(pTeeth, 'uView'), view);
+      gl.uniform2fv(gl.getUniformLocation(pTeeth, 'uC'), [mcx, mcy]); gl.uniform2fv(gl.getUniformLocation(pTeeth, 'uR'), [F.mouthHalf * 1.05, 1]);
+      gl.uniform1f(gl.getUniformLocation(pTeeth, 'uShade'), 0.78 + 0.22 * clamp(openPx / (F.h * 0.05), 0, 1));
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, teethTex); gl.uniform1i(gl.getUniformLocation(pTeeth, 'uTex'), 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, teethPosBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STREAM_DRAW);
+      let a = gl.getAttribLocation(pTeeth, 'aPos'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, teethUV); a = gl.getAttribLocation(pTeeth, 'aUV'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, pos.length / 2);
+      gl.disable(gl.BLEND);
+    }
   }
   gl.disable(gl.STENCIL_TEST);
 

@@ -48,14 +48,96 @@ L_BROW = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46]
 R_BROW = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276]
 
 
-def detect(path, task):
+def detect(path, task, num_faces=1):
     opts = vision.FaceLandmarkerOptions(
-        base_options=mpt.BaseOptions(model_asset_path=task), num_faces=1)
+        base_options=mpt.BaseOptions(model_asset_path=task), num_faces=num_faces)
     det = vision.FaceLandmarker.create_from_options(opts)
     res = det.detect(mp.Image.create_from_file(str(path)))
     if not res.face_landmarks:
         raise SystemExit("Hittade inget ansikte i bilden.")
-    return res.face_landmarks[0]
+    return res.face_landmarks if num_faces > 1 else res.face_landmarks[0]
+
+
+def load_image(path, max_side):
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    if max(img.size) > max_side:
+        s = max_side / max(img.size)
+        img = img.resize((round(img.width * s), round(img.height * s)), Image.LANCZOS)
+    return img
+
+
+def landmarks_of(img, task, num_faces=1):
+    tmp_path = Path("/tmp") / f"twin-{id(img)}.png"
+    img.save(tmp_path, "PNG")
+    try:
+        return detect(tmp_path, task, num_faces)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def extract_teeth(photo, task, target_face):
+    """Klipper ut munnens insida (tänderna) ur ett leende foto av samma person.
+
+    Tänderna skalas till målfotots storlek och färgkorrigeras mot målfotots hud.
+    Returnerar en RGBA-bild och kurvorna för övre/undre inre läpp i bildens koordinater.
+    """
+    from PIL import ImageDraw, ImageFilter
+    img = load_image(photo, 2400)
+    faces = landmarks_of(img, task, num_faces=4)
+    best = None
+    for fl in faces:
+        P = np.array([[p.x * img.width, p.y * img.height] for p in fl])
+        w = np.linalg.norm(P[308] - P[78])
+        opening = P[14, 1] - P[13, 1]
+        if best is None or w * max(opening, 0) > best[0]:
+            best = (w * max(opening, 0), P)
+    P = best[1]
+    if P[14, 1] - P[13, 1] < 8:
+        raise SystemExit("Tandfotot: hittade ingen öppen mun med synliga tänder.")
+
+    # Rotera så att mungiporna ligger vågrätt, skala till målets munbredd.
+    ang = math.degrees(math.atan2(P[308, 1] - P[78, 1], P[308, 0] - P[78, 0]))
+    tw = np.linalg.norm(target_face[308, :2] - target_face[78, :2])
+    sw = np.linalg.norm(P[308] - P[78])
+    scale = tw / sw
+    poly = P[INNER_UPPER + INNER_LOWER[-2:0:-1]]
+    x0, y0 = poly.min(axis=0) - 12
+    x1, y1 = poly.max(axis=0) + 12
+    ctr = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+
+    def tf(pts):  # källbild -> utklippets koordinater
+        a = math.radians(-ang)
+        d = pts - ctr
+        r = np.stack([d[:, 0] * math.cos(a) - d[:, 1] * math.sin(a),
+                      d[:, 0] * math.sin(a) + d[:, 1] * math.cos(a)], axis=1)
+        return r * scale
+
+    crop = img.crop((int(x0) - 40, int(y0) - 40, int(x1) + 40, int(y1) + 40))
+    off = np.array([int(x0) - 40, int(y0) - 40])
+    crop = crop.rotate(ang, resample=Image.BICUBIC, center=tuple(ctr - off), expand=False)
+    cw, ch = crop.size
+    crop = crop.resize((max(1, round(cw * scale)), max(1, round(ch * scale))), Image.LANCZOS)
+    origin = (ctr - off) * scale  # var ctr hamnar i det skalade utklippet
+
+    up = tf(P[INNER_UPPER]) + origin
+    lo = tf(P[INNER_LOWER]) + origin
+    mask = Image.new("L", crop.size, 0)
+    ImageDraw.Draw(mask).polygon([tuple(p) for p in np.vstack([up, lo[-2:0:-1]])], fill=255)
+    mask = mask.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.GaussianBlur(1.2))
+
+    # Färgkorrigering: solljus och gulstick bort, mot en naturlig elfenbensvit i
+    # målfotots neutrala ljus. Behåller ljusheten (tandkonturer/skuggor) men tar
+    # bort det mesta av den ursprungliga färgtonen.
+    arr = np.asarray(crop).astype(np.float32)
+    m = np.asarray(mask) > 128
+    lum = arr.mean(axis=2, keepdims=True)
+    bright = np.percentile(lum[m], 85)
+    k = 226.0 / max(bright, 1.0)
+    tint = np.array([1.0, 0.965, 0.905], dtype=np.float32)
+    arr = np.clip(lum * k * tint + (arr - lum) * 0.2, 0, 255)
+    out = Image.fromarray(arr.astype(np.uint8)).convert("RGBA")
+    out.putalpha(mask)
+    return out, up, lo
 
 
 def inside_poly_np(p, poly, margin=0.0):
@@ -80,19 +162,9 @@ def smoothstep(a, b, x):
     return t * t * (3 - 2 * t)
 
 
-def build(photo, task, max_side=1400):
-    img = ImageOps.exif_transpose(Image.open(photo)).convert("RGB")
-    if max(img.size) > max_side:
-        s = max_side / max(img.size)
-        img = img.resize((round(img.width * s), round(img.height * s)), Image.LANCZOS)
-    tmp = io.BytesIO()
-    img.save(tmp, "PNG")
-    tmp_path = Path(photo).with_suffix(".twin-tmp.png")
-    tmp_path.write_bytes(tmp.getvalue())
-    try:
-        lms = detect(tmp_path, task)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+def build(photo, task, max_side=1400, teeth_photo=None):
+    img = load_image(photo, max_side)
+    lms = landmarks_of(img, task)
 
     W, H = img.size
     face = np.array([[p.x * W, p.y * H, p.z * W] for p in lms])  # x, y, djup (px)
@@ -176,15 +248,20 @@ def build(photo, task, max_side=1400):
     # Käke
     m_inner = face[INNER_UPPER + INNER_LOWER, :2].mean(axis=0)
     t = (y - m_inner[1]) / (chin_y - m_inner[1])
-    fv = smoothstep(-0.02, 0.35, t) * np.where(t > 1.25, np.clip(1 - (t - 1.25) / 0.9, 0.25, 1), 1)
+    fv = smoothstep(-0.02, 0.2, t) * np.where(t > 1.25, np.clip(1 - (t - 1.25) / 0.9, 0.25, 1), 1)
     fh = np.exp(-((x - m_inner[0]) / (0.55 * face_w)) ** 2)
     w_jaw = fv * fh
     w_jaw[kind == 1] *= 0.45
     w_jaw[kind >= 2] = 0
     w_jaw[INNER_UPPER] = 0
     w_jaw[OUTER_UPPER] = 0
-    w_jaw[INNER_LOWER[1:-1]] = 1
-    w_jaw[OUTER_LOWER[1:-1]] = 1
+    # Hela underläppen (alla punktringar) följer käken fullt, annars korsar ringarna varandra.
+    lower_lip = [146, 91, 181, 84, 17, 314, 405, 321, 375,
+                 95, 88, 178, 87, 14, 317, 402, 318, 324,
+                 96, 89, 179, 86, 15, 316, 403, 319, 325,
+                 77, 90, 180, 85, 16, 315, 404, 320, 307]
+    w_jaw[lower_lip] = 1
+    w_jaw[[62, 76, 292, 306, 183, 407]] = np.minimum(w_jaw[[62, 76, 292, 306, 183, 407]], 0.3)
     w_jaw[[78, 308, 61, 291]] = 0.45
 
     # --- triangulera med munnen "öppnad" så att munhålan blir egna trianglar
@@ -237,6 +314,10 @@ def build(photo, task, max_side=1400):
     w_body = np.clip((y - chin_y) / (H - chin_y), 0, 1)
     w_body = np.where(y > chin_y, 1 - w_body, 0) * (kind >= 1)
 
+    teeth_img = None
+    if teeth_photo:
+        teeth_img, t_up, t_lo = extract_teeth(teeth_photo, task, face)
+
     r = lambda a: [round(float(v), 2) for v in a]
     model = {
         "version": 1,
@@ -259,20 +340,27 @@ def build(photo, task, max_side=1400):
             "lIris": iris_groups[0], "rIris": iris_groups[1],
         },
     }
-    return img, model
+    if teeth_img is not None:
+        model["teeth"] = {
+            "w": teeth_img.width, "h": teeth_img.height,
+            "up": [[round(float(a), 2), round(float(b), 2)] for a, b in t_up],
+            "lo": [[round(float(a), 2), round(float(b), 2)] for a, b in t_lo],
+        }
+    return img, model, teeth_img
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("photo")
     ap.add_argument("--task", required=True, help="face_landmarker.task (MediaPipe)")
+    ap.add_argument("--teeth", help="Foto där du ler med synliga tänder (valfritt)")
     ap.add_argument("--out", default="private")
     ap.add_argument("--template", default=str(Path(__file__).with_name("index.html")))
     args = ap.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    img, model = build(args.photo, args.task)
+    img, model, teeth = build(args.photo, args.task, teeth_photo=args.teeth)
 
     img.save(out / "photo.jpg", "JPEG", quality=92)
     (out / "model.json").write_text(json.dumps(model, separators=(",", ":")))
@@ -282,8 +370,14 @@ def main():
     img.save(buf, "JPEG", quality=90)
     b64 = base64.b64encode(buf.getvalue()).decode()
     html = Path(args.template).read_text()
+    teeth_js = ""
+    if teeth is not None:
+        teeth.save(out / "teeth.png")
+        tb = io.BytesIO()
+        teeth.save(tb, "PNG")
+        teeth_js = f"window.TWIN_TEETH='data:image/png;base64,{base64.b64encode(tb.getvalue()).decode()}';"
     inject = (f"<script>window.TWIN_MODEL={json.dumps(model, separators=(',', ':'))};"
-              f"window.TWIN_IMAGE='data:image/jpeg;base64,{b64}';</script>")
+              f"window.TWIN_IMAGE='data:image/jpeg;base64,{b64}';{teeth_js}</script>")
     html = html.replace("<!--TWIN_EMBED-->", inject)
     (out / "tvilling.html").write_text(html)
     print(f"Klart: {len(model['x'])} punkter, {len(model['tri'])} trianglar -> {out}/")
