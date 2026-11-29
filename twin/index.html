@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Digital tvilling</title>
+<style>
+  :root { --bg: #e9e9e9; --fg: #1d1d1f; --pill: rgba(20,20,22,.62); --pill-fg: #fff; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #111; --fg: #eee; } }
+  :root[data-theme="dark"] { --bg: #111; --fg: #eee; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
+    font: 15px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+  #tag { position: fixed; top: max(12px, env(safe-area-inset-top)); left: 16px; padding: 4px 10px;
+    border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 12px; opacity: .75; }
+  #bar { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    display: flex; gap: 8px; padding: 6px; border-radius: 999px; background: var(--pill); backdrop-filter: blur(8px); }
+  #bar button { border: 0; border-radius: 999px; padding: 9px 14px; background: transparent; color: var(--pill-fg);
+    font: inherit; cursor: pointer; white-space: nowrap; }
+  #bar button.on { background: rgba(255,255,255,.22); }
+  #msg { position: fixed; left: 50%; bottom: calc(max(18px, env(safe-area-inset-bottom)) + 58px); transform: translateX(-50%);
+    padding: 6px 12px; border-radius: 10px; background: var(--pill); color: var(--pill-fg); font-size: 13px;
+    max-width: calc(100vw - 32px); text-align: center; display: none; }
+  .hide #bar, .hide #tag, .hide #msg { display: none !important; }
+</style>
+<!--TWIN_EMBED-->
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="tag">AI-version av mig</div>
+<div id="msg"></div>
+<div id="bar">
+  <button id="bMic" title="Prata i mikrofonen – munnen följer din röst">🎤 Mikrofon</button>
+  <button id="bFile" title="Spela upp ett röstmemo av dig">🎵 Ljudfil</button>
+  <button id="bDemo" title="Låtsasprat utan ljud">▶ Demo</button>
+  <button id="bMesh" title="Visa nätet (M)">◇</button>
+</div>
+<input id="file" type="file" accept="audio/*" hidden>
+<script>
+(async function () {
+'use strict';
+const params = new URLSearchParams(location.search);
+if (params.has('clean')) document.body.classList.add('hide');
+
+// ---------- ladda modell + bild ----------
+const model = window.TWIN_MODEL || await (await fetch('model.json')).json();
+const img = new Image();
+img.src = window.TWIN_IMAGE || 'photo.jpg';
+await img.decode();
+
+const N = model.x.length, W = model.W, H = model.H, F = model.face, I = model.idx;
+const rx = Float32Array.from(model.x), ry = Float32Array.from(model.y), rd = Float32Array.from(model.d);
+const wHead = model.wHead, wJaw = model.wJaw, wMouth = model.wMouth, wBrow = model.wBrow, wBody = model.wBody;
+const px = new Float32Array(N), py = new Float32Array(N);
+
+// ---------- WebGL ----------
+const cv = document.getElementById('c');
+const gl = cv.getContext('webgl', { stencil: true, antialias: true, premultipliedAlpha: false });
+if (!gl) { document.body.textContent = 'WebGL saknas i den här webbläsaren.'; return; }
+
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s); return s; }
+function prog(vs, fs) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; }
+const VS = `attribute vec2 aPos; attribute vec2 aUV; uniform vec4 uView; varying vec2 vUV; varying vec2 vPos;
+  void main(){ vUV = aUV; vPos = aPos; vec2 p = aPos * uView.xy + uView.zw; gl_Position = vec4(p.x, -p.y, 0., 1.); }`;
+const pTex = prog(VS, `precision mediump float; varying vec2 vUV; uniform sampler2D uTex;
+  void main(){ gl_FragColor = texture2D(uTex, vUV); }`);
+const pCol = prog(VS, `precision mediump float; varying vec2 vPos; uniform vec3 uCol; uniform vec3 uCol2;
+  uniform vec2 uC; uniform vec2 uR; void main(){ vec2 q = (vPos - uC) / uR; float t = clamp(length(q), 0., 1.);
+  gl_FragColor = vec4(mix(uCol, uCol2, t), 1.); }`);
+
+const tex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+const uv = new Float32Array(N * 2);
+for (let i = 0; i < N; i++) { uv[2*i] = rx[i] / W; uv[2*i+1] = ry[i] / H; }
+const uvBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf); gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
+const posArr = new Float32Array(N * 2);
+const posBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, posBuf); gl.bufferData(gl.ARRAY_BUFFER, posArr, gl.DYNAMIC_DRAW);
+const triIdx = new Uint16Array(model.tri.flat());
+const triBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triIdx, gl.STATIC_DRAW);
+const lineIdx = (() => { const a = []; for (const t of model.tri) a.push(t[0],t[1],t[1],t[2],t[2],t[0]); return new Uint16Array(a); })();
+const lineBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lineBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lineIdx, gl.STATIC_DRAW);
+const dynBuf = gl.createBuffer();
+
+// Bakgrundsfärg = bildens överkant
+(() => { const c = document.createElement('canvas'); c.width = 8; c.height = 1; const x = c.getContext('2d');
+  x.drawImage(img, 0, 0, W, 4, 0, 0, 8, 1); const d = x.getImageData(0, 0, 8, 1).data;
+  let r=0,g=0,b=0; for (let i=0;i<8;i++){ r+=d[4*i]; g+=d[4*i+1]; b+=d[4*i+2]; }
+  window.__bg = [r/8/255, g/8/255, b/8/255]; })();
+
+let view = [1,1,0,0];
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  cv.width = Math.round(innerWidth * dpr); cv.height = Math.round(innerHeight * dpr);
+  gl.viewport(0, 0, cv.width, cv.height);
+  // "cover" med fokus på ansiktet
+  const sa = cv.width / cv.height, ia = W / H;
+  let vw, vh; if (sa > ia) { vw = W; vh = W / sa; } else { vh = H; vw = H * sa; }
+  if (sa > ia * 1.15) { vh = H; vw = H * sa; } // brett fönster: visa hela höjden
+  let cx = Math.min(Math.max(F.cx, vw/2), W - vw/2), cy = Math.min(Math.max(F.cy + F.h*0.25, vh/2), H - vh/2);
+  if (vw > W) cx = W/2; if (vh > H) cy = H/2;
+  view = [2/vw, 2/vh, -cx*2/vw, -cy*2/vh];
+}
+addEventListener('resize', resize); resize();
+
+// ---------- hjälpare ----------
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const ph = Array.from({length: 24}, () => Math.random() * 100);
+const wave = (t, k) => 0.6 * Math.sin(t * (0.21 + 0.07*k) + ph[k]) + 0.4 * Math.sin(t * (0.53 + 0.11*k) + ph[k+6]);
+
+// ---------- tillstånd ----------
+const S = { blink: 0, nextBlink: 1.2, blinkT: -1, dbl: false,
+  gx: 0, gy: 0, tgx: 0, tgy: 0, nextSacc: 1,
+  open: 0, width: 0, env: 0, talk: 0, brow: 0, smile: 0.15, nod: 0, mesh: false };
+
+// ---------- ljud ----------
+let actx = null, analyser = null, srcNode = null, mode = 'idle', audioEl = null, micStream = null;
+const td = new Float32Array(1024), fd = new Uint8Array(512);
+let peak = 0.05, floor = 0.004;
+function ensureCtx() { if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = actx.createAnalyser(); analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.2; } actx.resume(); }
+function stopAudio() {
+  if (srcNode) { try { srcNode.disconnect(); } catch(e){} srcNode = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  if (audioEl) { audioEl.pause(); audioEl = null; }
+  try { analyser && analyser.disconnect(); } catch(e){}
+  mode = 'idle'; setOn(null);
+}
+const btn = { mic: bMic, file: bFile, demo: bDemo };
+function setOn(k) { for (const [n, b] of Object.entries(btn)) b.classList.toggle('on', n === k); }
+function say(t, ms = 3500) { msg.textContent = t; msg.style.display = t ? 'block' : 'none';
+  clearTimeout(say.t); if (t) say.t = setTimeout(() => msg.style.display = 'none', ms); }
+
+bMic.onclick = async () => {
+  if (mode === 'mic') return stopAudio();
+  stopAudio(); ensureCtx();
+  try { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { say('Kunde inte öppna mikrofonen.'); return; }
+  srcNode = actx.createMediaStreamSource(micStream); srcNode.connect(analyser);
+  mode = 'mic'; setOn('mic'); peak = 0.05; say('Prata – munnen följer din röst.');
+};
+bFile.onclick = () => { if (mode === 'file') return stopAudio(); file.click(); };
+file.onchange = () => {
+  const f = file.files[0]; if (!f) return;
+  stopAudio(); ensureCtx();
+  audioEl = new Audio(URL.createObjectURL(f)); audioEl.crossOrigin = 'anonymous';
+  srcNode = actx.createMediaElementSource(audioEl); srcNode.connect(analyser); analyser.connect(actx.destination);
+  audioEl.onended = stopAudio; audioEl.play(); mode = 'file'; setOn('file'); peak = 0.05; file.value = '';
+};
+bDemo.onclick = () => { if (mode === 'demo') return stopAudio(); stopAudio(); mode = 'demo'; setOn('demo'); demo.reset(); };
+bMesh.onclick = () => S.mesh = !S.mesh;
+addEventListener('keydown', e => { if (e.key === 'm' || e.key === 'M') S.mesh = !S.mesh;
+  if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
+
+// Låtsasprat: stavelser i fraser med pauser (ingen AI, inget ljud)
+const demo = { t: 0, syl: [], reset() { this.t = 0; this.syl = []; let t = 0.3;
+  for (let p = 0; p < 40; p++) { const n = Math.floor(rnd(4, 14));
+    for (let s = 0; s < n; s++) { const d = rnd(0.13, 0.26); this.syl.push([t, d, rnd(0.35, 1), rnd(-1, 1)]); t += d + rnd(0, 0.05); }
+    t += rnd(0.35, 1.1); }
+  this.end = t; },
+  sample(t) { let a = 0, w = 0; for (const [s, d, amp, wid] of this.syl) { if (t < s) break; if (t < s + d) {
+      const u = (t - s) / d; a = amp * Math.sin(Math.PI * u) ** 1.5; w = wid; break; } } return [a, w]; } };
+
+function audioLevel(dt) {
+  if (mode === 'demo') { demo.t += dt; if (demo.t > demo.end) demo.reset(); return demo.sample(demo.t); }
+  if (!analyser || (mode !== 'mic' && mode !== 'file')) return [0, 0];
+  analyser.getFloatTimeDomainData(td);
+  let s = 0; for (let i = 0; i < td.length; i++) s += td[i] * td[i];
+  const rms = Math.sqrt(s / td.length);
+  peak = Math.max(rms, peak * Math.pow(0.5, dt / 2.5), 0.02);
+  floor = Math.min(floor * Math.pow(1.5, dt), rms + 0.001); floor = Math.max(floor, 0.002);
+  const lvl = clamp((rms - floor * 1.8) / (peak * 0.85 - floor), 0, 1);
+  analyser.getByteFrequencyData(fd);
+  let num = 0, den = 0; for (let i = 2; i < 200; i++) { num += i * fd[i]; den += fd[i]; }
+  const cen = den > 0 ? num / den : 40; // ~ spektral tyngdpunkt
+  return [Math.pow(lvl, 0.8), clamp((cen - 35) / 30, -1, 1)];
+}
+
+// ---------- deformation ----------
+function deform(t, dt) {
+  for (let i = 0; i < N; i++) { px[i] = rx[i]; py[i] = ry[i]; }
+
+  // --- ögon: blick + blink ---
+  const eyes = [[I.lEyeUp, I.lEyeLo, I.lLidSkin, I.lIris, I.lEyeCorners], [I.rEyeUp, I.rEyeLo, I.rLidSkin, I.rIris, I.rEyeCorners]];
+  for (const [up, lo, skin, iris, cor] of eyes) {
+    const ew = Math.abs(rx[cor[0]] - rx[cor[1]]);
+    // blick: flytta iris (inte under blink)
+    const gxp = S.gx * ew * 0.075, gyp = S.gy * ew * 0.035;
+    for (const i of iris) { px[i] += gxp; py[i] += gyp; }
+    const b = S.blink;
+    if (b > 0.001) {
+      for (let k = 0; k < up.length; k++) {
+        const u = up[k], l = lo[k];
+        const target = lerp(ry[u], ry[l], 0.93);
+        const dy = (target - ry[u]) * b;
+        py[u] += dy; py[l] -= (ry[l] - ry[u]) * 0.07 * b;
+        const s = skin[k]; if (s !== undefined) py[s] += dy * 0.45;
+      }
+      // iris följer med ned mellan locken så att inget viks
+      const uy = up.reduce((a, i) => a + py[i], 0) / up.length, ly = lo.reduce((a, i) => a + py[i], 0) / lo.length;
+      const ruy = up.reduce((a, i) => a + ry[i], 0) / up.length, rly = lo.reduce((a, i) => a + ry[i], 0) / lo.length;
+      for (const i of iris) { const tt = clamp((py[i] - ruy) / (rly - ruy), 0, 1); py[i] = lerp(uy, ly, tt); }
+    }
+  }
+
+  // --- ögonbryn ---
+  const browUp = S.brow * F.h * 0.028;
+  if (browUp > 0.01) for (let i = 0; i < N; i++) if (wBrow[i] > 0.01) py[i] -= wBrow[i] * browUp;
+
+  // --- mun: käke, bredd, leende ---
+  const jaw = S.open * F.h * 0.085;
+  const wid = S.width * F.mouthHalf * 0.10 + S.smile * F.mouthHalf * 0.06 - S.open * F.mouthHalf * 0.06;
+  const lift = S.smile * F.h * 0.012;
+  for (let i = 0; i < N; i++) {
+    if (wJaw[i] > 0.001) py[i] += wJaw[i] * jaw;
+    const wm = wMouth[i];
+    if (wm > 0.01) {
+      const dx = rx[i] - F.mouthX, r = Math.min(1, Math.abs(dx) / F.mouthHalf);
+      px[i] += wm * Math.sign(dx) * r * wid;
+      py[i] -= wm * r * r * lift;
+    }
+  }
+  for (const i of I.innerUpper.slice(1, -1)) py[i] -= jaw * 0.08;
+
+  // --- huvudrörelse (3D-rotation runt halsen) ---
+  const talk = S.talk;
+  const yaw = (wave(t, 0) * 2.2 + talk * wave(t * 1.7, 1) * 1.6) * Math.PI / 180;
+  const pitch = (wave(t, 2) * 1.3 + talk * wave(t * 2.1, 3) * 1.0 + S.nod * 1.8) * Math.PI / 180;
+  const roll = (wave(t, 4) * 1.1 + talk * wave(t * 1.3, 5) * 0.8) * Math.PI / 180;
+  const breath = Math.sin(t * 2 * Math.PI / 4.2);
+  const tx = wave(t, 6) * F.w * 0.006, ty = -breath * F.h * 0.004 + wave(t, 7) * F.h * 0.003;
+  const pcx = F.cx, pcy = F.chinY, pcz = F.w * 0.45;
+  const cy_ = Math.cos(yaw), sy_ = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch), cr = Math.cos(roll), sr = Math.sin(roll);
+  for (let i = 0; i < N; i++) {
+    const w = wHead[i];
+    if (w > 0.001) {
+      let x = px[i] - pcx, y = py[i] - pcy, z = rd[i] - pcz;
+      let x1 = x * cy_ - z * sy_, z1 = x * sy_ + z * cy_;            // yaw
+      let y1 = y * cp - z1 * sp;                                      // pitch
+      let x2 = x1 * cr - y1 * sr, y2 = x1 * sr + y1 * cr;             // roll
+      px[i] += w * (x2 + pcx - px[i] + tx); py[i] += w * (y2 + pcy - py[i] + ty);
+    }
+    const wb = wBody[i]; if (wb > 0.001) py[i] -= wb * breath * F.h * 0.006;
+  }
+}
+
+// ---------- animationstillstånd ----------
+function update(t, dt) {
+  // blink
+  if (S.blinkT < 0 && t > S.nextBlink) { S.blinkT = 0; }
+  if (S.blinkT >= 0) {
+    S.blinkT += dt; const c = 0.07, h = 0.03, o = 0.13, u = S.blinkT;
+    S.blink = u < c ? (u / c) ** 2 : u < c + h ? 1 : u < c + h + o ? 1 - ((u - c - h) / o) : 0;
+    if (u > c + h + o) { S.blinkT = -1; S.blink = 0;
+      if (!S.dbl && Math.random() < 0.15) { S.dbl = true; S.nextBlink = t + 0.12; } else { S.dbl = false; S.nextBlink = t + rnd(2, 5.5); } }
+  }
+  // blick (saccader)
+  if (t > S.nextSacc) {
+    const talking = S.talk > 0.3;
+    S.tgx = talking ? rnd(-0.3, 0.3) : rnd(-1, 1); S.tgy = talking ? rnd(-0.2, 0.2) : rnd(-0.6, 0.5);
+    if (Math.random() < 0.4) { S.tgx = 0; S.tgy = 0; }
+    S.nextSacc = t + rnd(0.7, 3.2);
+  }
+  const k = 1 - Math.exp(-dt / 0.035); S.gx += (S.tgx - S.gx) * k; S.gy += (S.tgy - S.gy) * k;
+
+  // tal
+  const [lvl, wid] = audioLevel(dt);
+  const att = lvl > S.env ? 1 - Math.exp(-dt / 0.03) : 1 - Math.exp(-dt / 0.09);
+  S.env += (lvl - S.env) * att;
+  S.open = S.env;
+  S.width += (wid - S.width) * (1 - Math.exp(-dt / 0.08));
+  S.talk += ((S.env > 0.08 ? 1 : 0) - S.talk) * (1 - Math.exp(-dt / (S.env > 0.08 ? 0.3 : 1.2)));
+  const accent = Math.max(0, lvl - 0.75) * 4;
+  S.brow += (Math.min(1, accent) - S.brow) * (1 - Math.exp(-dt / 0.15));
+  S.nod += (Math.min(1, accent) * 0.8 - S.nod) * (1 - Math.exp(-dt / 0.12));
+  // lugnt leende som varierar långsamt
+  S.smile = 0.18 + 0.18 * Math.max(0, wave(t * 0.6, 8)) + (S.talk < 0.2 ? 0.1 : 0);
+}
+
+// ---------- rita ----------
+function bindPos(p, buf) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf); const a = gl.getAttribLocation(p, 'aPos');
+  gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+}
+function drawPoly(points, col, col2, c, r) { // trianglar som platt array
+  gl.useProgram(pCol); gl.uniform4fv(gl.getUniformLocation(pCol, 'uView'), view);
+  gl.uniform3fv(gl.getUniformLocation(pCol, 'uCol'), col); gl.uniform3fv(gl.getUniformLocation(pCol, 'uCol2'), col2);
+  gl.uniform2fv(gl.getUniformLocation(pCol, 'uC'), c); gl.uniform2fv(gl.getUniformLocation(pCol, 'uR'), r);
+  gl.bindBuffer(gl.ARRAY_BUFFER, dynBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points), gl.STREAM_DRAW);
+  const a = gl.getAttribLocation(pCol, 'aPos'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  const au = gl.getAttribLocation(pCol, 'aUV'); if (au >= 0) gl.disableVertexAttribArray(au);
+  gl.drawArrays(gl.TRIANGLES, 0, points.length / 2);
+}
+function render() {
+  const bg = window.__bg; gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clearStencil(0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  for (let i = 0; i < N; i++) { posArr[2*i] = px[i]; posArr[2*i+1] = py[i]; }
+
+  // munhåla (stencil = 1)
+  const up = I.innerUpper, lo = I.innerLower;
+  const poly = up.map(i => [px[i], py[i]]).concat(lo.slice(1, -1).reverse().map(i => [px[i], py[i]]));
+  let mcx = 0, mcy = 0; for (const p of poly) { mcx += p[0]; mcy += p[1]; } mcx /= poly.length; mcy /= poly.length;
+  const fan = []; for (let k = 0; k < poly.length; k++) { const a = poly[k], b = poly[(k + 1) % poly.length]; fan.push(mcx, mcy, a[0], a[1], b[0], b[1]); }
+  const openPx = (py[I.innerLower[5]] - py[I.innerUpper[5]]) - (ry[I.innerLower[5]] - ry[I.innerUpper[5]]);
+  gl.enable(gl.STENCIL_TEST);
+  gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+  drawPoly(fan, [0.16, 0.05, 0.06], [0.30, 0.11, 0.11], [mcx, mcy], [F.mouthHalf, Math.max(openPx, 2)]);
+  if (openPx > 2) {
+    // tänder: övre rad fäst vid överläppen, undre rad vid underläppen
+    gl.stencilFunc(gl.EQUAL, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    const th = F.h * 0.022, strip = (idx, dir, h) => { const a = []; for (let k = 0; k < idx.length - 1; k++) {
+        const i = idx[k], j = idx[k + 1], x1 = px[i], y1 = py[i], x2 = px[j], y2 = py[j];
+        a.push(x1, y1, x2, y2, x1, y1 + dir * h, x2, y2, x2, y2 + dir * h, x1, y1 + dir * h); } return a; };
+    const tw = F.mouthHalf * 0.75;
+    drawPoly(strip(up.slice(2, -2), 1, th), [0.82, 0.79, 0.73], [0.30, 0.22, 0.21], [mcx, py[up[5]] - th * 0.3], [tw * 0.95, th * 1.5]);
+    drawPoly(strip(lo.slice(3, -3), -1, th * 0.55), [0.66, 0.62, 0.58], [0.30, 0.22, 0.22], [mcx, py[lo[5]]], [tw, th * 1.4]);
+  }
+  gl.disable(gl.STENCIL_TEST);
+
+  // ansikte/bild
+  gl.useProgram(pTex); gl.uniform4fv(gl.getUniformLocation(pTex, 'uView'), view);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(gl.getUniformLocation(pTex, 'uTex'), 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, posArr);
+  let a = gl.getAttribLocation(pTex, 'aPos'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf); a = gl.getAttribLocation(pTex, 'aUV'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triBuf); gl.drawElements(gl.TRIANGLES, triIdx.length, gl.UNSIGNED_SHORT, 0);
+
+  if (S.mesh) { // nätet
+    gl.useProgram(pCol); gl.uniform4fv(gl.getUniformLocation(pCol, 'uView'), view);
+    gl.uniform3fv(gl.getUniformLocation(pCol, 'uCol'), [0.1, 0.8, 1]); gl.uniform3fv(gl.getUniformLocation(pCol, 'uCol2'), [0.1, 0.8, 1]);
+    gl.uniform2fv(gl.getUniformLocation(pCol, 'uC'), [0, 0]); gl.uniform2fv(gl.getUniformLocation(pCol, 'uR'), [1e6, 1e6]);
+    bindPos(pCol, posBuf); const au = gl.getAttribLocation(pCol, 'aUV'); if (au >= 0) gl.disableVertexAttribArray(au);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lineBuf); gl.drawElements(gl.LINES, lineIdx.length, gl.UNSIGNED_SHORT, 0);
+  }
+}
+
+// ---------- loop ----------
+let last = performance.now() / 1000, t0 = last;
+if (params.has('demo')) { mode = 'demo'; setOn('demo'); demo.reset(); }
+if (params.has('mesh')) S.mesh = true;
+window.__twin = { S, force: null, setMode: m => { if (m === 'demo') { mode = 'demo'; demo.reset(); } else mode = m; } };
+function frame() {
+  const now = performance.now() / 1000, dt = Math.min(0.05, now - last); last = now;
+  const t = now - t0;
+  update(t, dt); if (window.__twin.force) Object.assign(S, window.__twin.force); deform(t, dt); render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
