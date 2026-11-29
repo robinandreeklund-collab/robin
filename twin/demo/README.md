@@ -38,6 +38,29 @@ Lägg Robins material i `twin/demo/private/` (gitignorerad, laddas aldrig upp):
 
 Resultatet: `MuseTalk\results\v15\avatars\robin\vid_output\<ljudfilens namn>.mp4`.
 
+## Demo från ett enda foto
+
+Utan video går det att börja från ett foto. **LivePortrait** ger fotot huvudrörelser från en exempelvideo, och
+MuseTalk lägger sedan på munnen. Det provades 2026-11-29 med Robins selfie och Windows svenska röst Bengt.
+
+```powershell
+git clone --depth 1 https://github.com/KwaiVGI/LivePortrait.git
+.venv\Scripts\python.exe -m pip install onnxruntime pyyaml scipy lmdb rich "tyro==0.8.5" pykalman scikit-image onnx
+# vikterna (ca 630 MB) i LivePortrait\pretrained_weights:
+.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download as s; s('KwaiVGI/LivePortrait', local_dir='LivePortrait/pretrained_weights', allow_patterns=['liveportrait/*','insightface/*'])"
+
+ffmpeg -i private\robin.jpg -vf scale=1024:-2 private\robin_1024.jpg
+.venv\Scripts\python.exe run_liveportrait.py -s private\robin_1024.jpg -d LivePortrait\assets\examples\driving\d14.mp4 -o private\lp --animation_region pose
+ffmpeg -i private\lp\robin_1024--d14.mp4 -r 25 -an private\robin_rorelse.mp4
+.venv\Scripts\python.exe run_demo.py --video private\robin_rorelse.mp4 --audio private\rost.wav --name robin_foto
+```
+
+- `--animation_region pose` tar bara huvudrörelsen. Exempelvideornas miner är överdrivna (himlande ögon och
+  grimaser), så uttrycken lämnas kvar. Det betyder också att **blinkningar saknas**.
+- [`run_liveportrait.py`](run_liveportrait.py) kör LivePortrait utan MIOpen (samma batchnorm-fel) och med
+  UTF-8-utskrift.
+- Tid: LivePortrait ca 4 min för 18 s, MuseTalk ca 4,5 min med förberedelse. Det är inte realtid.
+
 ## Prestanda och AMD-fällor (uppmätt 2026-11-29)
 
 - Provet med MuseTalks exempelvideo: 200 bilder (8 s) på ca 22 s, alltså **ca 9 bilder/s**. Det är inte realtid
