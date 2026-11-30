@@ -22,7 +22,7 @@ from transformers.generation.logits_process import (MinPLogitsWarper, Repetition
                                                     TopPLogitsWarper)
 
 SR = 24000
-HOLD = int(0.16 * SR)      # sista 4 polletterna kvarhålls: de påverkas av att avkodaren tror att meningen slutar där
+HOLD = int(0.48 * SR)      # sista 12 polletterna kvarhålls: avkodaren behöver framåtblick (test_skarvar.py: 4 -> 12 halverade skarvfelet)
 FADE = int(0.02 * SR)      # övertoning vid skarvarna
 SPT = SR // 25             # ljudprov per talpollett (25 polletter per sekund)
 CTX = 50                   # polletter bakåtkontext vid avkodning av en bit (ca 2 s)
@@ -40,6 +40,27 @@ class StreamTTS:
         self.cfm_steps = cfm_steps  # avkodningssteg: 10 = Chatterbox standard (bäst ljud), 5 = snabbare men sämre
         tts.prepare_conditionals(ref_wav, exaggeration=exaggeration)  # en gång, inte per mening
         self.sr = tts.sr
+        self.fixed_noise = True
+        self._install_fixed_noise()
+
+    def _install_fixed_noise(self):
+        """Samma brus för samma ställe i talet i varje avkodning (som CosyVoice: rand_noise; avstängt i Chatterbox).
+        Varje bit avkodas om med lite överlapp. Med nytt slumpbrus varje gång passade skarvarna inte ihop: små hack
+        och ett metalliskt, robotaktigt ljud. Avkodaren tar emot bruset för talets del som `noised_mels`."""
+        dec = self.tts.s3gen.flow.decoder
+        if getattr(dec, "_fixed_noise_installed", False):
+            return
+        g = torch.Generator(device=self.tts.device).manual_seed(20261130)
+        noise = torch.randn(1, 80, 50 * 300, device=self.tts.device, generator=g)  # 300 s tal (50 mel-rutor/s)
+        orig = dec.forward
+
+        def forward(*args, **kw):
+            off, n = getattr(dec, "_noise_off", None), getattr(dec, "_noise_len", 0)
+            if off is not None and kw.get("noised_mels") is None and off + n <= noise.shape[2]:
+                kw["noised_mels"] = noise[:, :, off:off + n].to(kw["mu"].dtype)
+            return orig(*args, **kw)
+        dec.forward = forward
+        dec._fixed_noise_installed = True
 
     def _tokens(self, text: str, cfg_weight=0.5, temperature=0.8, repetition_penalty=2.0, min_p=0.05, top_p=1.0,
                 max_new_tokens=1000):
@@ -98,14 +119,20 @@ class StreamTTS:
         toks = drop_invalid_tokens(torch.tensor(tokens[start:], device=self.tts.device))
         if toks.numel() <= (0 if final else 3):
             return np.zeros(0, dtype=np.float32)
-        mels = s3.flow_inference(toks, ref_dict=self.tts.conds.gen, n_cfm_timesteps=self.cfm_steps, finalize=final)
+        dec = s3.flow.decoder
+        if self.fixed_noise:  # 2 mel-rutor per talpollett; positionen räknas från meningens början
+            dec._noise_off, dec._noise_len = 2 * start, 2 * toks.numel()
+        try:
+            mels = s3.flow_inference(toks, ref_dict=self.tts.conds.gen, n_cfm_timesteps=self.cfm_steps, finalize=final)
+        finally:
+            dec._noise_off = None
         wav, _ = s3.hift_inference(mels.to(dtype=s3.dtype), None)
         if start == 0:  # samma mjuka start som Chatterbox (mot "läckage" från referensklippet)
             wav[:, :len(s3.trim_fade)] *= s3.trim_fade
         return wav.squeeze(0).float().cpu().numpy()
 
     @torch.inference_mode()
-    def stream(self, text: str, first: int = 20, every: int = 25, stats: dict | None = None):
+    def stream(self, text: str, first: int = 28, every: int = 25, stats: dict | None = None):
         """Ger ljudbitar (float32, 24 kHz) så fort de finns. stats fylls med tider om den skickas in."""
         t0 = time.perf_counter()
         tokens, emitted, prev_tail, next_at, n_chunks = [], 0, None, first, 0
@@ -180,7 +207,7 @@ class StreamTTS:
                     tokens.append(t2)
                 if not done and len(tokens) >= next_at:
                     piece = window_decode(final=False)
-                    # Bitarna växer gradvis (20, 15, sedan 25 polletter; 20 ger 0,64 s ljud efter kvarhållningen, så att
+                    # Bitarna växer gradvis (28, 15, sedan 25 polletter; 28 ger 0,64 s ljud efter kvarhållningen på 12, så att
                     # webbläsarens buffert på 0,5 s räcker redan med första biten, och nästa bit hinner fram; 17 gav små uppehåll): kort första bit för snabb start, sedan hinner
                     # resten av kedjan (ansiktet) ikapp utan uppehåll.
                     n_chunks += 1

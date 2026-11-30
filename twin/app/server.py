@@ -369,6 +369,20 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(body or b"{}")
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
                               req.get("frame"), bool(req.get("proaktiv")))
+        if url.path == "/api/diag":  # mätning från webbläsaren efter varje svar (live.html): uppehåll, hoppade bilder
+            try:
+                d = json.loads(body or b"{}")
+                d["tid"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                d["fran"] = self.client_address[0]
+                (REPO / "brain" / "data").mkdir(parents=True, exist_ok=True)
+                with open(REPO / "brain" / "data" / "diag.jsonl", "a", encoding="utf-8") as f:
+                    f.write(json.dumps(d, ensure_ascii=False) + "\n")
+                print(f"diag {d['fran']}: uppehåll {d.get('uppehall')} ({d.get('uppehall_ms')} ms), hoppade bilder "
+                      f"{d.get('hoppade')}/{d.get('ritade')}, avkodning {d.get('avkodning_ms')} ms/bit, "
+                      f"marginal {d.get('minsta_marginal_ms')} ms, buffert {d.get('buffert_s')} -> {d.get('ny_buffert_s')}", flush=True)
+            except Exception as e:
+                print("diag:", e, flush=True)
+            return self._send(200, b"{}", "application/json")
         if url.path.startswith("/api/") and TRAIN:
             return self._train(TRAIN.post, url.path, parse_qs(url.query), body)
         self._send(404, b"", "text/plain")
