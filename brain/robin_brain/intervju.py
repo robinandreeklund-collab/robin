@@ -102,6 +102,7 @@ def status(con) -> dict:
         "amnen_klara": sorted(done), "amnen_kvar": [t for t in TOPICS if t not in done],
         "rost_sekunder": {k: round(v) for k, v in secs.items()}, "rost_totalt_min": round(total / 60, 1),
         "rost_mal_min": round(sum(t for t, _ in VOICE.values()) / 60),
+        "rost_mal_sekunder": {k: t for k, (t, _) in VOICE.items()},  # för förloppet i appen
     }
 
 

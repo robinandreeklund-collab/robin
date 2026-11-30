@@ -157,3 +157,14 @@ Förut avgjorde webbläsaren att man var klar efter 0,7–0,9 s låg ljudnivå, 
   text (nu även "Crewlo"); en halv mening + 1,2 s paus + fortsättning blir ett yttrande, en färdig fråga + samma paus
   delas. I webbläsaren (testkrok `__mic.feed`) skickades repliken 0,48 s efter talets slut.
 - Röstigenkänning och sparande för röstträning görs som förut när yttrandet är klart. `&test=1` sparar inget.
+
+## Nytt gränssnitt (2026-11-30)
+Upplagt som ett videosamtal (`twin/app/app.html`), i stället för små piller i hörnen:
+- **Uppe till vänster:** namn, tillstånd (prick: grön lyssnar, röd hör dig, gul tänker, blå pratar) och att det är en
+  AI-version som körs hemma.
+- **Uppe till höger:** intervjuläget (ring som visar hur långt det kommit; klick öppnar en panel med röstprov per läge
+  och ämnen, och en knapp för att slå av/på), din egen bild med namnet tvillingen känner igen, och "dölj allt" (H).
+- **Nere:** dina ord växer fram medan du pratar ("Du"), hans undertext fras för fras, och en stor mikrofonknapp vars
+  ring följer ljudnivån. Tangentbordsknappen (eller /) öppnar skrivfältet; går mikrofonen inte att öppna visas ett
+  meddelande och skrivfältet öppnas.
+- Startskärm med "Starta samtal" (barnen ser "Hej Ellie! Prata med AI-pappa"). Fungerar i mobil-/plattstorlek.

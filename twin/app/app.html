@@ -1,67 +1,229 @@
-<!-- Samtalslagret ovanpå ansiktet. Läggs in i twin/index.html av server.py. -->
+<!-- Samtalslagret ovanpå ansiktet. Läggs in i twin/live.html (och twin/index.html) av server.py.
+     Upplägg som ett videosamtal: vem och vad han gör uppe till vänster, knappar och din egen bild uppe till höger,
+     dina ord och hans undertexter längst ner, och en stor mikrofonknapp vars ring följer ljudnivån. -->
 <style>
-  #bar, #msg { display: none !important; }
-  #tag { top: max(14px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: .02em; }
-  #status { position: fixed; top: max(14px, env(safe-area-inset-top)); right: 16px; display: flex; align-items: center; gap: 8px;
-    padding: 5px 12px 5px 10px; border-radius: 999px; background: var(--pill); color: #fff; font-size: 12px; backdrop-filter: blur(8px); }
-  #status i { width: 8px; height: 8px; border-radius: 50%; background: #8e8e93; transition: background .2s; }
-  #status.listening i { background: #ff453a; animation: pulse 1s infinite; }
-  #status.thinking i { background: #ffd60a; animation: pulse .6s infinite; }
-  #status.speaking i { background: #30d158; }
+  :root {
+    --glass: rgba(18, 18, 20, .52); --glass-strong: rgba(18, 18, 20, .74); --line: rgba(255, 255, 255, .14);
+    --text: #fff; --muted: rgba(255, 255, 255, .68); --green: #34c759; --red: #ff453a; --amber: #ffcc00; --blue: #0a84ff;
+    --state: #8e8e93; --lvl: 0; --safe-t: max(16px, env(safe-area-inset-top)); --safe-b: max(16px, env(safe-area-inset-bottom));
+  }
+  #bar, #msg, #tag { display: none !important; }
+  .ui { font: 15px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); }
+  .ui button { font: inherit; color: inherit; }
+  .glass { background: var(--glass); backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3);
+    border: 1px solid var(--line); }
+  /* mörka toningar uppe och nere så att text och knappar syns mot videon */
+  #scrimTop, #scrimBot { position: fixed; left: 0; right: 0; pointer-events: none; transition: opacity .3s; }
+  #scrimTop { top: 0; height: 150px; background: linear-gradient(rgba(0,0,0,.5), rgba(0,0,0,0)); }
+  #scrimBot { bottom: 0; height: max(340px, 40vh); background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.35) 45%, rgba(0,0,0,.72)); }
+
+  /* ---- vem + tillstånd ---- */
+  #who { position: fixed; top: var(--safe-t); left: 20px; display: flex; flex-direction: column; gap: 3px; }
+  #who b { font-size: 22px; font-weight: 650; letter-spacing: -.01em; text-shadow: 0 1px 8px rgba(0,0,0,.4); }
+  #who small { color: var(--muted); font-size: 12px; letter-spacing: .02em; }
+  #status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+  #status i { width: 9px; height: 9px; border-radius: 50%; background: var(--state); box-shadow: 0 0 0 0 var(--state);
+    transition: background .25s; }
+  body[data-state="listening-idle"] { --state: var(--green); }
+  body[data-state="listening"] { --state: var(--red); }
+  body[data-state="thinking"] { --state: var(--amber); }
+  body[data-state="speaking"] { --state: var(--blue); }
+  body[data-state="listening-idle"] #status i { animation: breathe 2.4s ease-in-out infinite; }
+  body[data-state="listening"] #status i, body[data-state="thinking"] #status i { animation: pulse .9s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .35; } }
-  #sub { position: fixed; left: 50%; bottom: calc(max(22px, env(safe-area-inset-bottom)) + 84px); transform: translateX(-50%);
-    width: min(720px, calc(100vw - 32px)); text-align: center; color: #fff; font-size: clamp(17px, 2.3vw, 24px); line-height: 1.35;
-    text-shadow: 0 1px 3px rgba(0,0,0,.8), 0 0 18px rgba(0,0,0,.55); font-weight: 500; pointer-events: none; min-height: 1.4em; }
-  #you { position: fixed; right: 16px; top: max(56px, calc(env(safe-area-inset-top) + 44px)); max-width: min(600px, calc(100vw - 32px)); padding: 6px 12px; border-radius: 14px 14px 4px 14px;
-    background: rgba(10,132,255,.85); color: #fff; font-size: 14px; opacity: 0; transition: opacity .3s; pointer-events: none; }
-  #you.show { opacity: 1; }
-  #tools { position: fixed; left: 16px; top: max(56px, calc(env(safe-area-inset-top) + 44px)); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
-  .chip { padding: 8px 12px; border-radius: 12px; background: rgba(20,20,22,.72); color: #fff; font-size: 13px; backdrop-filter: blur(8px);
-    max-width: 280px; animation: chipIn .35s ease-out, chipOut .5s ease-in 7s forwards; box-shadow: 0 4px 16px rgba(0,0,0,.25); }
-  .chip small { display: block; opacity: .75; margin-top: 2px; }
-  @keyframes chipIn { from { transform: translateX(-20px); opacity: 0; } }
-  @keyframes chipOut { to { transform: translateX(-20px); opacity: 0; } }
-  #dock { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%);
-    display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 999px; background: var(--pill); backdrop-filter: blur(10px);
-    width: min(560px, calc(100vw - 24px)); box-sizing: border-box; }
-  #dock input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 15px; padding: 0 10px; }
-  #dock input::placeholder { color: rgba(255,255,255,.6); }
-  #mic { flex: none; width: 52px; height: 52px; border-radius: 50%; border: 0; cursor: pointer; background: #fff; color: #111;
-    font-size: 22px; display: grid; place-items: center; transition: transform .15s, background .15s; touch-action: none; }
-  #mic.rec { background: #ff453a; color: #fff; transform: scale(1.12); box-shadow: 0 0 0 8px rgba(255,69,58,.25); }
-  #mic:disabled { opacity: .5; }
-  #mic.on { background: #30d158; color: #fff; }
-  #intervju { position: fixed; right: 16px; top: max(46px, calc(env(safe-area-inset-top) + 40px)); padding: 5px 10px; border-radius: 999px;
-    background: var(--pill); color: #fff; font-size: 12px; backdrop-filter: blur(8px); cursor: pointer; }
+  @keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 rgba(52,199,89,.55); } 50% { box-shadow: 0 0 0 6px rgba(52,199,89,0); } }
+
+  /* ---- knappar uppe till höger ---- */
+  #top { position: fixed; top: var(--safe-t); right: 20px; display: flex; gap: 10px; align-items: center; }
+  .icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; padding: 0; color: #fff;
+    transition: background .15s, transform .15s; position: relative; }
+  .icon:hover { background: var(--glass-strong); } .icon:active { transform: scale(.94); }
+  .icon svg { width: 20px; height: 20px; }
+  .icon.off { opacity: .55; }
+  #intervju { width: auto; padding: 0 14px 0 6px; border-radius: 999px; gap: 8px; display: flex; font-size: 13px; }
+  #intervju .ring { width: 32px; height: 32px; }
   #intervju:empty { display: none; }
-  #mic.on.rec { background: #ff453a; }
-  #status.listening-idle i { background: #30d158; animation: pulse 2s infinite; }
-  #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.35); backdrop-filter: blur(6px);
-    color: #fff; cursor: pointer; z-index: 10; }
-  #start div { text-align: center; } #start b { display: block; font-size: 28px; margin-bottom: 6px; } #start span { opacity: .8; }
-  #idbadge { position: fixed; left: 16px; bottom: max(84px, calc(env(safe-area-inset-bottom) + 84px)); padding: 5px 10px; border-radius: 999px;
-    background: var(--pill); color: #fff; font-size: 12px; backdrop-filter: blur(8px); }
-  #idbadge:empty { display: none; } #idbadge.ok { background: rgba(48,209,88,.8); }
-  .hide #dock, .hide #status, .hide #tools, .hide #you, .hide #idbadge, .hide #intervju { display: none !important; }
+
+  /* ---- din egen bild ---- */
+  #self { position: fixed; top: calc(var(--safe-t) + 56px); right: 20px; width: 148px; aspect-ratio: 4 / 3; border-radius: 16px;
+    overflow: hidden; box-shadow: 0 8px 30px rgba(0,0,0,.35); background: #222; transition: opacity .3s, transform .3s; }
+  #self video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
+  #self.hidden { opacity: 0; transform: scale(.9); pointer-events: none; }
+  #idbadge { position: absolute; left: 6px; bottom: 6px; right: 6px; padding: 3px 8px; border-radius: 999px; font-size: 11.5px;
+    background: rgba(0,0,0,.55); backdrop-filter: blur(6px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: fit-content; max-width: calc(100% - 12px); }
+  #idbadge.ok { background: rgba(52,199,89,.85); }
+  #idbadge:empty { display: none; }
+
+  /* ---- verktygskort ---- */
+  #tools { position: fixed; left: 20px; top: calc(var(--safe-t) + 78px); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  .chip { padding: 10px 14px; border-radius: 14px; font-size: 13.5px; max-width: 300px; box-shadow: 0 6px 24px rgba(0,0,0,.25);
+    animation: chipIn .35s cubic-bezier(.2,.8,.2,1), chipOut .5s ease-in 7.5s forwards; }
+  .chip small { display: block; color: var(--muted); margin-top: 2px; font-size: 12.5px; }
+  @keyframes chipIn { from { transform: translateX(-16px); opacity: 0; } }
+  @keyframes chipOut { to { transform: translateX(-16px); opacity: 0; } }
+
+  /* ---- undertexter: dina ord (medan du pratar) och hans svar ---- */
+  #captions { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-b) + 150px);
+    width: min(820px, calc(100vw - 40px)); display: flex; flex-direction: column; align-items: center; gap: 12px; pointer-events: none; }
+  #you { max-width: 100%; font-size: 15px; color: var(--muted); text-align: center; opacity: 0; transform: translateY(6px);
+    transition: opacity .25s, transform .25s; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+  #you::before { content: "Du"; display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 999px; font-size: 11px;
+    font-weight: 600; letter-spacing: .04em; text-transform: uppercase; background: rgba(255,255,255,.18); color: #fff; vertical-align: 2px; }
+  #you.show { opacity: 1; transform: none; }
+  #sub { text-align: center; font-size: clamp(19px, 2.4vw, 27px); line-height: 1.38; font-weight: 550; min-height: 1.4em; }
+  #sub span { background: rgba(0,0,0,.42); padding: .08em .38em; border-radius: .3em; box-decoration-break: clone;
+    -webkit-box-decoration-break: clone; }
+  #sub:empty { visibility: hidden; }
+
+  /* ---- mikrofon, skriv, dölj ---- */
+  #dock { position: fixed; left: 50%; bottom: var(--safe-b); transform: translateX(-50%); display: flex; flex-direction: column;
+    align-items: center; gap: 10px; }
+  #controls { display: flex; align-items: center; gap: 22px; }
+  #mic { position: relative; width: 76px; height: 76px; border-radius: 50%; border: 0; cursor: pointer; padding: 0;
+    background: #fff; color: #111; display: grid; place-items: center; touch-action: none;
+    box-shadow: 0 8px 28px rgba(0,0,0,.35); transition: background .2s, color .2s, transform .15s; }
+  #mic svg { width: 30px; height: 30px; position: relative; z-index: 1; }
+  #mic::before { /* ringen: följer ljudnivån när den hör dig, andas när den lyssnar */
+    content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 3px solid var(--state); opacity: 0;
+    transform: scale(calc(1 + var(--lvl) * .35)); transition: transform .08s linear, opacity .2s, border-color .2s; }
+  #mic.on { background: var(--green); color: #fff; }
+  #mic.on::before { opacity: .75; }
+  body[data-state="listening-idle"] #mic.on::before { animation: ringBreathe 2.4s ease-in-out infinite; }
+  #mic.rec { background: var(--red); color: #fff; }
+  #mic.rec::before { opacity: 1; }
+  body[data-state="thinking"] #mic, body[data-state="speaking"] #mic { background: rgba(255,255,255,.22); color: #fff; }
+  @keyframes ringBreathe { 0%, 100% { transform: scale(1); opacity: .35; } 50% { transform: scale(1.08); opacity: .8; } }
+  #mic:active { transform: scale(.95); }
+  #hint { font-size: 12.5px; color: var(--muted); text-shadow: 0 1px 6px rgba(0,0,0,.6); min-height: 1.2em; text-align: center; }
+  #typer { display: none; align-items: center; gap: 8px; padding: 6px 6px 6px 16px; border-radius: 999px;
+    width: min(560px, calc(100vw - 40px)); box-sizing: border-box; }
+  .typing #typer { display: flex; }
+  .typing #hint { display: none; }
+  #typer input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 15px; }
+  #typer input::placeholder { color: var(--muted); }
+  #typer button { width: 38px; height: 38px; border-radius: 50%; border: 0; background: #fff; color: #111; display: grid; place-items: center; cursor: pointer; }
+  #typer button svg { width: 18px; height: 18px; }
+
+  /* ---- intervjupanel ---- */
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100vw); box-sizing: border-box; padding: 22px 22px 30px;
+    background: rgba(18,18,20,.82); backdrop-filter: blur(24px) saturate(1.3); -webkit-backdrop-filter: blur(24px) saturate(1.3);
+    border-left: 1px solid var(--line); transform: translateX(105%); transition: transform .35s cubic-bezier(.2,.8,.2,1);
+    overflow-y: auto; z-index: 20; }
+  #panel.open { transform: none; }
+  #panel h2 { margin: 0 0 4px; font-size: 20px; font-weight: 650; }
+  #panel h3 { margin: 26px 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  #panel p { margin: 0; color: var(--muted); font-size: 13.5px; }
+  #panel .close { position: absolute; top: 16px; right: 16px; width: 36px; height: 36px; border: 0; background: rgba(255,255,255,.1); color: #fff; }
+  .switch { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; padding: 12px 14px; border-radius: 14px;
+    background: rgba(255,255,255,.07); cursor: pointer; }
+  .switch i { width: 44px; height: 26px; border-radius: 999px; background: rgba(255,255,255,.25); position: relative; transition: background .2s; flex: none; }
+  .switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  .switch.on i { background: var(--green); } .switch.on i::after { transform: translateX(18px); }
+  .bar { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-size: 13.5px; margin-bottom: 12px; }
+  .bar .track { grid-column: 1 / -1; height: 6px; border-radius: 999px; background: rgba(255,255,255,.12); overflow: hidden; }
+  .bar .fill { height: 100%; border-radius: 999px; background: var(--green); }
+  .bar span:nth-child(2) { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .big .track { height: 10px; } .big { font-size: 15px; font-weight: 600; }
+  .topics { display: flex; flex-wrap: wrap; gap: 6px; }
+  .topics span { padding: 5px 10px; border-radius: 999px; font-size: 12.5px; background: rgba(255,255,255,.08); color: var(--muted); }
+  .topics span.done { background: rgba(52,199,89,.22); color: #fff; }
+  .topics span.done::before { content: "✓ "; }
+
+  /* ---- meddelanden ---- */
+  #toast { position: fixed; top: calc(var(--safe-t) + 60px); left: 50%; transform: translate(-50%, -20px); padding: 10px 16px;
+    border-radius: 14px; font-size: 14px; opacity: 0; transition: opacity .3s, transform .3s; pointer-events: none; z-index: 30;
+    max-width: min(520px, calc(100vw - 40px)); text-align: center; }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ---- start ---- */
+  #start { position: fixed; inset: 0; display: grid; place-items: center; z-index: 40; cursor: pointer;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,.25), rgba(0,0,0,.7)); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+  #start .card { text-align: center; padding: 34px 38px 30px; border-radius: 28px; max-width: 360px; margin: 20px; }
+  #start .card b { display: block; font-size: 30px; font-weight: 700; letter-spacing: -.02em; }
+  #start .card .tagline { color: var(--muted); font-size: 14px; margin-top: 4px; }
+  #start .go { margin-top: 26px; display: inline-flex; align-items: center; gap: 10px; padding: 14px 26px; border-radius: 999px;
+    border: 0; background: var(--green); color: #fff; font-size: 17px; font-weight: 600; cursor: pointer; box-shadow: 0 10px 30px rgba(52,199,89,.35); }
+  #start .go svg { width: 20px; height: 20px; }
+  #start .fine { margin-top: 18px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+  /* ---- dölj allt (h) ---- */
+  .hide #scrimTop, .hide #scrimBot, .hide #who, .hide #top, .hide #self, .hide #tools, .hide #captions #you, .hide #dock,
+  .hide #panel { opacity: 0 !important; pointer-events: none !important; }
+  #who, #top, #dock, #tools { transition: opacity .3s; }
+
+  @media (max-width: 640px) {
+    #who b { font-size: 19px; } #self { width: 104px; } #top { gap: 8px; } .icon { width: 40px; height: 40px; }
+    #captions { bottom: calc(var(--safe-b) + 140px); } #intervju span { display: none; } #intervju { padding: 0 4px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
-<div id="status"><i></i><span>Redo</span></div>
-<div id="tools"></div>
-<div id="you"></div>
-<div id="sub"></div>
-<div id="dock">
-  <button id="mic" title="Håll inne och prata (eller håll mellanslag)">🎤</button>
-  <input id="txt" placeholder="Håll in 🎤 eller mellanslag och prata, eller skriv här …" autocomplete="off">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></symbol>
+  <symbol id="i-micoff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 9.3V5a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5.1 2.1M19 10a7 7 0 0 1-1.1 3.8M5 10a7 7 0 0 0 11.4 5.4M12 17v4M8 21h8M3 3l18 18"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.9 17.9A10 10 0 0 1 12 20c-7 0-11-8-11-8a18 18 0 0 1 5.1-5.9M9.9 4.2A9 9 0 0 1 12 4c7 0 11 8 11 8a18 18 0 0 1-2.2 3.2M1 1l22 22"/><path d="M14.1 14.1a3 3 0 1 1-4.2-4.2"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+</svg>
+<div class="ui">
+  <div id="scrimTop"></div><div id="scrimBot"></div>
+  <div id="who">
+    <b id="whoName">Robin</b>
+    <div id="status"><i></i><span>Redo</span></div>
+    <small>AI-version · allt körs på datorn hemma</small>
+  </div>
+  <div id="top">
+    <button id="intervju" class="icon glass" title="Intervjuläge"></button>
+    <button id="camBtn" class="icon glass" title="Visa/dölj din bild"><svg><use href="#i-cam"/></svg></button>
+    <button id="hideBtn" class="icon glass" title="Dölj allt utom ansiktet (H)"><svg><use href="#i-eye"/></svg></button>
+  </div>
+  <div id="self" class="hidden"><div id="idbadge"></div></div>
+  <div id="tools"></div>
+  <div id="captions"><div id="you"></div><div id="sub"></div></div>
+  <div id="dock">
+    <div id="typer" class="glass"><input id="txt" placeholder="Skriv till Robin …" autocomplete="off">
+      <button id="sendBtn" title="Skicka"><svg><use href="#i-send"/></svg></button></div>
+    <div id="controls">
+      <button id="kbdBtn" class="icon glass" title="Skriv i stället (/)"><svg><use href="#i-kbd"/></svg></button>
+      <button id="mic" title="Mikrofonen av. Klicka för att slå på. Håll mellanslag för att prata."><svg><use href="#i-micoff"/></svg></button>
+      <span style="width:44px"></span>
+    </div>
+    <div id="hint"></div>
+  </div>
+  <aside id="panel" aria-label="Intervjuläge">
+    <button class="icon close" id="panelClose" title="Stäng"><svg><use href="#i-x"/></svg></button>
+    <h2>Lära känna Robin</h2>
+    <p>När du sitter tyst vid datorn ställer tvillingen frågor om dig och ber om röstprov i olika lägen, så att den blir mer lik dig.</p>
+    <div class="switch" id="ivSwitch"><span>Intervjuläge</span><i></i></div>
+    <h3>Röstprov</h3><div id="ivVoice"></div>
+    <h3>Ämnen</h3><div class="topics" id="ivTopics"></div>
+  </aside>
+  <div id="toast" class="glass"></div>
+  <div id="start"><div class="card glass">
+    <b id="startName">Robin</b>
+    <div class="tagline">AI-version av Robin</div>
+    <button class="go"><svg><use href="#i-mic"/></svg>Starta samtal</button>
+    <div class="fine">Mikrofonen och kameran används för att höra och känna igen dig.<br>Allt stannar på datorn hemma.</div>
+  </div></div>
 </div>
-<div id="start"><div><b>Tryck för att träffa Robin</b><span>Ljudet behöver en knapptryckning för att starta</span></div></div>
 <script>
 (() => {
   'use strict';
   const vem = new URLSearchParams(location.search).get('vem') || 'robin';
   const $ = id => document.getElementById(id);
-  const statusEl = $('status'), sub = $('sub'), you = $('you'), txt = $('txt'), mic = $('mic');
+  const statusEl = $('status'), sub = $('sub'), you = $('you'), txt = $('txt'), mic = $('mic'), hint = $('hint');
   const twin = () => window.__twin;
 
-  function setStatus(k, label) { statusEl.className = k; statusEl.lastChild.textContent = label; }
+  // Tillståndet styr färgen på pricken och ringen runt mikrofonen (CSS: body[data-state]) och hjälptexten under.
+  const HINTS = { '': 'Klicka på mikrofonen för att prata', 'listening-idle': 'Prata bara – jag lyssnar',
+    listening: 'Jag hör dig …', thinking: '', speaking: 'Håll mellanslag för att avbryta' };
+  function setStatus(k, label) { document.body.dataset.state = k; statusEl.lastChild.textContent = label; hint.textContent = HINTS[k] ?? ''; }
+  // Hans undertext: varje fras i en egen markerad rad (läsbar mot videon).
+  function setSub(t) { sub.replaceChildren(); if (t) { const s = document.createElement('span'); s.textContent = t; sub.append(s); } }
+  let toastT = 0;
+  function toast(msg, ms = 4500) { const el = $('toast'); el.textContent = msg; el.classList.add('show');
+    clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), ms); }
 
   // ---- uppspelningskö: meningarna spelas i ordning, munnen följer ljudet ----
   const queue = []; let playing = false, gen = 0, lastPlayEnd = 0;
@@ -71,11 +233,11 @@
     if (playing) return; playing = true;
     while (queue.length && myGen === gen) {
       const item = queue.shift();
-      if (item.text) sub.textContent = item.text; setStatus('speaking', 'Pratar');
+      if (item.text) setSub(item.text); setStatus('speaking', 'Pratar');
       await twin().play(item.url, item);
     }
     playing = false; lastPlayEnd = Date.now();
-    if (myGen === gen && !busy) { idleStatus(); setTimeout(() => { if (!playing) sub.textContent = ''; }, 2500); }
+    if (myGen === gen && !busy) { idleStatus(); setTimeout(() => { if (!playing) setSub(''); }, 2500); }
   }
   function interrupt() { gen++; queue.length = 0; twin() && twin().stop(); playing = false; }
 
@@ -99,7 +261,7 @@
     text = text.trim(); if (!text) return;
     interrupt(); const myGen = gen; busy = true;
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
-    sub.textContent = ''; setStatus('thinking', 'Tänker');
+    setSub(''); setStatus('thinking', 'Tänker');
     if (typeof proactiveStreak !== 'undefined') { proactiveStreak = 0; lastActivity = Date.now(); }  // Robin pratade
     await ask({ text, vem: speaker || seen || vem }, myGen);
     busy = false; if (!playing && myGen === gen) idleStatus();
@@ -122,11 +284,11 @@
           const ev = JSON.parse(line); if (myGen !== gen) continue;
           if (ev.type === 'av') {
             if (!started) { started = true; playing = true; setStatus('speaking', 'Pratar'); }
-            if (ev.text) sub.textContent = ev.text;
+            if (ev.text) setSub(ev.text);
             t.rt.push(ev);
           } else if (ev.type === 'end') t.rt.end(ev.resume);
           else if (ev.type === 'tool') chip(ev.label, ev.args);
-          else if (ev.type === 'error') sub.textContent = '⚠️ ' + ev.message;
+          else if (ev.type === 'error') toast('Något gick fel: ' + ev.message);
           else if (ev.type === 'done' && ev.marks) console.log('rt', ev.marks);
         }
       }
@@ -149,7 +311,7 @@
         const ev = JSON.parse(line); if (myGen !== gen) continue;
         if (ev.type === 'audio' || ev.type === 'video') { queue.push(ev); pump(myGen); }
         else if (ev.type === 'tool') chip(ev.label, ev.args);
-        else if (ev.type === 'error') { sub.textContent = '⚠️ ' + ev.message; }
+        else if (ev.type === 'error') toast('Något gick fel: ' + ev.message);
       }
     }
   }
@@ -171,7 +333,8 @@
     try { // Ingen brusreducering eller automatisk volym: Robins röst sparas för träning och ska vara så ren som möjligt.
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false,
         autoGainControl: false, channelCount: 1, sampleRate: 48000 } });
-    } catch (e) { sub.textContent = 'Kunde inte öppna mikrofonen.'; return false; }
+    } catch (e) { toast('Kunde inte öppna mikrofonen. Tillåt den i webbläsaren – eller skriv i stället.', 7000);
+      document.body.classList.add('typing'); return false; }
     micCtx = new AudioContext({ sampleRate: 48000 }); sr = micCtx.sampleRate;
     const src = micCtx.createMediaStreamSource(stream), proc = micCtx.createScriptProcessor(2048, 1, 1);
     src.connect(proc); proc.connect(micCtx.destination);  // utgången är tyst; krävs för att processorn ska köras
@@ -184,6 +347,7 @@
     let s = 0; for (let i = 0; i < block.length; i++) s += block[i] * block[i];
     const rms = Math.sqrt(s / block.length);
     const listening = pushToTalk || (handsFree && !twinBusy());
+    document.documentElement.style.setProperty('--lvl', listening ? Math.min(1, Math.max(0, (rms - noise) * 14)).toFixed(3) : 0);
     if (!listening) { if (recState === 'speech' && !pushToTalk && !ending) resetListen(); preroll = []; return; }
     if (recState === 'idle') noise = 0.95 * noise + 0.05 * Math.min(rms, noise * 3 + 0.002);  // brusgolvet följer rummet
     const speaking = pushToTalk || rms > Math.max(noise * 3.5, 0.008);
@@ -243,9 +407,9 @@
 
   async function setHandsFree(on) {
     if (on && !(await startMic())) return;
-    handsFree = on; mic.classList.toggle('on', on); mic.textContent = on ? '🎙️' : '🎤';
-    mic.title = on ? 'Samtalsläge på: prata bara. Klicka för att stänga av.' : 'Samtalsläge av. Klicka för att slå på.';
-    txt.placeholder = on ? 'Prata bara – jag lyssnar. Eller skriv här …' : 'Klicka 🎤 för samtalsläge, håll mellanslag, eller skriv …';
+    handsFree = on; mic.classList.toggle('on', on);
+    mic.innerHTML = `<svg><use href="#i-${on ? 'mic' : 'micoff'}"/></svg>`;
+    mic.title = on ? 'Samtalsläge på: prata bara. Klicka för att stänga av mikrofonen.' : 'Mikrofonen av. Klicka för att slå på. Håll mellanslag för att prata.';
     if (!twinBusy()) setStatus(on ? 'listening-idle' : '', on ? 'Lyssnar' : 'Redo');
   }
   window.__mic = { setHandsFree, state: () => ({ handsFree, recState, noise, twinBusy: twinBusy() }),  // för test
@@ -259,14 +423,15 @@
   txt.addEventListener('keydown', e => { if (e.key === 'Enter') { send(txt.value); txt.value = ''; txt.blur(); } });
 
   // ---- kamera: känner tvillingen igen Robin? En bild var tredje sekund till /api/face ----
-  const badge = document.createElement('div'); badge.id = 'idbadge'; document.body.appendChild(badge);
+  const badge = $('idbadge');
   let seen = null;  // vem kameran känner igen just nu
   function idBadge(text, ok) { badge.textContent = text; badge.className = ok ? 'ok' : ''; }
   async function startCamera() {
     let cam;
     try { cam = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } }); }
-    catch (e) { idBadge('Ingen kamera', false); return; }
+    catch (e) { $('camBtn').classList.add('off'); $('camBtn').title = 'Ingen kamera: tvillingen ser inte vem som pratar'; return; }
     const v = document.createElement('video'); v.srcObject = cam; v.muted = true; v.playsInline = true; await v.play();
+    $('self').prepend(v); $('self').classList.remove('hidden');  // din egen bild, som i ett videosamtal
     const c = document.createElement('canvas'); c.width = 640; c.height = 480;
     setInterval(async () => {
       c.getContext('2d').drawImage(v, 0, 0, 640, 480);
@@ -275,24 +440,47 @@
         const r = await (await fetch('/api/face', { method: 'POST', body: blob })).json();
         seen = r.name || null;
         const label = r.name ? r.name.charAt(0).toUpperCase() + r.name.slice(1) : 'Okänd';
-        idBadge(!r.face ? '👤 Ingen i bild' : `👤 ${label} (${r.score})`, !!r.name);
+        idBadge(!r.face ? 'Ingen i bild' : r.name ? `✓ ${label}` : 'Okänd', !!r.name);
+        badge.title = r.face ? `Likhet ${r.score}` : '';
       } catch (e) {}
     }, 3000);
   }
 
   // ---- intervjuläge: tvillingen tar initiativet när Robin sitter tyst vid datorn ----
-  const prog = document.createElement('div'); prog.id = 'intervju'; document.body.appendChild(prog);
+  const prog = $('intervju'), panel = $('panel');
   let interviewOn = vem === 'robin', lastActivity = Date.now(), lastProactive = 0, proactiveStreak = 0;
   async function refreshProgress() {
     try {
       const s = await (await fetch('/api/intervju')).json();
       const amnen = s.amnen_klara.length, tot = amnen + s.amnen_kvar.length;
-      prog.textContent = `${interviewOn ? '🎓' : '⏸️'} Röst ${String(s.rost_totalt_min).replace('.', ',')} av ${s.rost_mal_min} min · Ämnen ${amnen}/${tot}`;
-      prog.title = (interviewOn ? 'Intervjuläge på' : 'Intervjuläge av') + ' (klicka för att växla). Röst per läge: ' +
-        Object.entries(s.rost_sekunder).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${Math.round(v)} s`).join(', ');
+      const frac = Math.min(1, (s.rost_totalt_min / s.rost_mal_min + amnen / tot) / 2), C = 2 * Math.PI * 13;
+      const min = n => String(n).replace('.', ',');
+      prog.innerHTML = `<svg class="ring" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="rgba(255,255,255,.2)" stroke-width="3"/>
+        <circle cx="16" cy="16" r="13" fill="none" stroke="${interviewOn ? 'var(--green)' : 'rgba(255,255,255,.5)'}" stroke-width="3" stroke-linecap="round"
+        stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - frac)}" transform="rotate(-90 16 16)"/></svg><span>${interviewOn ? 'Lär känna dig' : 'Intervju av'}</span>`;
+      prog.title = `Intervjuläge ${interviewOn ? 'på' : 'av'}: röst ${min(s.rost_totalt_min)} av ${s.rost_mal_min} min, ämnen ${amnen} av ${tot}. Klicka för mer.`;
+      $('ivSwitch').classList.toggle('on', interviewOn);
+      const NAMN = { berattande: 'Berättande', vardagligt: 'Vardagligt', glad: 'Glad', lugn_trostande: 'Lugn och tröstande',
+        bestamd: 'Bestämd', fragor: 'Frågor', skratt: 'Skratt', las: 'Läsa upp', samtal: 'Vanligt samtal' };
+      const goal = s.rost_mal_sekunder || {};
+      $('ivVoice').innerHTML = `<div class="bar big"><span>Totalt</span><span>${min(s.rost_totalt_min)} av ${s.rost_mal_min} min</span>
+        <div class="track"><div class="fill" style="width:${Math.min(100, 100 * s.rost_totalt_min / s.rost_mal_min)}%"></div></div></div>` +
+        Object.keys({ ...goal, ...s.rost_sekunder }).map(k => {
+          const v = s.rost_sekunder[k] || 0, g = goal[k];
+          return `<div class="bar"><span>${NAMN[k] || k}</span><span>${Math.round(v)}${g ? ' / ' + g : ''} s</span>
+            <div class="track"><div class="fill" style="width:${g ? Math.min(100, 100 * v / g) : (v ? 100 : 0)}%"></div></div></div>`;
+        }).join('');
+      const TOPIC = { jobb_och_projekt: 'Jobb och projekt', vardrag: 'Värderingar', mat_och_fritid: 'Mat och fritid',
+        regler_hemma: 'Regler hemma', trost: 'Tröst' };
+      const nice = t => TOPIC[t] || t.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+      $('ivTopics').innerHTML = [...s.amnen_klara.map(t => `<span class="done">${nice(t)}</span>`),
+        ...s.amnen_kvar.map(t => `<span>${nice(t)}</span>`)].join('');
     } catch (e) {}
   }
-  prog.onclick = () => { interviewOn = !interviewOn; proactiveStreak = 0; refreshProgress(); };
+  prog.onclick = () => { panel.classList.toggle('open'); refreshProgress(); };
+  $('panelClose').onclick = () => panel.classList.remove('open');
+  $('ivSwitch').onclick = () => { interviewOn = !interviewOn; proactiveStreak = 0; refreshProgress(); };
+  if (vem !== 'robin') prog.style.display = 'none';  // intervjun gäller bara Robin själv
   setInterval(refreshProgress, 30000);
   setInterval(() => {  // Robin syns, ingen pratar och det har varit tyst en stund: ställ nästa fråga
     const st = window.__mic ? window.__mic.state() : {};
@@ -308,7 +496,23 @@
     busy = false; if (!playing && myGen === gen) idleStatus(); refreshProgress();
   }
 
+  // ---- knappar: din bild, dölj allt, skriv ----
+  $('camBtn').onclick = () => $('self').classList.toggle('hidden');
+  $('hideBtn').onclick = () => document.body.classList.toggle('hide');
+  function typing(on) { document.body.classList.toggle('typing', on); if (on) txt.focus(); else txt.blur(); }
+  $('kbdBtn').onclick = () => typing(!document.body.classList.contains('typing'));
+  $('sendBtn').onclick = () => { send(txt.value); txt.value = ''; };
+  addEventListener('keydown', e => {
+    if (e.key === '/' && document.activeElement !== txt) { e.preventDefault(); typing(true); }
+    if (e.key === 'Escape') { panel.classList.remove('open'); if (document.activeElement === txt) typing(false); }
+  });
+
   // ---- start: ljud kräver en knapptryckning; tvillingen hälsar ----
+  if (vem !== 'robin') {  // barnen: "pappa"
+    const Name = vem.charAt(0).toUpperCase() + vem.slice(1);
+    $('startName').textContent = `Hej ${Name}!`; document.querySelector('#start .tagline').textContent = 'Prata med AI-pappa';
+  }
+  setStatus('', 'Redo');
   $('start').onclick = async () => {
     $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true); refreshProgress();
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
