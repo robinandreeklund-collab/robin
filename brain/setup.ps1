@@ -1,0 +1,27 @@
+# Ordnar hjärnan på RTX 5090-datorn: Python-miljö + modellerna i LM Studio med fasta namn.
+# Kör i brain\:  powershell -ExecutionPolicy Bypass -File setup.ps1
+# Kan köras om när som helst (t.ex. efter omstart), det som redan finns hoppas över.
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$py = '.venv\Scripts\python.exe'
+$lms = "$env:USERPROFILE\.lmstudio\bin\lms.exe"
+
+if (-not (Test-Path $py)) { py -3.12 -m venv .venv }
+& $py -m pip install --quiet --upgrade pip
+& $py -m pip install --quiet "openai>=1.60" numpy
+
+# lms skriver vanliga meddelanden på stderr, som Windows PowerShell annars ser som fel.
+$ErrorActionPreference = 'Continue'
+
+# Modellerna. VRAM-budget på 32 GB: Qwen ~17 GB + kontext, bge-m3 ~1 GB, MuseTalk ~3,5 GB, resten över till STT/TTS.
+$chat  = 'qwen/qwen3.8-27b'
+$embed = 'text-embedding-bge-m3'
+$have = & $lms ls 2>&1 | Out-String
+if ($have -notmatch [regex]::Escape($chat))  { & $lms get $chat -y }
+if ($have -notmatch [regex]::Escape($embed)) { & $lms get 'https://huggingface.co/gpustack/bge-m3-GGUF' --gguf -y }
+
+& $lms server start 2>&1 | Out-Null
+$loaded = & $lms ps 2>&1 | Out-String
+if ($loaded -notmatch 'robin-hjarna') { & $lms load $chat  --gpu max --context-length 16384 --identifier robin-hjarna -y }
+if ($loaded -notmatch 'robin-minne')  { & $lms load $embed --gpu max --identifier robin-minne -y }
+& $lms ps

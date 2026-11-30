@@ -4,4 +4,5 @@ Läs **HANDOVER.md** först. Där står mål, krav, integritetsregler och nästa
 
 - Svara Robin på svenska.
 - Foton och videor av Robin och barnen får aldrig hamna i git eller laddas upp utan att han ber om det (`twin/private/`, `twin/gaussian/TalkingGaussian/` är gitignorerade).
-- Nuvarande fas: bara tvillingens utseende och rörelser. Ingen AI-hjärna eller app än.
+- Nuvarande fas: tvillingens utseende och rörelser, och (sedan 2026-11-30, på Robins begäran) hjärnan mot LM Studio i `brain/`. Ingen app än.
+- Huvuddatorn är nu RTX 5090-datorn (Windows, 126 GB RAM). LM Studio-servern kör på `127.0.0.1:1234`.
