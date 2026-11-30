@@ -31,7 +31,9 @@ sys.path.insert(0, str(REPO / "brain"))
 from robin_brain import Twin  # noqa: E402
 
 PORT = int(os.environ.get("TWIN_PORT", "8790"))
-VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")  # Robins klonade röst (Chatterbox)
+VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")
+VOCAB = ("Robin, Evelina, Elton, Ellie, Tula, Fröjd, Hjo, Vättern, Crewlo, Vättaporten, Kupatana, "
+         "Sven Fridén, Fredrik Åberg, Marie, Kerstin, Agnes, Bergboms, Blekinge Tekniska Högskola.")  # Robins klonade röst (Chatterbox)
 SENTENCE_END = re.compile(r"(.+?[.!?…:])(\s+|$)", re.S)
 
 
@@ -100,7 +102,8 @@ class Ears:
                               "-ac", "1", "-ar", "16000", "pipe:1"], input=audio, capture_output=True, check=True).stdout
         samples = np.frombuffer(pcm, dtype=np.float32)
         with self.lock:
-            segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=True)
+            # Namn och ord som Whisper annars hör fel ("Crewlo" blev "Cruel").
+            segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=True, initial_prompt=VOCAB)
             return " ".join(s.text.strip() for s in segs).strip()
 
 
