@@ -242,7 +242,7 @@ SESSIONS: dict[str, dict] = {}
 from concurrent.futures import ThreadPoolExecutor
 POOL = ThreadPoolExecutor(max_workers=8)
 CTX_FRAMES = 25          # ljudkontext bakåt (1 s) vid beräkning av whisper-funktioner för en bit
-JPEG_WIDTH = 768         # bildbredd i strömmen (mindre data över nätet; webbläsaren skalar upp)
+JPEG_WIDTH = 640         # bildbredd i strömmen (mindre data och avkodning på laptopen; webbläsaren skalar upp)
 
 
 def _stream_chunk(face: "Face", sess: dict, final: bool) -> list[bytes]:

@@ -8,6 +8,7 @@ Referensklippet är 18 s av Robins egen röst från en Pocket-inspelning (ljud/r
 Webbservern (twin/app/server.py) använder den här om den kör, annars Piper.
 """
 import argparse
+import os
 import io
 import queue
 import sys
@@ -225,7 +226,7 @@ def main():
         say("Hej, nu är jag igång.")
     global STREAMER
     from stream_tts import StreamTTS
-    STREAMER = StreamTTS(TTS, REF)  # strömmande röst (stream_tts.py), samma modell
+    STREAMER = StreamTTS(TTS, os.environ.get("TWIN_VOICE_REF", REF), cfm_steps=5)  # strömmande röst: 5 steg (7 gav RTF 0,85 och hack när ansiktet räknar samtidigt)
     for _ in STREAMER.stream("Hej, nu är jag igång."):
         pass
     gpu(enroll_from_disk)

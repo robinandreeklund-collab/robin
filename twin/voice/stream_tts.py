@@ -22,7 +22,7 @@ from transformers.generation.logits_process import (MinPLogitsWarper, Repetition
                                                     TopPLogitsWarper)
 
 SR = 24000
-HOLD = int(0.08 * SR)      # kvarhålls i slutet av varje bit (de sista polletterna kan ändras när fler kommer)
+HOLD = int(0.16 * SR)      # sista 4 polletterna kvarhålls: de påverkas av att avkodaren tror att meningen slutar där
 FADE = int(0.02 * SR)      # övertoning vid skarvarna
 SPT = SR // 25             # ljudprov per talpollett (25 polletter per sekund)
 CTX = 50                   # polletter bakåtkontext vid avkodning av en bit (ca 2 s)
@@ -31,8 +31,9 @@ CFM_STEPS = 5              # avkodningssteg (standard 10): 0,21 s i stället fö
 
 
 class StreamTTS:
-    def __init__(self, tts, ref_wav: str, exaggeration: float = 0.5):
+    def __init__(self, tts, ref_wav: str, exaggeration: float = 0.5, cfm_steps: int = 10):
         self.tts = tts
+        self.cfm_steps = cfm_steps  # avkodningssteg: 10 = Chatterbox standard (bäst ljud), 5 = snabbare men sämre
         tts.prepare_conditionals(ref_wav, exaggeration=exaggeration)  # en gång, inte per mening
         self.sr = tts.sr
 
@@ -80,16 +81,22 @@ class StreamTTS:
                         output_hidden_states=True, return_dict=True)
             past = out.past_key_values
 
-    def _decode(self, tokens: list, start: int = 0) -> np.ndarray:
-        """Avkodar polletterna från index `start`. Varje pollett blir exakt SPT ljudprov."""
+    def _decode(self, tokens: list, start: int = 0, final: bool = True) -> np.ndarray:
+        """Avkodar polletterna från index `start`. Varje pollett blir exakt SPT ljudprov.
+        final=False: modellens strömningsläge. De sista 3 polletterna (dess "framåtblick") avkodas inte än, så att
+        biten inte rundas av som om meningen tog slut där; de kommer med i nästa bit."""
+        s3 = self.tts.s3gen
         toks = drop_invalid_tokens(torch.cat(tokens[start:], dim=1)[0]).to(self.tts.device)
-        if toks.numel() == 0:
+        if toks.numel() <= (0 if final else 3):
             return np.zeros(0, dtype=np.float32)
-        wav, _ = self.tts.s3gen.inference(speech_tokens=toks, ref_dict=self.tts.conds.gen, n_cfm_timesteps=CFM_STEPS)
+        mels = s3.flow_inference(toks, ref_dict=self.tts.conds.gen, n_cfm_timesteps=self.cfm_steps, finalize=final)
+        wav, _ = s3.hift_inference(mels.to(dtype=s3.dtype), None)
+        if start == 0:  # samma mjuka start som Chatterbox (mot "läckage" från referensklippet)
+            wav[:, :len(s3.trim_fade)] *= s3.trim_fade
         return wav.squeeze(0).float().cpu().numpy()
 
     @torch.inference_mode()
-    def stream(self, text: str, first: int = 10, every: int = 25, stats: dict | None = None):
+    def stream(self, text: str, first: int = 14, every: int = 25, stats: dict | None = None):
         """Ger ljudbitar (float32, 24 kHz) så fort de finns. stats fylls med tider om den skickas in."""
         t0 = time.perf_counter()
         tokens, emitted, prev_tail, next_at, n_chunks = [], 0, None, first, 0
@@ -112,7 +119,7 @@ class StreamTTS:
             # Bara ett fönster: CTX polletter före det som redan skickats. Ljudet läggs på rätt plats i
             # helheten (pollett i = prov SPT*i), så att emit() kan räkna som om allt avkodats.
             w0 = max(0, emitted // SPT - CTX)
-            part = self._decode(tokens, w0)
+            part = self._decode(tokens, w0, final=True)  # finalize=False har ett fel i Chatterbox (masklängd); HOLD täcker i stället
             full = np.zeros(SPT * w0 + len(part), dtype=np.float32)
             full[SPT * w0:] = part
             return emit(full, final)
