@@ -1,0 +1,293 @@
+"""Lyssna som i Crewlos diktering (crewlo-l8/platform/src/platform/speech/), anpassat för samtal.
+
+Förut avgjorde webbläsaren själv att man slutat prata efter 0,7-0,9 s låg ljudnivå, och skickade hela yttrandet. Den
+som tänkte efter mitt i en mening fick den delad ("Men i grund och botten är ju..." blev en egen replik). Nu:
+
+- Webbläsaren strömmar ljudet (PCM16, 48 kHz) i bitar om ca 0,2 s till /api/listen så fort den hör något.
+- **Silero VAD** (följer med faster-whisper) avgör vad som är tal och hur lång tystnaden efter talet är, i stället
+  för en ljudnivå. Bara brus (ingen tal-del) kastas.
+- **Löpande tolkning** med KB-Whisper medan man pratar (var 0,9 s nytt tal, och direkt när en paus börjar), så att
+  texten redan är klar när pausen är lång nog: ingen väntan på tal till text efteråt.
+- **Slutet avgörs av både tystnad och text:** 0,6 s tystnad räcker om meningen ser färdig ut, men slutar den mitt i
+  ("...", "och", "men", "är ju", ett kommatecken) väntar den 1,6 s.
+- Det whisper hittar på i tystnad ("Tack för att ni tittade", "Textning ...") räknas som tystnad (Crewlos lista).
+- **refine():** fyllnadsljud bort, dubbla ord en gång, och självrättningar ("40, nej förlåt, 50" blir "50"); port av
+  Crewlos refine.ts.
+"""
+import io
+import re
+import threading
+import time
+import wave
+
+import numpy as np
+
+SR_ASR = 16000
+STEP_S = 0.9            # nytt tal innan det tolkas om
+PAUSE_MS = 600          # tystnad som avslutar en färdig mening
+LONG_MS = 1600          # tystnad som avslutar en mening som slutar mitt i
+MAX_S = 25.0            # längsta yttrande
+NOISE_S = 3.0           # så länge utan tal innan det räknas som brus
+IDLE_S = 30.0           # sessioner som inte hörts av på så länge tas bort
+
+# ---------------- text ----------------
+HALLUCINATIONS = {
+    "tack", "tack för att ni tittade", "tack för att du tittade", "tack för att ni lyssnade",
+    "tack för att du lyssnade", "textning", "textning stina hedin", "svensktextning",
+    "undertexter från amara.org-gemenskapen", "undertexter av amara.org", "musik", "skratt", "applåder",
+}
+
+
+def is_hallucination(text: str) -> bool:
+    plain = re.sub(r"\s+", " ", re.sub(r"[.!?,…\[\]()♪*-]", " ", text.lower())).strip()
+    return plain == "" or plain in HALLUCINATIONS
+
+
+# Ord som en mening sällan slutar på: kommer de sist har personen troligen bara pausat.
+OPEN_ENDINGS = {
+    "och", "men", "eller", "att", "som", "så", "för", "när", "om", "är", "ju", "typ", "alltså", "liksom", "den",
+    "det", "en", "ett", "i", "på", "med", "till", "av", "från", "jag", "vi", "du", "han", "hon", "dom", "de", "ska",
+    "kan", "vill", "har", "var", "inte", "eftersom", "fast", "utan", "då", "sen", "också", "mitt", "min", "mina",
+    "din", "vår", "lite", "mer", "väldigt", "ganska", "kanske", "nog", "ba", "bara", "eh", "öh", "ehm", "hmm",
+}
+
+
+# Bindeord: en mening som slutar så är inte klar, även om whisper satt en punkt efter.
+JOINERS = {"och", "men", "eller", "att", "som", "för", "eftersom", "så", "om", "när", "utan", "fast", "typ", "alltså"}
+
+
+def looks_unfinished(text: str) -> bool:
+    t = text.strip()
+    if not t:
+        return True
+    if t.endswith(("...", "…", ",", "-", ";", ":")):
+        return True
+    if t.endswith(("?", "!")):  # "Hur gammal är du då?" är klar fast den slutar på "då"
+        return False
+    last = re.sub(r"[^\wåäöÅÄÖ]", "", t.split()[-1].lower())
+    if t.endswith("."):
+        return last in JOINERS
+    return last in OPEN_ENDINGS
+
+
+# --- refine: port av crewlo-l8 speech/refine.ts ---
+MARKERS = ["nej förlåt", "nej vänta", "nej jag menar", "förlåt jag menar", "jag menar", "eller nej",
+           "eller rättare sagt", "rättare sagt", "rättelse", "förlåt"]
+STRONG = {"nej förlåt", "nej vänta", "nej jag menar", "förlåt jag menar", "eller nej", "rättare sagt", "rättelse",
+          "förlåt"}
+FILLERS = {"eh", "ehm", "öh", "öhm", "äh", "ähm", "hm", "hmm", "mm", "mmm"}
+MAX_REPAIR, NEAR = 8, 3
+
+
+def _norm(w: str) -> str:
+    return re.sub(r"[.,!?;:]+$", "", w.lower())
+
+
+def _tidy(words):
+    out = []
+    for w in words:
+        if _norm(w) in FILLERS:
+            if w.endswith(",") and out and not re.search(r"[,.!?]$", out[-1]):
+                out[-1] += ","
+            continue
+        if out and _norm(out[-1]) == _norm(w) and re.fullmatch(r"[^\W\d_]+", _norm(w)):
+            out[-1] = w
+            continue
+        out.append(w)
+    return out
+
+
+def _repair_start(before, correction):
+    window = max(0, len(before) - MAX_REPAIR)
+    near = max(window, len(before) - NEAR)
+    for k in range(min(3, len(correction))):
+        word = _norm(correction[k])
+        for i in range(len(before) - 1, near - 1, -1):
+            if _norm(before[i]) == word and i - k >= window:
+                return i - k
+    return max(0, len(before) - 1)
+
+
+def _marker_at(words, at):
+    for m in MARKERS:
+        parts = m.split(" ")
+        if all(at + k < len(words) and _norm(words[at + k]) == p for k, p in enumerate(parts)):
+            return len(parts)
+    return 0
+
+
+def _repair_marker(words, at):
+    n = _marker_at(words, at)
+    if n == 0:
+        return 0
+    if n == 1 and not re.search(r"[,.!?]$", words[at]):
+        return 0
+    if not re.search(r"[.!?]$", words[at - 1]):
+        return n
+    return n if " ".join(_norm(w) for w in words[at:at + n]) in STRONG else 0
+
+
+def _correction_end(words, start):
+    for i in range(start, len(words)):
+        if re.search(r"[.!?]$", words[i]):
+            return i + 1
+    return len(words)
+
+
+def _case_like(correction, replaced):
+    if not correction or replaced is None or _norm(correction[0]) != _norm(replaced):
+        return list(correction)
+    first = correction[0]
+    return [re.sub(r"[,;:.!?]$", "", replaced) + first[len(_norm(first)):], *correction[1:]]
+
+
+def _repair(words):
+    out = list(words)
+    at = 1
+    while at < len(out):
+        n = _repair_marker(out, at)
+        if n:
+            end = _correction_end(out, at + n)
+            correction = [re.sub(r"^,", "", w) for w in out[at + n:end]]
+            if correction:
+                before = [re.sub(r"[,;:.!?]$", "", w) if i == at - 1 else w for i, w in enumerate(out[:at])]
+                start = _repair_start(before, correction)
+                out = [*before[:start], *_case_like(correction, before[start] if start < len(before) else None),
+                       *out[end:]]
+                at = start + 1
+                continue
+        at += 1
+    return out
+
+
+def refine(spoken: str) -> str:
+    words = [w for w in re.sub(r"\s+", " ", spoken).strip().split(" ") if w]
+    text = re.sub(r"\s+([,.!?])", r"\1", " ".join(_repair(_tidy(words)))).strip()
+    if not text:
+        return ""
+    text = text[0].upper() + text[1:]
+    return text if re.search(r"[.!?…]$", text) else text + "."
+
+
+# ---------------- lyssnarsessioner ----------------
+def _vad():
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    opts = VadOptions(threshold=0.5, min_silence_duration_ms=250, speech_pad_ms=60, min_speech_duration_ms=120)
+    return lambda a: get_speech_timestamps(a, opts)
+
+
+class Session:
+    def __init__(self, sid: str, sr: int, transcribe):
+        self.sid, self.sr, self.transcribe = sid, sr, transcribe
+        self.raw: list[np.ndarray] = []      # int16 i mikrofonens takt (sparas för röstträning)
+        self.n_raw = 0
+        self.a16 = np.zeros(0, np.float32)
+        self.speech: list[dict] = []
+        self.text, self.text_upto, self.busy = "", 0, False
+        self.final, self.closed = False, False
+        self.lock = threading.Lock()
+        self.t0 = self.seen = time.time()
+        self.vad = _vad()
+        self.marks: dict[str, float] = {}
+
+    # ljud in
+    def add(self, pcm: bytes, final: bool) -> dict:
+        from scipy.signal import resample_poly
+        with self.lock:
+            self.seen = time.time()
+            if pcm:
+                x = np.frombuffer(pcm, "<i2").copy()
+                self.raw.append(x)
+                self.n_raw += len(x)
+                full = np.concatenate(self.raw).astype(np.float32) / 32768
+                self.a16 = (resample_poly(full, SR_ASR, self.sr).astype(np.float32) if self.sr != SR_ASR else full)
+                self.speech = self.vad(self.a16)
+            self.final = self.final or final
+            self._maybe_transcribe()
+            return self._status()
+
+    def _speech_end(self) -> int:
+        return self.speech[-1]["end"] if self.speech else 0
+
+    def _maybe_transcribe(self):
+        if self.busy or not self.speech:
+            return
+        n, end = len(self.a16), self._speech_end()
+        trailing = n - end
+        new_speech = end - self.text_upto
+        pause_started = trailing >= int(0.25 * SR_ASR) and self.text_upto < end
+        if new_speech >= STEP_S * SR_ASR or pause_started or (self.final and self.text_upto < n):
+            self.busy = True
+            start = max(0, self.speech[0]["start"] - int(0.3 * SR_ASR))
+            audio, upto = self.a16[start:n].copy(), n
+            threading.Thread(target=self._run, args=(audio, upto), daemon=True).start()
+
+    def _run(self, audio, upto):
+        try:
+            text = self.transcribe(audio)
+        except Exception as e:  # tolkningen får aldrig fastna
+            print("lyssna: tolkning misslyckades:", e, flush=True)
+            text = self.text
+        with self.lock:
+            self.text, self.text_upto, self.busy = text, upto, False
+            self.marks.setdefault("first_text", time.time() - self.t0)
+            self._maybe_transcribe()
+
+    def _status(self) -> dict:
+        n = len(self.a16)
+        dur = n / SR_ASR
+        partial = "" if is_hallucination(self.text) else self.text
+        base = {"partial": partial, "s": round(dur, 2)}
+        if not self.speech:
+            if dur >= NOISE_S or self.final:
+                return {**base, "state": "noise"}
+            return {**base, "state": "listening"}
+        end = self._speech_end()
+        trailing_ms = (n - end) / SR_ASR * 1000
+        covered = self.text_upto >= end and not self.busy
+        if self.final or dur >= MAX_S:
+            if self.text_upto >= n and not self.busy:
+                return self._done(partial)
+            return {**base, "state": "listening"}
+        need = LONG_MS if looks_unfinished(partial) else PAUSE_MS
+        if trailing_ms >= need and covered:
+            return self._done(partial)
+        return {**base, "state": "listening", "tystnad_ms": int(trailing_ms), "behover_ms": need}
+
+    def _done(self, partial: str) -> dict:
+        self.closed = True
+        speech_s = sum(s["end"] - s["start"] for s in self.speech) / SR_ASR
+        if not partial or speech_s < 0.25:
+            return {"state": "noise", "partial": partial}
+        return {"state": "done", "text": refine(partial), "raw": partial, "speech_s": round(speech_s, 2)}
+
+    def wav(self) -> bytes:
+        """Hela yttrandet i mikrofonens takt (48 kHz), som wav: för röstigenkänning och röstträning."""
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(self.sr)
+            w.writeframes(np.concatenate(self.raw).tobytes() if self.raw else b"")
+        return buf.getvalue()
+
+
+class Sessions:
+    def __init__(self, transcribe):
+        self.transcribe = transcribe
+        self.items: dict[str, Session] = {}
+        self.lock = threading.Lock()
+
+    def get(self, sid: str, sr: int) -> Session:
+        with self.lock:
+            now = time.time()
+            for k in [k for k, s in self.items.items() if now - s.seen > IDLE_S or s.closed]:
+                if k != sid:
+                    del self.items[k]
+            if sid not in self.items:
+                self.items[sid] = Session(sid, sr, self.transcribe)
+            return self.items[sid]
+
+    def drop(self, sid: str):
+        with self.lock:
+            self.items.pop(sid, None)

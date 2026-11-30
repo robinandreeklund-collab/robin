@@ -155,13 +155,14 @@
   }
 
   // ---- mikrofon: samtalsläge (lyssnar hela tiden) ----
-  // Mikrofonen läses som rå PCM (48 kHz). En enkel röstdetektor (energi mot ett anpassat brusgolv) avgör när
-  // någon börjar och slutar prata. En halv sekund före starten sparas också, så att inget ord klipps. När tvillingen
-  // tänker eller pratar lyssnar den inte (annars hör den sig själv i högtalarna) – man turas om, som i telefon.
-  // Ljudet skickas som okomprimerad wav: bättre för tal till text och för att träna Robins röst senare.
-  const VAD = { startMs: 120, endMs: 700, minMs: 450, maxMs: 20000, prerollMs: 500 };
-  let micCtx = null, handsFree = false, pushToTalk = false, recState = 'idle', heard = [], preroll = [],
-      voiceMs = 0, silenceMs = 0, noise = 0.004, sr = 48000;
+  // Mikrofonen läses som rå PCM (48 kHz). Webbläsaren märker bara att någon BÖRJAR prata (ljudnivå över brusgolvet;
+  // en halv sekund före starten följer med så att inget ord klipps) och strömmar sedan ljudet i bitar om 0,2 s till
+  // /api/listen. Servern (lyssna.py, som Crewlos diktering) tolkar medan man pratar och avgör när man är KLAR:
+  // Silero VAD för tystnaden, och texten för om meningen är färdig – en paus mitt i en mening delar den inte.
+  // När tvillingen tänker eller pratar lyssnar den inte (annars hör den sig själv i högtalarna) – man turas om.
+  const VAD = { startMs: 120, chunkMs: 200, maxSilenceMs: 4000, maxMs: 25000, prerollMs: 500 };
+  let micCtx = null, handsFree = false, pushToTalk = false, recState = 'idle', preroll = [], out = [], outMs = 0,
+      voiceMs = 0, silenceMs = 0, totalMs = 0, noise = 0.004, sr = 48000, sid = null, chain = Promise.resolve(), ending = false;
   const twinBusy = () => busy || playing || Date.now() - lastPlayEnd < 500;  // halv sekund efter eget tal
 
   async function startMic() {
@@ -183,41 +184,61 @@
     let s = 0; for (let i = 0; i < block.length; i++) s += block[i] * block[i];
     const rms = Math.sqrt(s / block.length);
     const listening = pushToTalk || (handsFree && !twinBusy());
-    if (!listening) { if (recState === 'speech' && !pushToTalk) { recState = 'idle'; heard = []; } preroll = []; return; }
+    if (!listening) { if (recState === 'speech' && !pushToTalk && !ending) resetListen(); preroll = []; return; }
     if (recState === 'idle') noise = 0.95 * noise + 0.05 * Math.min(rms, noise * 3 + 0.002);  // brusgolvet följer rummet
     const speaking = pushToTalk || rms > Math.max(noise * 3.5, 0.008);
     if (recState === 'idle') {
       preroll.push(block); while (preroll.length * ms > VAD.prerollMs) preroll.shift();
       voiceMs = speaking ? voiceMs + ms : 0;
-      if (voiceMs >= VAD.startMs) { recState = 'speech'; heard = preroll.slice(); preroll = []; silenceMs = 0;
-        setStatus('listening', 'Hör dig'); mic.classList.add('rec'); }
+      if (voiceMs >= VAD.startMs) {  // någon börjar prata: öppna en lyssnarsession och skicka det som hörts
+        recState = 'speech'; sid = Math.random().toString(36).slice(2); ending = false;
+        out = preroll.slice(); outMs = out.length * ms; totalMs = outMs; preroll = []; silenceMs = 0;
+        setStatus('listening', 'Hör dig'); mic.classList.add('rec'); you.textContent = ''; flushListen(false);
+      }
       return;
     }
-    heard.push(block);
+    out.push(block); outMs += ms; totalMs += ms;
     silenceMs = speaking ? 0 : silenceMs + ms;
-    const total = heard.length * ms;
-    if ((!pushToTalk && silenceMs >= VAD.endMs) || total >= VAD.maxMs) finishUtterance(total - silenceMs);
+    // Servern avgör slutet. Säkerhet om den inte hinner: lång tystnad eller väldigt långt yttrande.
+    const force = !pushToTalk && (silenceMs >= VAD.maxSilenceMs || totalMs >= VAD.maxMs);
+    if (outMs >= VAD.chunkMs || force) flushListen(force);
   }
 
-  async function finishUtterance(speechMs) {
-    const pcm = heard; recState = 'idle'; heard = []; voiceMs = 0; mic.classList.remove('rec');
-    if (speechMs < VAD.minMs) { setStatus(handsFree ? 'listening-idle' : '', handsFree ? 'Lyssnar' : 'Redo'); return; }
-    interrupt(); busy = true; setStatus('thinking', 'Lyssnar klart …');
-    const r = await (await fetch('/api/stt', { method: 'POST', body: toWav(pcm) })).json();
-    busy = false;
-    if (r.who === 'robin' && !seen) idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
-    if (r.text) send(r.text, r.who || null);
-    else setStatus(handsFree ? 'listening-idle' : '', handsFree ? 'Lyssnar' : 'Redo');
+  function pcm16(blocks) {
+    const n = blocks.reduce((a, b) => a + b.length, 0), o = new Int16Array(n); let k = 0;
+    for (const b of blocks) for (let i = 0; i < b.length; i++) o[k++] = Math.max(-1, Math.min(1, b[i])) * 32767;
+    return o.buffer;
   }
 
-  function toWav(blocks) {  // 16-bit PCM wav, mono
-    const n = blocks.reduce((a, b) => a + b.length, 0), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
-    const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
-    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
-    v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true);
-    v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
-    let o = 44; for (const b of blocks) for (let i = 0; i < b.length; i++, o += 2) v.setInt16(o, Math.max(-1, Math.min(1, b[i])) * 32767, true);
-    return new Blob([buf], { type: 'audio/wav' });
+  // Skickar det som samlats till servern (i ordning) och följer svaret: lyssnar vidare, klar eller bara brus.
+  function flushListen(final) {
+    if (!sid) return;
+    const body = pcm16(out), mySid = sid; out = []; outMs = 0;
+    if (final) ending = true;
+    chain = chain.then(async () => {
+      if (mySid !== sid) return;
+      let r;
+      try {
+        r = await (await fetch(`/api/listen?sid=${mySid}&sr=${sr}&final=${final ? 1 : 0}`, { method: 'POST', body })).json();
+      } catch (e) { return; }
+      if (mySid !== sid) return;
+      if (r.partial && r.state === 'listening') { you.textContent = r.partial; you.classList.add('show'); }
+      if (r.state === 'done') {
+        resetListen();
+        if (r.who === 'robin' && !seen) idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
+        send(r.text, r.who || null);
+      } else if (r.state === 'noise') {
+        resetListen(); you.classList.remove('show'); idleStatus();
+      } else if (final) {  // klar från vår sida (släppt mellanslag): fråga igen tills sista tolkningen är klar
+        setStatus('thinking', 'Lyssnar klart …');
+        setTimeout(() => { if (mySid === sid) flushListen(true); }, 120);
+      }
+    });
+  }
+
+  function resetListen() {
+    recState = 'idle'; sid = null; out = []; outMs = 0; voiceMs = 0; silenceMs = 0; totalMs = 0; ending = false;
+    mic.classList.remove('rec');
   }
 
   async function setHandsFree(on) {
@@ -227,13 +248,14 @@
     txt.placeholder = on ? 'Prata bara – jag lyssnar. Eller skriv här …' : 'Klicka 🎤 för samtalsläge, håll mellanslag, eller skriv …';
     if (!twinBusy()) setStatus(on ? 'listening-idle' : '', on ? 'Lyssnar' : 'Redo');
   }
-  window.__mic = { setHandsFree, state: () => ({ handsFree, recState, noise, twinBusy: twinBusy() }) };  // för test
+  window.__mic = { setHandsFree, state: () => ({ handsFree, recState, noise, twinBusy: twinBusy() }),  // för test
+    feed(block, rate = 48000) { sr = rate; handsFree = true; onAudio(block); } };  // test: ljud utan mikrofon
   mic.addEventListener('click', () => setHandsFree(!handsFree));
   // Håll mellanslag: prata direkt (även när samtalsläget är av), släpp för att skicka.
   addEventListener('keydown', async e => { if (e.code === 'Space' && document.activeElement !== txt && !e.repeat) {
     e.preventDefault(); if (!(await startMic())) return; interrupt(); pushToTalk = true; } });
   addEventListener('keyup', e => { if (e.code === 'Space' && document.activeElement !== txt) { e.preventDefault();
-    pushToTalk = false; if (recState === 'speech') finishUtterance(heard.length * 2048 / sr * 1000); } });
+    pushToTalk = false; if (recState === 'speech') flushListen(true); } });
   txt.addEventListener('keydown', e => { if (e.key === 'Enter') { send(txt.value); txt.value = ''; txt.blur(); } });
 
   // ---- kamera: känner tvillingen igen Robin? En bild var tredje sekund till /api/face ----

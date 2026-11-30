@@ -142,3 +142,18 @@ Från fråga till första ljud+bild: **1,0–1,1 s** (förut 2,3–3,2 s), 1,8 s
 - Mikrofonen skickar efter 0,7 s tystnad (förut 0,9 s).
 - `test_rt.py` skickar `"test": true`: samma historik, men inget sparas (testfrågor i historiken fick modellen att
   upprepa gamla svar).
+
+## Lyssna som Crewlos diktering (2026-11-30)
+Förut avgjorde webbläsaren att man var klar efter 0,7–0,9 s låg ljudnivå, så en paus mitt i en mening delade den
+("Men i grund och botten är ju..." blev en egen replik). Nu, efter `crewlo-l8/platform/src/platform/speech/`:
+- Webbläsaren märker bara att någon *börjar* prata och strömmar sedan ljudet (PCM16 48 kHz, bitar om 0,2 s) till
+  `/api/listen`. Texten växer fram i rutan medan man pratar.
+- `twin/app/lyssna.py`: **Silero VAD** (från faster-whisper) mäter tystnaden efter talet, KB-Whisper tolkar löpande
+  (var 0,9 s nytt tal och när en paus börjar), och slutet avgörs av både tystnad och text: 0,6 s räcker för en färdig
+  mening, 1,6 s om den slutar mitt i ("...", "och", "att", "är ju", kommatecken). Frågetecken = färdig.
+- Crewlos lista över whisper-fraser i tystnad ("Tack för att ni tittade" ...) och `refine()` (port av `refine.ts`:
+  fyllnadsljud bort, dubbla ord, självrättningar som "40, nej förlåt, 50").
+- Uppmätt (`test_lyssna.py`, Robins sparade yttranden strömmade i realtid): klar median 0,3 s efter talet, rätt
+  text (nu även "Crewlo"); en halv mening + 1,2 s paus + fortsättning blir ett yttrande, en färdig fråga + samma paus
+  delas. I webbläsaren (testkrok `__mic.feed`) skickades repliken 0,48 s efter talets slut.
+- Röstigenkänning och sparande för röstträning görs som förut när yttrandet är klart. `&test=1` sparar inget.

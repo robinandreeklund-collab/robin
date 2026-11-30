@@ -106,8 +106,19 @@ class Ears:
             segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=True, initial_prompt=VOCAB)
             return " ".join(s.text.strip() for s in segs).strip()
 
+    def transcribe(self, samples) -> str:
+        """16 kHz float32 (lyssna.py: löpande tolkning medan man pratar). VAD är redan gjord där."""
+        self.warm()
+        with self.lock:
+            segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=False,
+                                            initial_prompt=VOCAB, condition_on_previous_text=False)
+            return " ".join(s.text.strip() for s in segs).strip()
+
 
 VOICE, EARS = Voice(), Ears()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lyssna  # noqa: E402
+LISTEN = lyssna.Sessions(EARS.transcribe)
 FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8791")
 
 
@@ -303,6 +314,18 @@ class Handler(BaseHTTPRequestHandler):
             if r.get("name"):
                 PRESENCE["name"], PRESENCE["t"] = r["name"], time.time()
             return self._send(200, json.dumps(r).encode(), "application/json")
+        if url.path == "/api/listen":  # strömmande lyssning (lyssna.py): PCM16 i bitar, servern avgör när du är klar
+            q = parse_qs(url.query)
+            sid = q.get("sid", [""])[0]
+            sess = LISTEN.get(sid, int(q.get("sr", ["48000"])[0]))
+            st = sess.add(body, q.get("final", ["0"])[0] == "1")
+            if st["state"] == "done" and q.get("test", ["0"])[0] != "1":  # test: inget sparas för röstträning
+                st.update(identify_speaker(sess.wav(), st["text"]))
+                print(f"lyssna: {st['text']!r} ({st.get('speech_s')} s tal, text klar efter "
+                      f"{sess.marks.get('first_text', 0):.2f} s)", flush=True)
+            if st["state"] in ("done", "noise"):
+                LISTEN.drop(sid)
+            return self._send(200, json.dumps(st, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/stt":
             t0 = time.perf_counter()
             text = EARS.hear(body)
