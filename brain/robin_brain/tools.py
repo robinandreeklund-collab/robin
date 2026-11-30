@@ -31,7 +31,7 @@ ALL_TOOLS = {
     "kom_ihag": _fn(
         "kom_ihag",
         "Spara något värt att minnas om lyssnaren eller familjen, t.ex. intressen, händelser, planer. "
-        "Spara korta, självständiga meningar i tredje person ('Elsa har matteprov på fredag').",
+        "Spara korta, självständiga meningar i tredje person med namn och korrekt svenska ('Elsa har matteprov på fredag', 'Robin växte upp i Hjo').",
         {"text": {"type": "string"},
          "lager": {"type": "string", "enum": ["familj", "person", "privat"],
                    "description": "familj = alla får veta, person = bara om/för lyssnaren, privat = bara Robin"}},
@@ -46,7 +46,21 @@ ALL_TOOLS = {
         {"namn": {"type": "string", "enum": ["titta_hoger", "titta_vanster", "titta_upp", "titta_ner",
                                              "luta_huvudet", "nicka", "skaka_huvudet"]}},
         ["namn"]),
+    # --- intervjuläge (bara Robin) ---
+    "be_om_rostprov": _fn(
+        "be_om_rostprov",
+        "Anropa INNAN du ber Robin prata på ett visst sätt, så märks hans nästa svar med rätt röstläge. "
+        "För 'las' får du tillbaka en mening som han ska läsa upp ordagrant.",
+        {"kategori": {"type": "string", "enum": ["berattande", "vardagligt", "glad", "lugn_trostande", "bestamd",
+                                                  "fragor", "skratt", "las"]}},
+        ["kategori"]),
+    "intervju_amne_klart": _fn(
+        "intervju_amne_klart",
+        "Bocka av ett intervjuämne när du har lärt dig det viktigaste (spara detaljerna med kom_ihag först).",
+        {"amne": {"type": "string"}, "sammanfattning": {"type": "string", "description": "en-två meningar"}},
+        ["amne", "sammanfattning"]),
 }
+OWNER_ONLY = {"glom_minne", "be_om_rostprov", "intervju_amne_klart"}
 
 CHILD_TOOLS = ["lagg_till_inkop", "visa_inkopslista", "bocka_av_inkop", "skapa_paminnelse", "visa_paminnelser",
                "kom_ihag", "rorelse"]
@@ -121,6 +135,19 @@ class ToolRunner:
 
     def glom_minne(self, id):
         return {"raderat": self.memory.forget(int(id))}
+
+    # --- intervjuläge ---
+    def be_om_rostprov(self, kategori):
+        # Webbservern ser anropet och märker Robins nästa sparade yttrande med kategorin.
+        from . import intervju
+        if kategori == "las":
+            return {"kategori": kategori, "mening_att_lasa": intervju.next_sentence(self.con)}
+        return {"kategori": kategori, "instruktion": intervju.VOICE.get(kategori, (0, ""))[1]}
+
+    def intervju_amne_klart(self, amne, sammanfattning):
+        from . import intervju
+        intervju.mark_topic(self.con, amne, sammanfattning)
+        return {"klart": amne, "status": intervju.status(self.con)}
 
     # --- kroppen (videon) ---
     def rorelse(self, namn):

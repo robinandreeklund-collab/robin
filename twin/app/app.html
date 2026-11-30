@@ -31,6 +31,9 @@
   #mic.rec { background: #ff453a; color: #fff; transform: scale(1.12); box-shadow: 0 0 0 8px rgba(255,69,58,.25); }
   #mic:disabled { opacity: .5; }
   #mic.on { background: #30d158; color: #fff; }
+  #intervju { position: fixed; right: 16px; top: max(46px, calc(env(safe-area-inset-top) + 40px)); padding: 5px 10px; border-radius: 999px;
+    background: var(--pill); color: #fff; font-size: 12px; backdrop-filter: blur(8px); cursor: pointer; }
+  #intervju:empty { display: none; }
   #mic.on.rec { background: #ff453a; }
   #status.listening-idle i { background: #30d158; animation: pulse 2s infinite; }
   #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.35); backdrop-filter: blur(6px);
@@ -39,7 +42,7 @@
   #idbadge { position: fixed; left: 16px; bottom: max(84px, calc(env(safe-area-inset-bottom) + 84px)); padding: 5px 10px; border-radius: 999px;
     background: var(--pill); color: #fff; font-size: 12px; backdrop-filter: blur(8px); }
   #idbadge:empty { display: none; } #idbadge.ok { background: rgba(48,209,88,.8); }
-  .hide #dock, .hide #status, .hide #tools, .hide #you, .hide #idbadge { display: none !important; }
+  .hide #dock, .hide #status, .hide #tools, .hide #you, .hide #idbadge, .hide #intervju { display: none !important; }
 </style>
 <div id="status"><i></i><span>Redo</span></div>
 <div id="tools"></div>
@@ -80,6 +83,8 @@
     const c = document.createElement('div'); c.className = 'chip';
     let detail = '';
     if (args.varor) detail = args.varor.join(', ');
+    else if (args.kategori) detail = args.kategori.replace('_', ' ');
+    else if (args.amne) detail = args.amne.replace(/_/g, ' ');
     else if (args.namn) detail = args.namn.replace('_', ' ').replace('hoger', 'höger').replace('vanster', 'vänster');
     else if (args.text && args.nar) detail = `${args.text} · ${args.nar.replace('T', ' kl. ')}`;
     else if (args.text) detail = args.text;
@@ -95,7 +100,14 @@
     interrupt(); const myGen = gen; busy = true;
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     sub.textContent = ''; setStatus('thinking', 'Tänker');
+    if (typeof proactiveStreak !== 'undefined') { proactiveStreak = 0; lastActivity = Date.now(); }  // Robin pratade
     const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, vem: speaker || seen || vem, frame: twin().frame ? twin().frame() : null }) });
+    await readStream(res, myGen);
+    busy = false; if (!playing && myGen === gen) idleStatus();
+    if (typeof refreshProgress === 'function') refreshProgress();
+  }
+
+  async function readStream(res, myGen) {  // ndjson: ljud/video-klipp, verktygskort, fel
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
@@ -108,7 +120,6 @@
         else if (ev.type === 'error') { sub.textContent = '⚠️ ' + ev.message; }
       }
     }
-    busy = false; if (!playing && myGen === gen) idleStatus();
   }
 
   // ---- mikrofon: samtalsläge (lyssnar hela tiden) ----
@@ -215,9 +226,39 @@
     }, 3000);
   }
 
+  // ---- intervjuläge: tvillingen tar initiativet när Robin sitter tyst vid datorn ----
+  const prog = document.createElement('div'); prog.id = 'intervju'; document.body.appendChild(prog);
+  let interviewOn = vem === 'robin', lastActivity = Date.now(), lastProactive = 0, proactiveStreak = 0;
+  async function refreshProgress() {
+    try {
+      const s = await (await fetch('/api/intervju')).json();
+      const amnen = s.amnen_klara.length, tot = amnen + s.amnen_kvar.length;
+      prog.textContent = `${interviewOn ? '🎓' : '⏸️'} Röst ${String(s.rost_totalt_min).replace('.', ',')} av ${s.rost_mal_min} min · Ämnen ${amnen}/${tot}`;
+      prog.title = (interviewOn ? 'Intervjuläge på' : 'Intervjuläge av') + ' (klicka för att växla). Röst per läge: ' +
+        Object.entries(s.rost_sekunder).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${Math.round(v)} s`).join(', ');
+    } catch (e) {}
+  }
+  prog.onclick = () => { interviewOn = !interviewOn; proactiveStreak = 0; refreshProgress(); };
+  setInterval(refreshProgress, 30000);
+  setInterval(() => {  // Robin syns, ingen pratar och det har varit tyst en stund: ställ nästa fråga
+    const st = window.__mic ? window.__mic.state() : {};
+    if (busy || playing || st.recState === 'speech') { lastActivity = Date.now(); return; }
+    const quiet = Date.now() - Math.max(lastActivity, lastPlayEnd);
+    if (interviewOn && st.handsFree && seen === 'robin' && quiet > 7000 && Date.now() - lastProactive > 20000 && proactiveStreak < 2) {
+      lastProactive = Date.now(); proactiveStreak++; sendProactive();
+    }
+  }, 1000);
+  async function sendProactive() {
+    interrupt(); const myGen = gen; busy = true; setStatus('thinking', 'Funderar på en fråga');
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '', proaktiv: true, vem: 'robin', frame: twin().frame ? twin().frame() : null }) });
+    await readStream(res, myGen);
+    busy = false; if (!playing && myGen === gen) idleStatus(); refreshProgress();
+  }
+
   // ---- start: ljud kräver en knapptryckning; tvillingen hälsar ----
   $('start').onclick = async () => {
-    $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true);
+    $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true); refreshProgress();
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
     const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();
     queue.push(r); pump(gen);

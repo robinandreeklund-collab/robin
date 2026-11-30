@@ -9,7 +9,7 @@ from typing import Iterator
 
 from openai import OpenAI
 
-from . import config, db
+from . import config, db, intervju
 from .memory import Memory
 from .tools import ToolRunner, tools_for
 
@@ -24,8 +24,9 @@ def swedish_now() -> str:
 
 
 class Twin:
-    def __init__(self, listener: str, client: OpenAI | None = None):
+    def __init__(self, listener: str, client: OpenAI | None = None, interview: bool = True):
         self.listener = listener.lower()
+        self.interview = interview  # intervjuläge med Robin: fråga om honom och samla röstprov (intervju.py)
         self.is_owner = self.listener == config.OWNER
         self.client = client or OpenAI(base_url=config.LMSTUDIO_URL, api_key="lm-studio")
         self.con = db.connect()
@@ -59,6 +60,7 @@ class Twin:
             "- Hitta inte på minnen. Vet du inte, säg det.\n"
             "- Du syns som video. Ber någon dig titta åt ett håll, nicka eller skaka på huvudet, gör det med "
             "verktyget rorelse och svara kort, till exempel 'Så här?'. Höger och vänster är din egen.\n"
+            + ("\n" + intervju.prompt_section(self.con) if self.is_owner and self.interview else "")
         )
 
     def _history(self) -> list[dict]:
@@ -81,12 +83,18 @@ class Twin:
                           json.dumps(messages, ensure_ascii=False) if messages else None))
         self.con.commit()
 
-    def reply(self, text: str, on_tool=None) -> Iterator[str]:
-        """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop."""
-        memories = self.memory.search(text, self.listener, self.is_owner)
+    PROACTIVE = ("(Robin sitter vid datorn och är tyst just nu. Ta initiativet enligt intervjuläget: ställ nästa "
+                 "fråga eller be om ett röstprov, kort. Hälsa inte igen om ni redan har pratat en stund.)")
+
+    def reply(self, text: str, on_tool=None, proactive: bool = False) -> Iterator[str]:
+        """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop.
+        proactive=True: ingen har sagt något, tvillingen tar själv initiativet (intervjuläget)."""
+        if proactive:
+            text = self.PROACTIVE
+        memories = self.memory.search("intervju om Robin" if proactive else text, self.listener, self.is_owner)
         messages = [{"role": "system", "content": self._system_prompt(memories)},
                     *self._history(), {"role": "user", "content": text}]
-        self._log("user", text)
+        self._log("user", "[tyst, tvillingen tog initiativet]" if proactive else text)
         first_new = len(messages)
         answer = ""
         for _ in range(5):  # högst fem rundor verktygsanrop per replik
@@ -119,6 +127,19 @@ class Twin:
                 if on_tool:
                     on_tool(c["name"], c["arguments"], result)
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
+        if not round_text.strip() and messages[-1]["role"] == "tool":
+            # Qwen 9B slutar ibland efter ett verktygsanrop utan att säga något. Be om ett kort svar, utan verktyg.
+            messages.append({"role": "system", "content": "Svara nu kort med ord, som Robin. Inga verktyg."})
+            stream = self.client.chat.completions.create(
+                model=config.CHAT_MODEL, messages=messages, temperature=0.7, stream=True,
+                extra_body={"reasoning_effort": "none"})
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    d = chunk.choices[0].delta.content
+                    answer += d
+                    round_text += d
+                    yield d
+            messages.pop()  # systemknuffen sparas inte i historiken
         turn = messages[first_new:]
         if turn:  # det blev verktygsanrop: spara hela förloppet så att historiken visar dem
             turn.append({"role": "assistant", "content": round_text})

@@ -166,7 +166,7 @@ def finish_gestures(state: dict | None, add: str | None = None) -> dict | None:
         return None
 
 # ---------------- vem pratar? (igenkänningen ligger i röstservern, twin/voice/voice_server.py) ----------------
-PRESENCE = {"name": None, "t": 0.0}  # vem kameran senast kände igen, och när
+PRESENCE = {"name": None, "t": 0.0, "kategori": None, "kategori_t": 0.0}  # vem kameran ser; begärt röstläge
 SAMTAL = TWIN / "voice" / "samtal"  # Robins egna yttranden, för att träna rösten senare (gitignorerat)
 
 
@@ -200,6 +200,11 @@ def identify_speaker(audio: bytes, text: str) -> dict:
         stem = day / time.strftime("%H%M%S")
         stem.with_suffix(".wav").write_bytes(wav48)
         stem.with_suffix(".txt").write_text(text, encoding="utf-8")
+        # Röstläget tvillingen bad om (glad, tröstande, läsa upp ...) gäller i 90 s, annars vanligt samtal.
+        kat = PRESENCE["kategori"] if time.time() - PRESENCE["kategori_t"] < 90 else "samtal"
+        stem.with_suffix(".json").write_text(json.dumps({"kategori": kat, "text": text, "tid": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                                         "rost": v.get("robin"), "ansikte": face_recent},
+                                                        ensure_ascii=False), encoding="utf-8")
         if face_recent:  # ansiktet bekräftar: lär rösten att känna igen Robin genom den här mikrofonen
             identity_call("/enroll_voice", wav48)
     return {"who": "robin" if is_robin else seen, "voice_score": v.get("robin"), "seen": seen}
@@ -222,7 +227,7 @@ TOOL_LABELS = {
     "lagg_till_inkop": "🛒 La till på inköpslistan", "visa_inkopslista": "🛒 Tittade på inköpslistan",
     "bocka_av_inkop": "✅ Bockade av", "skapa_paminnelse": "⏰ Skapade en påminnelse",
     "visa_paminnelser": "⏰ Tittade på påminnelserna", "kom_ihag": "🧠 Kommer ihåg", "glom_minne": "🗑️ Glömde ett minne",
-    "rorelse": "🙂 Rörelse",
+    "rorelse": "🙂 Rörelse", "be_om_rostprov": "🎙️ Röstprov", "intervju_amne_klart": "📝 Lärde mig om",
 }
 
 
@@ -274,6 +279,12 @@ class Handler(BaseHTTPRequestHandler):
             html = (TWIN / "index.html").read_text(encoding="utf-8")
             overlay = (HERE / "app.html").read_text(encoding="utf-8")
             return self._send(200, html.replace("</body>", overlay + "\n</body>").encode("utf-8"), "text/html; charset=utf-8")
+        if p == "/api/intervju":  # vad tvillingen har lärt sig och hur mycket röst som är insamlad
+            from robin_brain import intervju
+            twin, lock = twin_for("robin")
+            with lock:
+                st = intervju.status(twin.con)
+            return self._send(200, json.dumps(st, ensure_ascii=False).encode("utf-8"), "application/json")
         if p == "/api/status":
             return self._send(200, json.dumps({"stt": EARS.model is not None}).encode(), "application/json")
         self._send(404, b"", "text/plain")
@@ -301,10 +312,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/chat":
             req = json.loads(body or b"{}")
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
-                              req.get("frame"))
+                              req.get("frame"), bool(req.get("proaktiv")))
         self._send(404, b"", "text/plain")
 
-    def _chat(self, text: str, who: str, frame: int | None = None):
+    def _chat(self, text: str, who: str, frame: int | None = None, proactive: bool = False):
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -398,19 +409,23 @@ class Handler(BaseHTTPRequestHandler):
             args = json.loads(a or "{}")
             if n == "rorelse":
                 gestures.append(args.get("namn"))
+            if n == "be_om_rostprov":  # Robins nästa yttranden märks med röstläget (för röstträningen)
+                PRESENCE["kategori"], PRESENCE["kategori_t"] = args.get("kategori"), time.time()
             emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": args})
 
         tools = []
         twin, lock = twin_for(who)
         t0 = time.perf_counter()
         buf = ""
+        full = []  # hela svaret, för reserven som gissar röstläget
         try:
             with lock:  # en replik i taget per person (databasen och samtalshistoriken)
-                for part in twin.reply(text, on_tool=lambda n, a, r: tools.append((n, a, r))):
+                for part in twin.reply(text, on_tool=lambda n, a, r: tools.append((n, a, r)), proactive=proactive):
                     while tools:
                         n, a, r = tools.pop(0)
                         tool_event(n, a)
                     emit({"type": "text", "delta": part})
+                    full.append(part)
                     buf += part
                     while (m := SENTENCE_END.match(buf)) and len(m.group(1)) > 3:
                         speak(m.group(1))
@@ -418,6 +433,15 @@ class Handler(BaseHTTPRequestHandler):
                 for n, a, r in tools:
                     tool_event(n, a)
                 speak(buf, final=True)
+                # Reserv när modellen glömmer be_om_rostprov: gissa röstläget från vad tvillingen bad om.
+                if who == "robin" and time.time() - PRESENCE["kategori_t"] > 5:
+                    said = "".join(full).lower()
+                    for kat, pat in (("las", r"läs(a)? upp|läsa den här|läs den här"), ("lugn_trostande", r"tröst"),
+                                     ("skratt", r"skämt|skratta"), ("bestamd", r"tillsägelse|dags att lägga"),
+                                     ("berattande", r"berätta (om|lite|något)"), ("glad", r"glad|pepp")):
+                        if re.search(pat, said):
+                            PRESENCE["kategori"], PRESENCE["kategori_t"] = kat, time.time()
+                            break
                 tts_q.put(None)
                 for w in workers:
                     w.start()
