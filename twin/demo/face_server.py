@@ -104,7 +104,7 @@ class Timeline:
 
 
 class Face:
-    def __init__(self, video: str, name: str):
+    def __init__(self, video: str, name: str, idle_silent: bool = False):
         self.manifest = json.loads(Path(video).with_suffix(".json").read_text(encoding="utf-8"))
         self.g, self.avatar = load(video, name)
         self.jobs = queue.Queue()
@@ -115,7 +115,8 @@ class Face:
         self.h -= self.h % 2
         self.w -= self.w % 2
         self.idle_path = Path(a.avatar_path).resolve() / "idle.mp4"
-        if not self.idle_path.exists():
+        self.idle_silent = idle_silent
+        if not self.idle_path.exists() and not idle_silent:
             self._encode((a.frame_list_cycle[i] for i in range(self.manifest["idle"][1])), None, self.idle_path)
         print(f"Ansiktet klart: {self.n} bilder i banken (tomgång {self.manifest['idle'][1]}, "
               f"gester: {', '.join(self.manifest['gestures'])}), {self.w}x{self.h}", flush=True)
@@ -169,6 +170,19 @@ class Face:
             t = time.perf_counter()
             self.render(buf.getvalue(), {"c": 0}, None)
             print(f"uppvärmning {k}: {time.perf_counter() - t:.1f} s", flush=True)
+        if self.idle_silent and not self.idle_path.exists():
+            # Källan är en video där Robin pratar: tomgången renderas med tystnad, så att munnen är stängd och ser ut
+            # som när han pratar (samma MuseTalk-mun), i stället för att visa hans mun som rör sig i originalet.
+            n = self.manifest["idle"][1]
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(b"\0\0" * (16000 * n // FPS))
+            mp4, _ = self.render(buf.getvalue(), {"c": 0}, None)
+            self.idle_path.write_bytes(mp4)
+            print(f"tomgång renderad med tystnad: {n} bilder", flush=True)
 
     def render(self, wav_bytes: bytes, state: dict, add: str | None):
         tl = Timeline(self.manifest, state)
@@ -242,7 +256,7 @@ SESSIONS: dict[str, dict] = {}
 from concurrent.futures import ThreadPoolExecutor
 POOL = ThreadPoolExecutor(max_workers=8)
 CTX_FRAMES = 25          # ljudkontext bakåt (1 s) vid beräkning av whisper-funktioner för en bit
-JPEG_WIDTH = 640         # bildbredd i strömmen (mindre data och avkodning på laptopen; webbläsaren skalar upp)
+JPEG_WIDTH = 832         # bildbredd i strömmen: 640 gav för lite detalj i munnen och tänderna; webbläsaren skalar upp
 
 
 def _stream_chunk(face: "Face", sess: dict, final: bool) -> list[bytes]:
@@ -290,7 +304,7 @@ def _stream_chunk(face: "Face", sess: dict, final: bool) -> list[bytes]:
             f = g["get_image_blending"](f.copy(), res, [x1, y1, x2, y2], a.mask_list_cycle[idx], a.mask_coords_list_cycle[idx])
         h, w = f.shape[:2]
         small = cv2.resize(f, (JPEG_WIDTH, int(h * JPEG_WIDTH / w) // 2 * 2), interpolation=cv2.INTER_AREA)
-        return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 82])[1].tobytes()
+        return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
     return list(POOL.map(finish, frames))
 
 
@@ -377,8 +391,9 @@ def main():
     ap.add_argument("--video", default=str(HERE / "private" / "rorelsebank.mp4"))
     ap.add_argument("--name", default="robin_bank")
     ap.add_argument("--port", type=int, default=8791)
+    ap.add_argument("--idle-silent", action="store_true", help="tomgången renderas med tystnad (källa = video där man pratar)")
     args = ap.parse_args()
-    FACE = Face(str(Path(args.video).resolve()), args.name)
+    FACE = Face(str(Path(args.video).resolve()), args.name, args.idle_silent)
     FACE.warm_up()
     print(f"Ansiktsserver: http://127.0.0.1:{args.port}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
