@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "brain"))
 from robin_brain import Twin  # noqa: E402
 
 PORT = int(os.environ.get("TWIN_PORT", "8790"))
+VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")  # Robins klonade röst (Chatterbox)
 SENTENCE_END = re.compile(r"(.+?[.!?…:])(\s+|$)", re.S)
 
 
@@ -48,8 +49,17 @@ class Voice:
         self.lock = threading.Lock()
 
     def say(self, text: str) -> bytes:
+        """Robins klonade röst från röstservern (twin/voice/voice_server.py) om den kör, annars Piper."""
         import io
+        import urllib.request
         import wave
+        try:
+            req = urllib.request.Request(VOICE_URL + "/say", data=text.encode("utf-8"), method="POST",
+                                         headers={"Content-Type": "text/plain; charset=utf-8"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read()
+        except Exception:
+            pass
         buf = io.BytesIO()
         with self.lock, wave.open(buf, "wb") as w:
             self.voice.synthesize_wav(text, w)
@@ -74,7 +84,7 @@ class Ears:
         from huggingface_hub import snapshot_download
         path = snapshot_download("KBLab/kb-whisper-large", allow_patterns=[
             "model.bin", "config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"])
-        self.model = WhisperModel(path, device="cuda", compute_type="float16")
+        self.model = WhisperModel(path, device="cuda", compute_type="int8_float16")  # halva minnet; kortet delas med Qwen
 
     def warm(self):
         with self.lock:
@@ -123,7 +133,11 @@ def _face_post(state, add=None, wav=b""):
 def speak_media(text: str, state: dict | None, add: str | None = None) -> tuple[dict, dict | None]:
     """Text -> röst, och om ansiktsservern kör (state är satt): ett videoklipp av Robin som säger det, med
     gesten `add` inlagd så snart det går. Returnerar händelsen till webbläsaren och tidslinjens nya läge."""
-    wav = VOICE.say(text)
+    return face_media(text, VOICE.say(text), state, add)
+
+
+def face_media(text: str, wav: bytes, state: dict | None, add: str | None = None) -> tuple[dict, dict | None]:
+    """Färdig röst -> videoklipp (om ansiktsservern kör), annars bara ljudet."""
     key = uuid.uuid4().hex
     if state is not None:
         try:
@@ -250,19 +264,56 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
+        out_lock = threading.Lock()
+
         def emit(obj):
-            self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
-            self.wfile.flush()
+            with out_lock:
+                self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                self.wfile.flush()
 
         timeline = [None if frame is None else {"c": frame}]  # tidslinjens läge i ansiktsservern
         gestures = []  # gester som modellen bett om och som ännu inte skickats till ansiktsservern
 
-        def speak(sentence):
-            sentence = sentence.strip()
-            if not re.search(r"\w", sentence):
-                return
-            ev, timeline[0] = speak_media(sentence, timeline[0], gestures.pop(0) if gestures else None)
-            emit(ev)
+        # En sak i taget på grafikkortet. Qwen, rösten och ansiktet är separata processer, och när de räknade
+        # samtidigt växlade Windows mellan dem så att allt gick 5-10 gånger långsammare. Därför: hjärnan skriver
+        # klart svaret (ca 1 s), sedan röst -> video för en bit i taget.
+        # Uppmätt 2026-11-30: att låta röst och video räkna parallellt (två processer) gav 11 s till första
+        # klippet i stället för 3,4 s. Därför strikt en bit i taget: röst -> video.
+        import queue
+        tts_q = queue.Queue()
+
+        def face_worker():
+            while (s := tts_q.get()) is not None:
+                ev, timeline[0] = face_media(s, VOICE.say(s), timeline[0], gestures.pop(0) if gestures else None)
+                emit(ev)
+            while gestures or (timeline[0] and (timeline[0].get("g") or timeline[0].get("p"))):
+                ev = finish_gestures(timeline[0], gestures.pop(0) if gestures else None)
+                if not ev:
+                    break
+                emit(ev)
+                timeline[0] = {"c": ev["resume"]}
+
+        workers = [threading.Thread(target=face_worker, daemon=True)]  # startas när hjärnan är klar
+        pending = [""]  # korta meningar slås ihop: Chatterbox hakar upp sig på t.ex. bara "Ellie!"
+        sent = [0]
+
+        def speak(sentence, final=False):
+            pending[0] = (pending[0] + " " + sentence.strip()).strip()
+            # Första biten får vara kort så att tvillingen börjar prata snabbt; resten hinner renderas under tiden.
+            need = 7 if sent[0] == 0 else 30
+            if pending[0] and (final or len(pending[0]) >= need) and re.search(r"\w", pending[0]):
+                # Långa meningar delas vid kommatecken: kortare bitar ger kortare uppehåll mellan klippen.
+                parts = re.split(r"(?<=,)\s+", pending[0]) if len(pending[0]) > 40 else [pending[0]]
+                chunk = ""
+                for p in parts:
+                    chunk = (chunk + " " + p).strip()
+                    if len(chunk) >= 25:
+                        tts_q.put(chunk)
+                        chunk = ""
+                if chunk:
+                    tts_q.put(chunk)
+                pending[0] = ""
+                sent[0] += 1
 
         def tool_event(n, a):
             args = json.loads(a or "{}")
@@ -287,13 +338,12 @@ class Handler(BaseHTTPRequestHandler):
                         buf = buf[m.end():]
                 for n, a, r in tools:
                     tool_event(n, a)
-                speak(buf)
-                while gestures or (timeline[0] and (timeline[0].get("g") or timeline[0].get("p"))):
-                    ev = finish_gestures(timeline[0], gestures.pop(0) if gestures else None)
-                    if not ev:
-                        break
-                    emit(ev)
-                    timeline[0] = {"c": ev["resume"]}
+                speak(buf, final=True)
+                tts_q.put(None)
+                for w in workers:
+                    w.start()
+                for w in workers:
+                    w.join()
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2)})
         except (BrokenPipeError, ConnectionResetError):
             pass

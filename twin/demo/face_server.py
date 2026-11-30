@@ -37,7 +37,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 MUSETALK = HERE / "MuseTalk"
 FPS = 25
-BATCH = 16
+BATCH = 8  # lägre minnestopp; kortet delas med Qwen, rösten och Whisper
 
 
 def load(video: str, name: str):
@@ -122,8 +122,12 @@ class Face:
 
     # ---- allt GPU-arbete i en tråd: cuDNN provar ut kärnor per tråd, en ny tråd per anrop gav 40 s per klipp ----
     def _worker(self):
+        import torch
         while True:
             self.jobs.get()()
+            # Lämna tillbaka PyTorchs reservminne: LM Studio (Qwen) och rösten delar samma 32 GB, och när kortet
+            # är nästan fullt flyttar Windows ut delar av Qwen till vanligt RAM, vilket gjorde svaren 5 gånger långsammare.
+            torch.cuda.empty_cache()
 
     def _run(self, fn, *args):
         done, box = threading.Event(), {}

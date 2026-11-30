@@ -69,3 +69,33 @@ Nästa steg mot helt fri styrning: rendera LivePortrait-poser live per bildruta 
 ## Persona
 `brain/data/persona.md` (gitignorerad) är version 1, byggd från Robins två självpresentationer i Pocket
 2026-11-30. Finns den används den i stället för mallen `brain/persona.md`.
+
+## Robins egen röst (sedan 2026-11-30)
+`twin/voice/voice_server.py` (port 8792, egen miljö `twin/voice/.venv`) klonar Robins röst med **Chatterbox Multilingual**
+(Resemble AI, svenska) från ett 18 s referensklipp ur hans Pocket-inspelning. Ljudet hämtades via Pocket-webbappens
+"Download Audio" (kopplingen ger bara text) och ligger i `twin/voice/ljud/` (gitignorerat). Webbservern använder
+röstservern om den kör, annars Piper.
+
+- Mätt: KB-Whisper transkriberade klonen ord för ord rätt. Röstlikhet (Chatterbox VoiceEncoder, cosinus mot en annan
+  del av Robins inspelning): klon 0,83–0,92, Piper 0,80, Robin själv 0,96.
+- PyTorch: `pip install chatterbox-tts` drar in torch 2.6 för CPU. Installera om torch/torchaudio från cu128-indexet
+  efteråt (2.11 fungerar), annars kör den inte på 5090:an.
+
+## Prestanda: en sak i taget på grafikkortet
+Qwen (LM Studio), rösten, ansiktet och Whisper är fyra processer på samma 32 GB-kort. Uppmätt:
+- När kortet var nästan fullt flyttade Windows ut delar av Qwen till vanligt RAM, och allt blev flera gånger
+  långsammare. Därför: Whisper i int8, ansiktet med batch 8, `torch.cuda.empty_cache()` efter varje jobb, Qwen med
+  8k kontext och 1 parallell plats, och Qwen laddas sist (efter att de andra servrarna startat). Totalt ca 29 GB.
+- När processerna räknade samtidigt (pipeline) blev det 11 s till första klippet. Strikt i tur och ordning (hjärnan
+  skriver klart svaret, sedan röst -> video för en bit i taget) gav 3,4–3,6 s.
+- Första biten får vara kort (minst 7 tecken), långa meningar delas vid kommatecken, och korta bitar slås ihop,
+  eftersom Chatterbox hakar upp sig på väldigt korta texter som bara "Ellie!".
+
+### Starta allt
+```powershell
+twin\demo\.venv\Scripts\python.exe twin\demo\face_server.py      # ansikte, port 8791
+twin\voice\.venv\Scripts\python.exe twin\voice\voice_server.py   # röst, port 8792
+brain\.venv\Scripts\python.exe twin\app\server.py                # webb + Whisper + hjärna, port 8790
+# sist: ladda om Qwen så att den får plats helt i grafikminnet
+lms unload robin-hjarna; lms load qwen/qwen3.8-27b --gpu max --context-length 8192 --parallel 1 --identifier robin-hjarna -y
+```

@@ -24,6 +24,6 @@ if ($have -notmatch [regex]::Escape($embed)) { & $lms get 'https://huggingface.c
 
 & $lms server start 2>&1 | Out-Null
 $loaded = & $lms ps 2>&1 | Out-String
-if ($loaded -notmatch 'robin-hjarna') { & $lms load $chat  --gpu max --context-length 16384 --identifier robin-hjarna -y }
+if ($loaded -notmatch 'robin-hjarna') { & $lms load $chat  --gpu max --context-length 8192 --parallel 1 --identifier robin-hjarna -y }
 if ($loaded -notmatch 'robin-minne')  { & $lms load $embed --gpu max --identifier robin-minne -y }
 & $lms ps
