@@ -4,7 +4,8 @@
 
   POST /say  (text, UTF-8)  -> wav (24 kHz mono)
 
-Referensklippet är 18 s av Robins egen röst från en Pocket-inspelning (ljud/referens_18s.wav, gitignorerat).
+Referensklippet är Robins egen röst inspelad via laptopen i 48 kHz (ljud/referens_laptop.wav, gitignorerat);
+finns den inte används Pocket-klippet ljud/referens_18s.wav.
 Webbservern (twin/app/server.py) använder den här om den kör, annars Piper.
 """
 import argparse
@@ -21,7 +22,11 @@ import soundfile as sf
 
 HERE = Path(__file__).resolve().parent
 TTS = None
-REF = str(HERE / "ljud" / "referens_18s.wav")
+# Röstklon: laptop-inspelningen (48 kHz) lät mer som Robin än Pocket-klippet (16 kHz, telefonkvalitet).
+# TWIN_VOICE_REF skriver över.
+REF = os.environ.get("TWIN_VOICE_REF") or str(
+    next((p for p in (HERE / "ljud" / "referens_laptop.wav", HERE / "ljud" / "referens_18s.wav") if p.exists()),
+         HERE / "ljud" / "referens_18s.wav"))
 JOBS: "queue.Queue" = queue.Queue()
 STREAMER = None                 # StreamTTS, skapas vid start
 STREAM_LOCK = threading.Lock()
@@ -226,11 +231,11 @@ def main():
         say("Hej, nu är jag igång.")
     global STREAMER
     from stream_tts import StreamTTS
-    STREAMER = StreamTTS(TTS, os.environ.get("TWIN_VOICE_REF", REF), cfm_steps=5)  # strömmande röst: 5 steg (7 gav RTF 0,85 och hack när ansiktet räknar samtidigt)
+    STREAMER = StreamTTS(TTS, REF, cfm_steps=5)  # strömmande röst: 5 steg (7 gav RTF 0,85 och hack när ansiktet räknar samtidigt)
     for _ in STREAMER.stream("Hej, nu är jag igång."):
         pass
     gpu(enroll_from_disk)
-    print(f"Röstserver: http://127.0.0.1:{args.port}", flush=True)
+    print(f"Röstserver: http://127.0.0.1:{args.port} (referens {Path(REF).name})", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
 
