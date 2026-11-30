@@ -24,7 +24,10 @@ Med MuseTalk (ca 3,5 GB) blir det ca 22 GB av 32, så det finns plats för svens
 
 ## Uppmätt (2026-11-30, RTX 5090)
 
-- **0,4 s till första ordet**, även med verktygsanrop. Ca 55 token/s.
+- **0,4 s till första ordet**, även med verktygsanrop. Själva modellen: 0,1 s till första token.
+- **Ca 92 token/s** i ren generering (LM Studios statistik, `/api/v0/chat/completions`). En tät 27B i Q4_K_M
+  är ca 16,5 GB som måste läsas per token. Med 5090:ans 1,8 TB/s blir taket ca 108 token/s, så det är ca 85 %
+  av vad kortet klarar. Ett tidigare mätt värde på 55 token/s var fel: det innehöll 2 s väntan på `localhost`.
 - Med thinking påslaget tar samma svar ca 4,5 s, eftersom modellen först resonerar på engelska.
 - **Använd `127.0.0.1`, inte `localhost`**: på Windows provas IPv6 först, och varje anrop väntade då 2 s.
 
