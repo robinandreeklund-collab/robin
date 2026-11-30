@@ -41,6 +41,57 @@ from argparse import ArgumentParser  # noqa: E402
 from gaussian_renderer import GaussianModel, MotionNetwork, MouthMotionNetwork, render_motion, render_motion_mouth  # noqa: E402
 from scene import Scene  # noqa: E402
 from utils.camera_utils import loadCamOnTheFly  # noqa: E402
+from utils.graphics_utils import getWorld2View2  # noqa: E402
+
+# ---------------- gester: huvudet vrids genom att kameran flyttas runt det (det är en 3D-modell) ----------------
+# Huvudets rum (som spårningen): X åt höger i bilden, Y uppåt, Z mot kameran, meter, origo mitt i ansiktet.
+# Rotationen sker kring en punkt vid halsen, så att huvudet vrider sig naturligt i stället för kring näsan.
+# Vinklarna hålls små (6-10 grader): större vridningar visade hålet i kroppsbilden under hakan och sidor av huvudet
+# som inspelningen (nästan bara framifrån) inte har.
+PIVOT = np.array([0.0, -0.09, -0.03])
+YAW_SIGN = 1.0   # +: "titta_hoger" vrider ansiktet mot bildens vänstra kant (Robins högra sida, sedd framifrån)
+
+
+def _env(n_in, n_hold, n_out):
+    """Mjuk kurva 0 -> 1 -> 0 (in, håll, ut), en per bildruta."""
+    s = lambda x: 0.5 - 0.5 * np.cos(np.pi * x)  # noqa: E731
+    return np.concatenate([s(np.linspace(0, 1, n_in)), np.ones(n_hold), s(np.linspace(1, 0, n_out))])
+
+
+def gesture_curve(name):
+    """[bildrutor, 3]: (yaw, pitch, roll) i grader per bildruta."""
+    z = lambda n: np.zeros(n)  # noqa: E731
+    if name in ("titta_hoger", "titta_vanster"):
+        e = _env(10, 22, 12) * 10 * (-YAW_SIGN if name == "titta_hoger" else YAW_SIGN)
+        return np.stack([e, z(len(e)), z(len(e))], 1)
+    if name in ("titta_upp", "titta_ner"):
+        e = _env(10, 20, 12) * (-7 if name == "titta_upp" else 7)
+        return np.stack([z(len(e)), e, z(len(e))], 1)
+    if name == "luta_huvudet":
+        e = _env(10, 22, 12) * 6
+        return np.stack([z(len(e)), z(len(e)), e], 1)
+    if name == "nicka":  # två nickar: ner och upp, avklingande
+        t = np.arange(32) / FPS
+        e = 6 * (0.5 - 0.5 * np.cos(2 * np.pi * t / 0.64)) * np.linspace(1, 0.6, len(t))
+        return np.stack([z(len(t)), e, z(len(t))], 1)
+    if name == "skaka_huvudet":  # tre svängar, avklingande
+        t = np.arange(38) / FPS
+        e = 8 * np.sin(2 * np.pi * t / 0.56) * np.linspace(1, 0.2, len(t))
+        return np.stack([e, z(len(t)), z(len(t))], 1)
+    return np.zeros((0, 3))
+
+
+GESTURES = ["titta_hoger", "titta_vanster", "titta_upp", "titta_ner", "luta_huvudet", "nicka", "skaka_huvudet"]
+
+
+def head_transform(yaw, pitch, roll):
+    """4x4 i huvudets rum: rotation kring PIVOT (grader). Ny world->camera = gammal @ den här."""
+    from scipy.spatial.transform import Rotation
+    R = Rotation.from_euler("yxz", [yaw, pitch, roll], degrees=True).as_matrix()
+    M = np.eye(4)
+    M[:3, :3] = R
+    M[:3, 3] = PIVOT - R @ PIVOT
+    return M
 
 FPS = 25
 HALF = 315            # lugnt avsnitt på så många bildrutor, spelat fram och tillbaka -> 630 i loopen
@@ -75,15 +126,37 @@ class GS:
         seq = list(range(start, start + HALF)) + list(range(start + HALF - 1, start - 1, -1))
         print(f"tomgång: bildruta {start}-{start + HALF} fram och tillbaka ({len(seq)} bilder)", flush=True)
         self.cams = []
-        for i in seq:  # bakgrund + kropp och masker en gång per bildruta (snabbt i realtid)
+        cache = os.path.join(D, f"gs_bakgrund_{start}_{HALF}.npy")  # ifyllda bakgrunder: ca 3 min att räkna, sparas
+        bgs = np.load(cache) if os.path.exists(cache) else None
+        new_bgs = []
+        for k, i in enumerate(seq):  # bakgrund + kropp och masker en gång per bildruta (snabbt i realtid)
             c = loadCamOnTheFly(copy.deepcopy(cams[i]))
             c.original_image = None
-            c.background = c.background.cuda().float() / 255.0
+            b = torch.from_numpy(bgs[k]) if bgs is not None else self._clean_background(c)
+            new_bgs.append(b.numpy())
+            c.background = b.cuda().float() / 255.0
+            # Kamerans COLMAP-konvention (dataset_readers.py) i förhållande till huvudets rum: w2c = getWorld2View2(R, T).
+            c.base_w2c = getWorld2View2(c.R, c.T).astype(np.float64)
             self.cams.append(c)
+        if bgs is None:
+            np.save(cache, np.stack(new_bgs))
         self.lock = threading.Lock()
         self._load_hubert()
         self.silent = self._features(np.zeros(16000 * 2, np.float32))[10]  # [2, 1024]: tyst mun
         self.idle_mp4 = self._render_idle()
+
+    @staticmethod
+    def _clean_background(cam):
+        """Bakgrund + kropp med ansiktets hål ifyllt mjukt (OpenCV inpaint) i stället för TalkingGaussians uppdragna
+        halspixlar, som syntes som ränder under hakan när huvudet vreds (gester)."""
+        bg = cam.background.permute(1, 2, 0).cpu().numpy().astype(np.uint8).copy()  # RGB, uint8
+        parsing = cv2.imread(cam.image_path.replace("gt_imgs", "parsing").replace(".jpg", ".png"))  # BGR
+        face = (parsing[:, :, 0] > 250) & (parsing[:, :, 1] < 5) & (parsing[:, :, 2] < 5)        # blått = ansikte
+        mouth = (np.abs(parsing.astype(int) - 100).sum(-1) < 6)
+        mask = ((face | mouth).astype(np.uint8) * 255)
+        mask = cv2.dilate(mask, np.ones((11, 11), np.uint8))
+        filled = cv2.inpaint(bg, mask, 9, cv2.INPAINT_TELEA)
+        return torch.from_numpy(filled).permute(2, 0, 1)
 
     @staticmethod
     def _calm_segment(cams):
@@ -112,10 +185,19 @@ class GS:
         h = h[: h.shape[0] // 2 * 2]
         return h.reshape(-1, 2, 1024)
 
+    def _pose(self, cam, offset):
+        """Sätter kamerans matriser med huvudet vridet `offset` = (yaw, pitch, roll) grader (0 = som i inspelningen)."""
+        w2c = cam.base_w2c @ head_transform(*offset) if offset is not None and np.any(offset) else cam.base_w2c
+        wv = torch.tensor(np.float32(w2c)).transpose(0, 1).cuda()
+        cam.world_view_transform = wv
+        cam.full_proj_transform = wv.unsqueeze(0).bmm(cam.projection_matrix.unsqueeze(0)).squeeze(0)
+        cam.camera_center = wv.inverse()[3, :3]
+
     @torch.no_grad()
-    def render(self, cam_idx, window):
-        """window: [8, 2, 1024] (bildrutorna i-4..i+3). Ger en JPEG."""
+    def render(self, cam_idx, window, offset=None):
+        """window: [8, 2, 1024] (bildrutorna i-4..i+3); offset: huvudets vridning för gester. Ger en JPEG."""
         cam = self.cams[cam_idx]
+        self._pose(cam, offset)
         cam.talking_dict["auds"] = window.permute(0, 2, 1).contiguous()  # [8, 1024, 2]
         pkg = render_motion(cam, self.g, self.mn, self.pipe, self.bg, frame_idx=0)
         pkg_m = render_motion_mouth(cam, self.gm, self.mnm, self.pipe, self.bg, frame_idx=0)
@@ -135,7 +217,28 @@ class GS:
         imageio.mimwrite(buf, frames, format="mp4", fps=FPS, quality=8, macro_block_size=1)
         return buf.getvalue()
 
+    def _next_offset(self, sess):
+        """Nästa bildrutas huvudvridning ur sessionens gestkö (None när ingen gest pågår)."""
+        if sess["g"] is None and sess["queue"]:
+            sess["g"], sess["gi"] = gesture_curve(sess["queue"].pop(0)), 0
+        if sess["g"] is None:
+            return None
+        off = sess["g"][sess["gi"]]
+        sess["gi"] += 1
+        if sess["gi"] >= len(sess["g"]):
+            sess["g"] = None
+        return off
+
     def stream(self, sess, final):
+        jpgs = self._stream_audio(sess, final)
+        if final:  # gör klart en gest som inte hann bli färdig medan tvillingen pratade (stängd mun)
+            win = self.silent[None].repeat(8, 1, 1).cuda()
+            while sess["g"] is not None or sess["queue"]:
+                jpgs.append(self.render(sess["c"], win, self._next_offset(sess)))
+                sess["c"] = (sess["c"] + 1) % len(self.cams)
+        return jpgs
+
+    def _stream_audio(self, sess, final):
         due = (sess["samples24"] + (959 if final else 0)) // 960 - sess["frames_out"]
         if due <= 0:
             return []
@@ -154,7 +257,7 @@ class GS:
             i = f0 + k
             idx = list(range(i - 4, i + 4))
             win = torch.stack([F[j] if 0 <= j < F.shape[0] else (self.silent if j < 0 else F[-1]) for j in idx])
-            jpgs.append(self.render(sess["c"] % len(self.cams), win.cuda()))
+            jpgs.append(self.render(sess["c"] % len(self.cams), win.cuda(), self._next_offset(sess)))
             sess["c"] = (sess["c"] + 1) % len(self.cams)
         sess["frames_out"] += due
         return jpgs
@@ -182,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/idle.mp4":
             return self._send(200, GSM.idle_mp4, "video/mp4")
         if p == "/info":
-            return self._send(200, json.dumps({"frames": len(GSM.cams), "fps": FPS, "gestures": []}).encode(),
+            return self._send(200, json.dumps({"frames": len(GSM.cams), "fps": FPS, "gestures": GESTURES}).encode(),
                               "application/json")
         self._send(404, b"", "text/plain")
 
@@ -199,7 +302,11 @@ class Handler(BaseHTTPRequestHandler):
             raw = q.get("state", ["0"])[0]
             c = json.loads(raw).get("c", 0) if raw.startswith("{") else int(raw)
             sess = SESSIONS[sid] = {"c": int(c) % len(GSM.cams), "buf16": np.zeros(0, np.float32), "samples24": 0,
-                                    "frames_out": 0, "feats": torch.zeros(0, 2, 1024), "t": time.time()}
+                                    "frames_out": 0, "feats": torch.zeros(0, 2, 1024), "t": time.time(),
+                                    "queue": [], "g": None, "gi": 0}
+        if (add := q.get("add", [None])[0]) and add in GESTURES:
+            sess["queue"].append(add)
+            print(f"gest {sid[:6]}: {add}", flush=True)
         if body:
             pcm = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768
             sess["buf16"] = np.concatenate([sess["buf16"], resample_poly(pcm, 2, 3).astype(np.float32)])

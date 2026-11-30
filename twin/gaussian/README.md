@@ -64,9 +64,12 @@ $env:TWIN_FACE_URL='http://127.0.0.1:8793'; brain\.venv\Scripts\python.exe twin\
 - Munnen: HuBERT på ljudbitarna (1 s bakåtkontext), 8 bildrutors fönster som i träningen.
 - Uppmätt: 1 s tal renderas på 0,15 s (MuseTalk: 0,44–0,65 s). Hela kedjan: inga hack på 54 s tal, första ljud+bild
   1,1–1,8 s. Bilderna är 512×512 (webbläsaren skalar upp).
-- Saknas än: gester (titta åt höger, nicka). 3D-modellen följer inspelningens huvudrörelser; att styra huvudet fritt
-  kräver att kamerans läge ändras per bild, vilket går (det är 3D) men inte är byggt.
+- **Gester** (titta höger/vänster/upp/ner, luta, nicka, skaka): huvudet vrids genom att kameran flyttas runt det
+  (rotation kring en punkt vid halsen), med mjuka kurvor per gest. Vinklarna är små (6–10°): större vridningar visade
+  sidor av huvudet som inspelningen inte har. Hålet i kroppsbilden där ansiktet satt fylls med OpenCV-inpaint i
+  stället för TalkingGaussians uppdragna halspixlar (de syntes som ränder under hakan). De ifyllda bakgrunderna
+  sparas (`data/robin/gs_bakgrund_*.npy`), första starten tar ca 5 min, sedan ca 2 min.
 
 ## Vad som kommer sedan
-- **Gester i 3D:** vrid kameran runt huvudet för titta/nicka/skaka.
+- **Större vridningar:** spela in en video där huvudet också vrids åt sidorna, så att modellen lär sig sidorna.
 - **Jämförelse:** samma video kan laddas upp till en hostad videoreplika (Anam/Tavus) som riktmärke.
