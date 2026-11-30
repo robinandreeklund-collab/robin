@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installerar TalkingGaussian för RTX 5090 (Blackwell, sm_120) på Linux eller WSL2 (Ubuntu 22.04/24.04).
 # Kräver: NVIDIA-drivrutin >= 570, conda (Miniconda/Miniforge), git, ffmpeg, ca 30 GB disk.
-set -euo pipefail
+set -eo pipefail   # inte -u: condas aktiveringsskript (cuda-nvcc) använder osatta variabler
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 TG="$ROOT/TalkingGaussian"
 COMMIT=9bd34f732e30cd94c0a9a087a125d2dda228e258   # testad version av TalkingGaussian
@@ -36,8 +36,10 @@ echo "== 5/6 Bygger CUDA-tillägg för RTX 5090"
 # Små fixar för nyare CUDA/PyTorch: FLT_MAX-include och C++17.
 grep -q "<float.h>" "$TG/submodules/simple-knn/simple_knn.cu" || sed -i '1i #include <float.h>' "$TG/submodules/simple-knn/simple_knn.cu"
 sed -i 's/-std=c++14/-std=c++17/g' "$TG/gridencoder/setup.py"
+H="$TG/submodules/diff-gaussian-rasterization/cuda_rasterizer/rasterizer_impl.h"
+grep -q "<cstdint>" "$H" || sed -i '1i #include <cstdint>' "$H"   # uint32_t med nyare gcc
 pip install --no-build-isolation "$TG/submodules/diff-gaussian-rasterization" "$TG/submodules/simple-knn" "$TG/gridencoder"
-pip install --no-build-isolation "git+https://github.com/facebookresearch/pytorch3d.git@stable"
+# pytorch3d behövs bara för BFM-spårningen, som mp_tracking.py ersätter.
 
 echo "== 6/6 Hämtar förtränade hjälpmodeller"
 (cd "$TG" && bash scripts/prepare.sh)
@@ -45,10 +47,4 @@ curl -sSL -o "$ROOT/face_landmarker.task" \
   https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 
 python -c "import torch; print('GPU:', torch.cuda.get_device_name(0), '| arch', torch.cuda.get_device_capability(0))"
-cat <<MSG
-
-Klart! Ett manuellt steg återstår (licens kräver registrering):
-  1. Registrera dig och ladda ner Basel Face Model 2009: https://faces.dmi.unibas.ch/bfm/main.php?nav=1-1-0&id=details
-  2. Lägg 01_MorphableModel.mat i: $TG/data_utils/face_tracking/3DMM/
-  3. Kör:  conda activate $ENV && (cd $TG/data_utils/face_tracking && python convert_BFM.py)
-MSG
+echo "Klart. Ingen Basel Face Model behövs: run.sh spårar huvudet med MediaPipe (mp_tracking.py)."

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Låter tvillingen säga valfritt ljud (t.ex. din klonade röst från ElevenLabs eller ett röstmemo).
 # Användning: ./speak.sh ljud.wav [namn]   ->  output/<namn>/speak_<ljud>.mp4
-set -euo pipefail
+set -eo pipefail   # inte -u: condas aktiveringsskript använder osatta variabler
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 TG="$ROOT/TalkingGaussian"
 ID="${2:-robin}"
 D="$TG/data/$ID"; OUT="$TG/output/$ID"
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate twin-gs
+export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1   # PyTorch >= 2.6: TalkingGaussians egna checkpoints innehåller numpy-värden
 NAME="$(basename "${1%.*}")"
 TMP="$OUT/speak/$NAME.wav"
 mkdir -p "$OUT/speak"

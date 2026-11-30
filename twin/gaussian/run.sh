@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hela kedjan: inspelning -> förbearbetning -> träning -> testvideo.
 # Användning: ./run.sh min_inspelning.mp4 [namn]
-set -euo pipefail
+set -eo pipefail   # inte -u: condas aktiveringsskript använder osatta variabler
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 TG="$ROOT/TalkingGaussian"
 ID="${2:-robin}"
@@ -9,15 +9,16 @@ D="$TG/data/$ID"
 OUT="$TG/output/$ID"
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate twin-gs
+export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1   # PyTorch >= 2.6: TalkingGaussians egna checkpoints innehåller numpy-värden
 
-[ -f "$TG/data_utils/face_tracking/3DMM/3DMM_info.npy" ] || { echo "Basel Face Model saknas – se slutet av setup.sh."; exit 1; }
 
 echo "== 1/5 Klipper och skalar videon (512x512, 25 fps)"
 python "$ROOT/prepare_video.py" "$1" --task "$ROOT/face_landmarker.task" --out "$D/$ID.mp4"
 
 cd "$TG"
-echo "== 2/5 Förbearbetning (ljud, bilder, ansiktsdelning, bakgrund, kropp, landmärken, 3D-ansiktsspårning)"
-for t in 1 3 4 5 6 7 8 9; do python data_utils/process.py "$D/$ID.mp4" --task $t; done
+echo "== 2/5 Förbearbetning (ljud, bilder, ansiktsdelning, bakgrund, kropp, landmärken) + huvudspårning med MediaPipe"
+for t in 1 3 4 5 6 7; do python data_utils/process.py "$D/$ID.mp4" --task $t; done
+python "$ROOT/mp_tracking.py" "$D" --task "$ROOT/face_landmarker.task"   # ersätter BFM-spårningen (task 8-9)
 
 echo "== 3/5 Ljudfeatures (HuBERT – fungerar bättre än DeepSpeech för svenska) + AU/tandmasker"
 python data_utils/hubert.py --wav "$D/aud.wav"
