@@ -99,3 +99,17 @@ brain\.venv\Scripts\python.exe twin\app\server.py                # webb + Whispe
 # sist: ladda om Qwen så att den får plats helt i grafikminnet
 lms unload robin-hjarna; lms load qwen/qwen3.8-27b --gpu max --context-length 8192 --parallel 1 --identifier robin-hjarna -y
 ```
+
+## Igenkänning och laptop (2026-11-30)
+- **Ansikten:** familjen i `twin/private/personer/<namn>/` (lägg till med `twin/voice/lagg_in_personer.py BILD namn ...`,
+  namn från vänster till höger). FaceNet i röstservern. Test: Robin 0,99, Tula 0,995, en annan person −0,06.
+- **Röst:** bara Robin, med Chatterbox röstavtryck (Robin 0,94–0,96, en annan man 0,80; gräns 0,82).
+- Kameran avgör vem tvillingen pratar med (barnen får barnreglerna). Är det Robin sparas varje yttrande som
+  48 kHz wav + text i `twin/voice/samtal/` för röstträning, och rösten läggs till som prov. Barnens röster sparas aldrig.
+- **Laptop:** `python twin/laptop/tvilling.py` på laptopen (bara Python, inga paket). Kräver att servern körs med
+  `TWIN_HOST=0.0.0.0` och att port 8790 är öppen för lokala nätet i Windows brandvägg på 5090-datorn.
+
+## Qwen 9B i stället för 27B
+9B (6 GB) frigör 11 GB grafikminne, så röst och video kan räknas parallellt. Den kräver `reasoning_effort=low`
+(med `none` anropar den inga verktyg). Svenskan är något sämre än med 27B. Mätt: första klippet 3,3–5 s,
+cirka 8 s när ett verktyg används.

@@ -92,7 +92,7 @@ class Twin:
         for _ in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, tools=tools_for(self.is_owner),
-                temperature=0.7, stream=True, extra_body={"reasoning_effort": "none"})
+                temperature=0.7, stream=True, extra_body={"reasoning_effort": config.REASONING})
             calls: dict[int, dict] = {}
             round_text = ""
             for chunk in stream:

@@ -65,10 +65,11 @@ def say(text: str) -> bytes:
 
 # ---------------- igenkänning: vem pratar? ----------------
 # Ansikte: FaceNet (facenet-pytorch, VGGFace2). Röst: Chatterbox egna röstavtryck (VoiceEncoder).
-# Bara Robin läggs in (selfien + hans röst). Barnens foton och röster används inte (se HANDOVER.md).
+# Ansikten: familjen i twin/private/personer/<namn>/ (Robin lade in dem 2026-11-30). Röst: bara Robin.
+# Bilder och avtryck stannar lokalt; barnens röster sparas aldrig.
 FACE_THRESHOLD = 0.60   # cosinuslikhet, FaceNet
 VOICE_THRESHOLD = 0.82  # cosinuslikhet, VoiceEncoder (en annan man låg kring 0,80 i testet; justeras)
-ID = {"face": [], "voice": []}
+ID = {"face": [], "voice": []}  # face: [(namn, avtryck)], voice: [avtryck] (Robin)
 
 
 def _face_models():
@@ -108,16 +109,28 @@ def _best(kind, e):
     return max((float(np.dot(e, x)) for x in ID[kind]), default=0.0)
 
 
+def _best_face(e):
+    """(namn, likhet) för den person ansiktet liknar mest."""
+    import numpy as np
+    best = (None, 0.0)
+    for name, x in ID["face"]:
+        s = float(np.dot(e, x))
+        if s > best[1]:
+            best = (name, s)
+    return best
+
+
 def enroll_from_disk():
     """Robins ansikte från selfien, rösten från referensklippet och sparade samtalsklipp."""
-    selfie = HERE.parent / "private" / "robin.jpg"
-    if selfie.exists() and (e := _face_embedding(selfie.read_bytes())) is not None:
-        ID["face"].append(e)
+    for img in sorted((HERE.parent / "private" / "personer").glob("*/*.jpg")):
+        if (e := _face_embedding(img.read_bytes())) is not None:
+            ID["face"].append((img.parent.name, e))
     clips = [HERE / "ljud" / "referens_18s.wav"] + sorted((HERE / "samtal").glob("*/*.wav"))[-50:]
     for c in clips:
         if c.exists() and (e := _voice_embedding(c.read_bytes())) is not None:
             ID["voice"].append(e)
-    print(f"igenkänning: {len(ID['face'])} ansikte, {len(ID['voice'])} röstprov för Robin", flush=True)
+    names = sorted({n for n, _ in ID["face"]})
+    print(f"igenkänning: {len(ID['face'])} ansikten ({', '.join(names)}), {len(ID['voice'])} röstprov för Robin", flush=True)
 
 
 def gpu(fn):
@@ -154,8 +167,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/identify_face":  # jpeg -> {"face": bool, "robin": likhet, "is_robin": bool}
             e = gpu(lambda: _face_embedding(body))
-            s = _best("face", e) if e is not None else 0.0
-            return self._json({"face": e is not None, "robin": round(s, 3), "is_robin": s >= FACE_THRESHOLD})
+            name, s = _best_face(e) if e is not None else (None, 0.0)
+            known = name if s >= FACE_THRESHOLD else None
+            return self._json({"face": e is not None, "name": known, "score": round(s, 3),
+                               "robin": round(s, 3) if name == "robin" else 0.0, "is_robin": known == "robin"})
         if self.path == "/identify_voice":  # wav -> {"robin": likhet, "is_robin": bool}
             e = gpu(lambda: _voice_embedding(body))
             s = _best("voice", e) if e is not None else 0.0

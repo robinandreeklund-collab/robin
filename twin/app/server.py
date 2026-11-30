@@ -166,7 +166,7 @@ def finish_gestures(state: dict | None, add: str | None = None) -> dict | None:
         return None
 
 # ---------------- vem pratar? (igenkänningen ligger i röstservern, twin/voice/voice_server.py) ----------------
-PRESENCE = {"robin_face": 0.0}  # när kameran senast såg Robin
+PRESENCE = {"name": None, "t": 0.0}  # vem kameran senast kände igen, och när
 SAMTAL = TWIN / "voice" / "samtal"  # Robins egna yttranden, för att träna rösten senare (gitignorerat)
 
 
@@ -190,7 +190,9 @@ def identify_speaker(audio: bytes, text: str) -> dict:
     except Exception:
         return {"who": None}
     v = identity_call("/identify_voice", wav48) or {}
-    face_recent = time.time() - PRESENCE["robin_face"] < 8
+    seen = PRESENCE["name"] if time.time() - PRESENCE["t"] < 8 else None  # vem kameran ser just nu
+    face_recent = seen == "robin"
+    # Rösten avgör om det är Robin; annars den kameran ser (barnen, Evelina). Barnens röster sparas aldrig.
     is_robin = bool(v.get("is_robin")) or face_recent
     if is_robin and text and len(text) > 3:
         day = SAMTAL / time.strftime("%Y-%m-%d")
@@ -200,7 +202,7 @@ def identify_speaker(audio: bytes, text: str) -> dict:
         stem.with_suffix(".txt").write_text(text, encoding="utf-8")
         if face_recent:  # ansiktet bekräftar: lär rösten att känna igen Robin genom den här mikrofonen
             identity_call("/enroll_voice", wav48)
-    return {"who": "robin" if is_robin else None, "voice_score": v.get("robin"), "face_recent": face_recent}
+    return {"who": "robin" if is_robin else seen, "voice_score": v.get("robin"), "seen": seen}
 
 
 MEDIA: dict[str, tuple[bytes, str]] = {}  # ljud/video per mening, hämtas en gång
@@ -281,9 +283,9 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n)
         if url.path == "/api/face":  # kamerabild -> känner vi igen Robin?
-            r = identity_call("/identify_face", body) or {"face": False, "robin": 0, "is_robin": False}
-            if r.get("is_robin"):
-                PRESENCE["robin_face"] = time.time()
+            r = identity_call("/identify_face", body) or {"face": False, "name": None, "is_robin": False}
+            if r.get("name"):
+                PRESENCE["name"], PRESENCE["t"] = r["name"], time.time()
             return self._send(200, json.dumps(r).encode(), "application/json")
         if url.path == "/api/stt":
             t0 = time.perf_counter()
@@ -318,17 +320,23 @@ class Handler(BaseHTTPRequestHandler):
         timeline = [None if frame is None else {"c": frame}]  # tidslinjens läge i ansiktsservern
         gestures = []  # gester som modellen bett om och som ännu inte skickats till ansiktsservern
 
-        # En sak i taget på grafikkortet. Qwen, rösten och ansiktet är separata processer, och när de räknade
-        # samtidigt växlade Windows mellan dem så att allt gick 5-10 gånger långsammare. Därför: hjärnan skriver
-        # klart svaret (ca 1 s), sedan röst -> video för en bit i taget.
-        # Uppmätt 2026-11-30: att låta röst och video räkna parallellt (två processer) gav 11 s till första
-        # klippet i stället för 3,4 s. Därför strikt en bit i taget: röst -> video.
+        # Hjärnan skriver klart svaret först (Qwen räknar aldrig samtidigt som röst/video). Sedan körs röst och
+        # video parallellt: röst för nästa bit medan videon för förra renderas. Med Qwen 27B (17 GB) blev det
+        # för trångt i grafikminnet och parallellt gav 11 s till första klippet; med Qwen 9B finns plats.
+        # TWIN_PARALLEL=0 ger strikt en bit i taget.
         import queue
-        tts_q = queue.Queue()
+        tts_q, face_q = queue.Queue(), queue.Queue()
+        parallel = os.environ.get("TWIN_PARALLEL", "1") == "1"
+
+        def tts_worker():
+            while (s := tts_q.get()) is not None:
+                face_q.put((s, VOICE.say(s)))
+            face_q.put(None)
 
         def face_worker():
-            while (s := tts_q.get()) is not None:
-                ev, timeline[0] = face_media(s, VOICE.say(s), timeline[0], gestures.pop(0) if gestures else None)
+            while (item := face_q.get()) is not None:
+                s, wav = item
+                ev, timeline[0] = face_media(s, wav, timeline[0], gestures.pop(0) if gestures else None)
                 emit(ev)
             while gestures or (timeline[0] and (timeline[0].get("g") or timeline[0].get("p"))):
                 ev = finish_gestures(timeline[0], gestures.pop(0) if gestures else None)
@@ -337,7 +345,16 @@ class Handler(BaseHTTPRequestHandler):
                 emit(ev)
                 timeline[0] = {"c": ev["resume"]}
 
-        workers = [threading.Thread(target=face_worker, daemon=True)]  # startas när hjärnan är klar
+        if parallel:
+            workers = [threading.Thread(target=tts_worker, daemon=True), threading.Thread(target=face_worker, daemon=True)]
+        else:  # i tur och ordning: röst -> video i samma tråd
+            def serial():
+                while (s := tts_q.get()) is not None:
+                    ev, timeline[0] = face_media(s, VOICE.say(s), timeline[0], gestures.pop(0) if gestures else None)
+                    emit(ev)
+                face_q.put(None)
+                face_worker()  # inga bitar kvar; gör bara klart eventuella gester
+            workers = [threading.Thread(target=serial, daemon=True)]
         pending = [""]  # korta meningar slås ihop: Chatterbox hakar upp sig på t.ex. bara "Ellie!"
         sent = [0]
 
@@ -345,6 +362,13 @@ class Handler(BaseHTTPRequestHandler):
             pending[0] = (pending[0] + " " + sentence.strip()).strip()
             # Första biten får vara kort så att tvillingen börjar prata snabbt; resten hinner renderas under tiden.
             need = 7 if sent[0] == 0 else 30
+            if sent[0] == 0 and len(pending[0]) > 32:  # första biten: bara de första orden, resten i nästa bit
+                cut = pending[0].rfind(" ", 12, 30)
+                if cut > 0:
+                    tts_q.put(pending[0][:cut].strip())
+                    pending[0] = pending[0][cut:].strip()
+                    sent[0] += 1
+                    need = 30
             if pending[0] and (final or len(pending[0]) >= need) and re.search(r"\w", pending[0]):
                 # Långa meningar delas vid kommatecken: kortare bitar ger kortare uppehåll mellan klippen.
                 parts = re.split(r"(?<=,)\s+", pending[0]) if len(pending[0]) > 40 else [pending[0]]

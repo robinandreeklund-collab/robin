@@ -90,7 +90,7 @@
     interrupt(); const myGen = gen; busy = true;
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     sub.textContent = ''; setStatus('thinking', 'Tänker');
-    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, vem: speaker || vem, frame: twin().frame ? twin().frame() : null }) });
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, vem: speaker || seen || vem, frame: twin().frame ? twin().frame() : null }) });
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
@@ -120,7 +120,7 @@
       if (blob.size < 2000) { setStatus('', 'Redo'); return; }
       setStatus('thinking', 'Lyssnar klart …');
       const r = await (await fetch('/api/stt', { method: 'POST', body: blob })).json();
-      if (r.who === 'robin') idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
+      if (r.who === 'robin' && !seen) idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
       if (r.text) send(r.text, r.who || null); else { setStatus('', 'Redo'); sub.textContent = '(hörde inget)'; }
     };
     rec.start(); mic.classList.add('rec'); setStatus('listening', 'Lyssnar');
@@ -134,6 +134,7 @@
 
   // ---- kamera: känner tvillingen igen Robin? En bild var tredje sekund till /api/face ----
   const badge = document.createElement('div'); badge.id = 'idbadge'; document.body.appendChild(badge);
+  let seen = null;  // vem kameran känner igen just nu
   function idBadge(text, ok) { badge.textContent = text; badge.className = ok ? 'ok' : ''; }
   async function startCamera() {
     let cam;
@@ -146,7 +147,9 @@
       const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
       try {
         const r = await (await fetch('/api/face', { method: 'POST', body: blob })).json();
-        idBadge(!r.face ? '👤 Ingen i bild' : r.is_robin ? `👤 Robin (${r.robin})` : `👤 Okänd (${r.robin})`, r.is_robin);
+        seen = r.name || null;
+        const label = r.name ? r.name.charAt(0).toUpperCase() + r.name.slice(1) : 'Okänd';
+        idBadge(!r.face ? '👤 Ingen i bild' : `👤 ${label} (${r.score})`, !!r.name);
       } catch (e) {}
     }, 3000);
   }

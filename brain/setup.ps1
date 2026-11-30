@@ -16,10 +16,12 @@ if (-not (Test-Path $py)) { py -3.12 -m venv .venv }
 $ErrorActionPreference = 'Continue'
 
 # Modellerna. VRAM-budget på 32 GB: Qwen ~17 GB + kontext, bge-m3 ~1 GB, MuseTalk ~3,5 GB, resten över till STT/TTS.
-$chat  = 'qwen/qwen3.8-27b'
+# Qwen 9B (6 GB) i stället för 27B (17 GB): röst, ansikte och Whisper får plats på samma kort. Svenskan är lite
+# sämre; byt tillbaka till 'qwen/qwen3.8-27b' och ROBIN_REASONING=none om kvaliteten är viktigare än farten.
+$chat  = 'qwen3.5-9b'
 $embed = 'text-embedding-bge-m3'
 $have = & $lms ls 2>&1 | Out-String
-if ($have -notmatch [regex]::Escape($chat))  { & $lms get $chat -y }
+if ($have -notmatch [regex]::Escape($chat))  { & $lms get 'https://huggingface.co/lmstudio-community/Qwen3.5-9B-GGUF' --gguf -y }
 if ($have -notmatch [regex]::Escape($embed)) { & $lms get 'https://huggingface.co/gpustack/bge-m3-GGUF' --gguf -y }
 
 & $lms server start 2>&1 | Out-Null

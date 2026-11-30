@@ -13,6 +13,10 @@ EMBED_MODEL = os.environ.get("ROBIN_EMBED_MODEL", "robin-minne")
 
 OWNER = os.environ.get("ROBIN_OWNER", "robin")  # den som har ägarrättigheter
 
+# Hur mycket modellen får "tänka" före svaret. Qwen 27B klarar verktygen med "none" (snabbast). Qwen 9B anropar
+# inga verktyg alls med "none" men gör det rätt med "low" (ca 0,7 s), uppmätt 2026-11-30.
+REASONING = os.environ.get("ROBIN_REASONING", "low")
+
 MEMORY_TOP_K = 5
 MEMORY_MIN_SCORE = 0.45  # cosinuslikhet med bge-m3; under detta räknas minnet som irrelevant
 HISTORY_TURNS = 12  # så många tidigare repliker skickas med till modellen
