@@ -1,0 +1,161 @@
+"""Strömmande röst med Chatterbox Multilingual: ljudet kommer i bitar medan meningen fortfarande genereras.
+
+Chatterbox gör tal i två steg: T3 genererar talpolletter (25 per sekund ljud) en i taget, och S3Gen gör om dem till
+ljud. Här körs T3 som en generator; efter de första ~10 polletterna (0,4 s ljud) avkodas det som finns och skickas,
+sedan i bitar om ~1 s. Varje avkodning görs om på alla polletter hittills (S3Gen är inte kausal), och bara det nya
+ljudet lämnas ut, med en kort överlappning (övertoning) vid skarven och lite ljud kvarhållet i slutet tills nästa bit.
+
+  tts = StreamTTS(ChatterboxMultilingualTTS.from_pretrained("cuda"), "ljud/referens_18s.wav")
+  for chunk in tts.stream("Hej gumman, hur var det i skolan?"):   # float32-arrayer, 24 kHz
+      ...
+"""
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from chatterbox.models.s3tokenizer import drop_invalid_tokens
+from chatterbox.models.t3.inference.alignment_stream_analyzer import AlignmentStreamAnalyzer
+from chatterbox.models.t3.inference.t3_hf_backend import T3HuggingfaceBackend
+from chatterbox.mtl_tts import punc_norm
+from transformers.generation.logits_process import (MinPLogitsWarper, RepetitionPenaltyLogitsProcessor,
+                                                    TopPLogitsWarper)
+
+SR = 24000
+HOLD = int(0.08 * SR)      # kvarhålls i slutet av varje bit (de sista polletterna kan ändras när fler kommer)
+FADE = int(0.02 * SR)      # övertoning vid skarvarna
+SPT = SR // 25             # ljudprov per talpollett (25 polletter per sekund)
+CTX = 50                   # polletter bakåtkontext vid avkodning av en bit (ca 2 s)
+FAST = True                # utan uttalskontroll (se _tokens)
+CFM_STEPS = 5              # avkodningssteg (standard 10): 0,21 s i stället för 0,45 s per bit
+
+
+class StreamTTS:
+    def __init__(self, tts, ref_wav: str, exaggeration: float = 0.5):
+        self.tts = tts
+        tts.prepare_conditionals(ref_wav, exaggeration=exaggeration)  # en gång, inte per mening
+        self.sr = tts.sr
+
+    def _tokens(self, text: str, cfg_weight=0.5, temperature=0.8, repetition_penalty=2.0, min_p=0.05, top_p=1.0,
+                max_new_tokens=1000):
+        """T3:s genereringsslinga (från chatterbox/models/t3/t3.py) som generator: en talpollett i taget."""
+        tts, t3 = self.tts, self.tts.t3
+        text_tokens = tts.tokenizer.text_to_tokens(punc_norm(text), language_id="sv").to(tts.device)
+        text_tokens = torch.cat([text_tokens, text_tokens], dim=0)  # två sekvenser för CFG
+        text_tokens = F.pad(F.pad(text_tokens, (1, 0), value=t3.hp.start_text_token), (0, 1), value=t3.hp.stop_text_token)
+        embeds, len_cond = t3.prepare_input_embeds(t3_cond=tts.conds.t3, text_tokens=text_tokens,
+                                                   speech_tokens=t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1]),
+                                                   cfg_weight=cfg_weight)
+        # Uttalskontrollen (AlignmentStreamAnalyzer) kräver attentionvärden, vilket tvingar fram långsam "eager"-
+        # attention: 40 polletter/s mot 70 utan (realtid = 25). Utan den skyddar längdtaket mot babbel.
+        analyzer = None
+        if not FAST:
+            analyzer = AlignmentStreamAnalyzer(t3.tfmr, None, text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),
+                                               alignment_layer_idx=9, eos_idx=t3.hp.stop_speech_token)
+        model = T3HuggingfaceBackend(config=t3.cfg, llama=t3.tfmr, speech_enc=t3.speech_emb,
+                                     speech_head=t3.speech_head, alignment_stream_analyzer=analyzer)
+        att = not FAST
+        dev = embeds.device
+        bos = torch.tensor([[t3.hp.start_speech_token]], dtype=torch.long, device=dev)
+        bos_embed = t3.speech_emb(bos) + t3.speech_pos_emb.get_fixed_embedding(0)
+        out = model(inputs_embeds=torch.cat([embeds, torch.cat([bos_embed, bos_embed])], dim=1), past_key_values=None,
+                    use_cache=True, output_attentions=att, output_hidden_states=True, return_dict=True)
+        past, generated = out.past_key_values, bos.clone()
+        top_p_w, min_p_w = TopPLogitsWarper(top_p=top_p), MinPLogitsWarper(min_p=min_p)
+        rep = RepetitionPenaltyLogitsProcessor(penalty=float(repetition_penalty))
+        for i in range(max_new_tokens):
+            step = out.logits[:, -1, :]
+            logits = step[0:1] + cfg_weight * (step[0:1] - step[1:2])
+            if analyzer is not None:
+                logits = analyzer.step(logits, next_token=generated[0, -1].item())
+            logits = rep(generated[:1], logits)
+            logits = top_p_w(generated[:1], min_p_w(generated[:1], logits / temperature))
+            nxt = torch.multinomial(torch.softmax(logits, dim=-1), num_samples=1)
+            if nxt.view(-1) == t3.hp.stop_speech_token:
+                return
+            generated = torch.cat([generated, nxt], dim=1)
+            yield nxt
+            emb = t3.speech_emb(nxt) + t3.speech_pos_emb.get_fixed_embedding(i + 1)
+            out = model(inputs_embeds=torch.cat([emb, emb]), past_key_values=past, output_attentions=att,
+                        output_hidden_states=True, return_dict=True)
+            past = out.past_key_values
+
+    def _decode(self, tokens: list, start: int = 0) -> np.ndarray:
+        """Avkodar polletterna från index `start`. Varje pollett blir exakt SPT ljudprov."""
+        toks = drop_invalid_tokens(torch.cat(tokens[start:], dim=1)[0]).to(self.tts.device)
+        if toks.numel() == 0:
+            return np.zeros(0, dtype=np.float32)
+        wav, _ = self.tts.s3gen.inference(speech_tokens=toks, ref_dict=self.tts.conds.gen, n_cfm_timesteps=CFM_STEPS)
+        return wav.squeeze(0).float().cpu().numpy()
+
+    @torch.inference_mode()
+    def stream(self, text: str, first: int = 10, every: int = 25, stats: dict | None = None):
+        """Ger ljudbitar (float32, 24 kHz) så fort de finns. stats fylls med tider om den skickas in."""
+        t0 = time.perf_counter()
+        tokens, emitted, prev_tail, next_at = [], 0, None, first
+        max_tokens = int(len(text) * 25 / 11) + 40  # tak: aldrig mycket längre än texten tar att säga
+
+        def emit(wav, final):
+            nonlocal emitted, prev_tail
+            end = len(wav) if final else max(emitted, len(wav) - HOLD)
+            if end <= emitted:
+                return None
+            piece = wav[emitted:end].copy()
+            if prev_tail is not None and len(piece) > FADE:  # mjuk skarv mot förra bitens slut
+                ramp = np.linspace(0, 1, FADE, dtype=np.float32)
+                piece[:FADE] = piece[:FADE] * ramp + prev_tail[:FADE] * (1 - ramp)
+            prev_tail = wav[end:end + FADE] if end + FADE <= len(wav) else None
+            emitted = end
+            return piece
+
+        def window_decode(final):
+            # Bara ett fönster: CTX polletter före det som redan skickats. Ljudet läggs på rätt plats i
+            # helheten (pollett i = prov SPT*i), så att emit() kan räkna som om allt avkodats.
+            w0 = max(0, emitted // SPT - CTX)
+            part = self._decode(tokens, w0)
+            full = np.zeros(SPT * w0 + len(part), dtype=np.float32)
+            full[SPT * w0:] = part
+            return emit(full, final)
+
+        # T3 genererar i en egen tråd medan bitarna avkodas här, så att de två överlappar.
+        import queue
+        import threading
+        q = queue.Queue()
+
+        def producer():
+            with torch.inference_mode():
+                try:
+                    for tok in self._tokens(text, max_new_tokens=max_tokens):
+                        q.put(tok)
+                finally:
+                    q.put(None)
+        threading.Thread(target=producer, daemon=True).start()
+
+        done = False
+        while not done:
+            tok = q.get()
+            if tok is None:
+                break
+            tokens.append(tok)
+            while not q.empty():  # ta allt som hunnit bli klart medan förra biten avkodades
+                t2 = q.get()
+                if t2 is None:
+                    done = True
+                    break
+                tokens.append(t2)
+            if not done and len(tokens) >= next_at:
+                piece = window_decode(final=False)
+                next_at = len(tokens) + every
+                if piece is not None:
+                    if stats is not None and "first" not in stats:
+                        stats["first"] = time.perf_counter() - t0
+                    yield piece
+        if tokens:
+            piece = window_decode(final=True)
+            if piece is not None:
+                if stats is not None and "first" not in stats:
+                    stats["first"] = time.perf_counter() - t0
+                yield piece
+        if stats is not None:
+            stats["total"] = time.perf_counter() - t0
+            stats["audio"] = emitted / SR
