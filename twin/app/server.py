@@ -165,6 +165,44 @@ def finish_gestures(state: dict | None, add: str | None = None) -> dict | None:
         print("ansiktsservern svarade inte:", e, flush=True)
         return None
 
+# ---------------- vem pratar? (igenkänningen ligger i röstservern, twin/voice/voice_server.py) ----------------
+PRESENCE = {"robin_face": 0.0}  # när kameran senast såg Robin
+SAMTAL = TWIN / "voice" / "samtal"  # Robins egna yttranden, för att träna rösten senare (gitignorerat)
+
+
+def identity_call(path: str, data: bytes) -> dict | None:
+    import urllib.request
+    try:
+        req = urllib.request.Request(VOICE_URL + path, data=data, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read())
+    except Exception as e:
+        print("igenkänning:", e, flush=True)
+        return None
+
+
+def identify_speaker(audio: bytes, text: str) -> dict:
+    """Röst + ansikte -> är det Robin? Är det Robin sparas yttrandet (48 kHz wav + text) för röstträning,
+    och rösten läggs till som prov så att igenkänningen lär sig laptopens mikrofon. Andra sparas aldrig."""
+    try:
+        wav48 = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "48000",
+                                "-f", "wav", "pipe:1"], input=audio, capture_output=True, check=True).stdout
+    except Exception:
+        return {"who": None}
+    v = identity_call("/identify_voice", wav48) or {}
+    face_recent = time.time() - PRESENCE["robin_face"] < 8
+    is_robin = bool(v.get("is_robin")) or face_recent
+    if is_robin and text and len(text) > 3:
+        day = SAMTAL / time.strftime("%Y-%m-%d")
+        day.mkdir(parents=True, exist_ok=True)
+        stem = day / time.strftime("%H%M%S")
+        stem.with_suffix(".wav").write_bytes(wav48)
+        stem.with_suffix(".txt").write_text(text, encoding="utf-8")
+        if face_recent:  # ansiktet bekräftar: lär rösten att känna igen Robin genom den här mikrofonen
+            identity_call("/enroll_voice", wav48)
+    return {"who": "robin" if is_robin else None, "voice_score": v.get("robin"), "face_recent": face_recent}
+
+
 MEDIA: dict[str, tuple[bytes, str]] = {}  # ljud/video per mening, hämtas en gång
 TWINS: dict[str, tuple[Twin, threading.Lock]] = {}
 TWINS_LOCK = threading.Lock()
@@ -242,10 +280,16 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n)
+        if url.path == "/api/face":  # kamerabild -> känner vi igen Robin?
+            r = identity_call("/identify_face", body) or {"face": False, "robin": 0, "is_robin": False}
+            if r.get("is_robin"):
+                PRESENCE["robin_face"] = time.time()
+            return self._send(200, json.dumps(r).encode(), "application/json")
         if url.path == "/api/stt":
             t0 = time.perf_counter()
             text = EARS.hear(body)
-            return self._send(200, json.dumps({"text": text, "s": round(time.perf_counter() - t0, 2)},
+            who = identify_speaker(body, text)
+            return self._send(200, json.dumps({"text": text, "s": round(time.perf_counter() - t0, 2), **who},
                                               ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/say":  # fast fras (hälsningen), utan att gå via hjärnan
             req = json.loads(body or b"{}")
@@ -365,7 +409,9 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     threading.Thread(target=EARS.warm, daemon=True).start()  # ladda Whisper medan sidan öppnas
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    # TWIN_HOST=0.0.0.0 gör appen nåbar från hemnätverket (laptopen, twin/laptop/tvilling.py). Kräver att
+    # port 8790 är öppen för lokala subnätet i Windows brandvägg.
+    srv = ThreadingHTTPServer((os.environ.get("TWIN_HOST", "127.0.0.1"), PORT), Handler)
     print(f"Tvillingen: http://127.0.0.1:{PORT}   (?vem=elsa för ett av barnen)", flush=True)
     srv.serve_forever()
 

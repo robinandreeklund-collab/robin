@@ -33,7 +33,10 @@
   #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.35); backdrop-filter: blur(6px);
     color: #fff; cursor: pointer; z-index: 10; }
   #start div { text-align: center; } #start b { display: block; font-size: 28px; margin-bottom: 6px; } #start span { opacity: .8; }
-  .hide #dock, .hide #status, .hide #tools, .hide #you { display: none !important; }
+  #idbadge { position: fixed; left: 16px; bottom: max(84px, calc(env(safe-area-inset-bottom) + 84px)); padding: 5px 10px; border-radius: 999px;
+    background: var(--pill); color: #fff; font-size: 12px; backdrop-filter: blur(8px); }
+  #idbadge:empty { display: none; } #idbadge.ok { background: rgba(48,209,88,.8); }
+  .hide #dock, .hide #status, .hide #tools, .hide #you, .hide #idbadge { display: none !important; }
 </style>
 <div id="status"><i></i><span>Redo</span></div>
 <div id="tools"></div>
@@ -82,12 +85,12 @@
 
   // ---- skicka en replik och strömma svaret ----
   let busy = false;
-  async function send(text) {
+  async function send(text, speaker) {
     text = text.trim(); if (!text) return;
     interrupt(); const myGen = gen; busy = true;
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     sub.textContent = ''; setStatus('thinking', 'Tänker');
-    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, vem, frame: twin().frame ? twin().frame() : null }) });
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, vem: speaker || vem, frame: twin().frame ? twin().frame() : null }) });
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
@@ -107,16 +110,18 @@
   let rec = null, chunks = [], stream = null;
   async function startRec() {
     if (rec) return; interrupt();
-    try { stream = stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    try { // Ingen brusreducering eller automatisk volym: Robins röst sparas för träning och ska vara så ren som möjligt.
+    stream = stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false, channelCount: 1, sampleRate: 48000 } }); }
     catch (e) { sub.textContent = 'Kunde inte öppna mikrofonen.'; return; }
-    chunks = []; rec = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+    chunks = []; rec = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000 });
     rec.ondataavailable = e => e.data.size && chunks.push(e.data);
     rec.onstop = async () => {
       const blob = new Blob(chunks, { type: 'audio/webm' }); rec = null; mic.classList.remove('rec');
       if (blob.size < 2000) { setStatus('', 'Redo'); return; }
       setStatus('thinking', 'Lyssnar klart …');
       const r = await (await fetch('/api/stt', { method: 'POST', body: blob })).json();
-      if (r.text) send(r.text); else { setStatus('', 'Redo'); sub.textContent = '(hörde inget)'; }
+      if (r.who === 'robin') idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
+      if (r.text) send(r.text, r.who || null); else { setStatus('', 'Redo'); sub.textContent = '(hörde inget)'; }
     };
     rec.start(); mic.classList.add('rec'); setStatus('listening', 'Lyssnar');
   }
@@ -127,9 +132,28 @@
   addEventListener('keyup', e => { if (e.code === 'Space' && document.activeElement !== txt) { e.preventDefault(); stopRec(); } });
   txt.addEventListener('keydown', e => { if (e.key === 'Enter') { send(txt.value); txt.value = ''; txt.blur(); } });
 
+  // ---- kamera: känner tvillingen igen Robin? En bild var tredje sekund till /api/face ----
+  const badge = document.createElement('div'); badge.id = 'idbadge'; document.body.appendChild(badge);
+  function idBadge(text, ok) { badge.textContent = text; badge.className = ok ? 'ok' : ''; }
+  async function startCamera() {
+    let cam;
+    try { cam = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } }); }
+    catch (e) { idBadge('Ingen kamera', false); return; }
+    const v = document.createElement('video'); v.srcObject = cam; v.muted = true; v.playsInline = true; await v.play();
+    const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+    setInterval(async () => {
+      c.getContext('2d').drawImage(v, 0, 0, 640, 480);
+      const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+      try {
+        const r = await (await fetch('/api/face', { method: 'POST', body: blob })).json();
+        idBadge(!r.face ? '👤 Ingen i bild' : r.is_robin ? `👤 Robin (${r.robin})` : `👤 Okänd (${r.robin})`, r.is_robin);
+      } catch (e) {}
+    }, 3000);
+  }
+
   // ---- start: ljud kräver en knapptryckning; tvillingen hälsar ----
   $('start').onclick = async () => {
-    $('start').remove(); twin().ensureCtx();
+    $('start').remove(); twin().ensureCtx(); startCamera();
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
     const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();
     queue.push(r); pump(gen);

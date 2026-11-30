@@ -63,9 +63,84 @@ def say(text: str) -> bytes:
     return box["r"]
 
 
+# ---------------- igenkänning: vem pratar? ----------------
+# Ansikte: FaceNet (facenet-pytorch, VGGFace2). Röst: Chatterbox egna röstavtryck (VoiceEncoder).
+# Bara Robin läggs in (selfien + hans röst). Barnens foton och röster används inte (se HANDOVER.md).
+FACE_THRESHOLD = 0.60   # cosinuslikhet, FaceNet
+VOICE_THRESHOLD = 0.82  # cosinuslikhet, VoiceEncoder (en annan man låg kring 0,80 i testet; justeras)
+ID = {"face": [], "voice": []}
+
+
+def _face_models():
+    from facenet_pytorch import MTCNN, InceptionResnetV1
+    if "mtcnn" not in ID:
+        ID["mtcnn"] = MTCNN(image_size=160, margin=20, device="cuda", post_process=True)
+        ID["facenet"] = InceptionResnetV1(pretrained="vggface2").eval().to("cuda")
+    return ID["mtcnn"], ID["facenet"]
+
+
+def _face_embedding(img_bytes: bytes):
+    import numpy as np
+    import torch
+    from PIL import Image, ImageOps
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(img_bytes))).convert("RGB")
+    mtcnn, net = _face_models()
+    face = mtcnn(img)
+    if face is None:
+        return None
+    with torch.no_grad():
+        e = net(face.unsqueeze(0).to("cuda"))[0].cpu().numpy()
+    return e / np.linalg.norm(e)
+
+
+def _voice_embedding(wav_bytes: bytes):
+    import librosa
+    import numpy as np
+    w, _ = librosa.load(io.BytesIO(wav_bytes), sr=16000)
+    if len(w) < 16000 * 0.8:  # för kort för ett pålitligt röstavtryck
+        return None
+    e = TTS.ve.embeds_from_wavs([w], sample_rate=16000)[0]
+    return e / np.linalg.norm(e)
+
+
+def _best(kind, e):
+    import numpy as np
+    return max((float(np.dot(e, x)) for x in ID[kind]), default=0.0)
+
+
+def enroll_from_disk():
+    """Robins ansikte från selfien, rösten från referensklippet och sparade samtalsklipp."""
+    selfie = HERE.parent / "private" / "robin.jpg"
+    if selfie.exists() and (e := _face_embedding(selfie.read_bytes())) is not None:
+        ID["face"].append(e)
+    clips = [HERE / "ljud" / "referens_18s.wav"] + sorted((HERE / "samtal").glob("*/*.wav"))[-50:]
+    for c in clips:
+        if c.exists() and (e := _voice_embedding(c.read_bytes())) is not None:
+            ID["voice"].append(e)
+    print(f"igenkänning: {len(ID['face'])} ansikte, {len(ID['voice'])} röstprov för Robin", flush=True)
+
+
+def gpu(fn):
+    done, box = threading.Event(), {}
+    JOBS.put((fn, done, box))
+    done.wait()
+    if "e" in box:
+        raise box["e"]
+    return box["r"]
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def _json(self, obj):
+        import json
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         body = b'{"ok": true}'
@@ -76,7 +151,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        text = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8")
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/identify_face":  # jpeg -> {"face": bool, "robin": likhet, "is_robin": bool}
+            e = gpu(lambda: _face_embedding(body))
+            s = _best("face", e) if e is not None else 0.0
+            return self._json({"face": e is not None, "robin": round(s, 3), "is_robin": s >= FACE_THRESHOLD})
+        if self.path == "/identify_voice":  # wav -> {"robin": likhet, "is_robin": bool}
+            e = gpu(lambda: _voice_embedding(body))
+            s = _best("voice", e) if e is not None else 0.0
+            return self._json({"voice": e is not None, "robin": round(s, 3), "is_robin": s >= VOICE_THRESHOLD})
+        if self.path == "/enroll_voice":  # wav från ett samtal där ansiktet visar att det är Robin
+            e = gpu(lambda: _voice_embedding(body))
+            if e is not None:
+                ID["voice"].append(e)
+            return self._json({"ok": e is not None, "prov": len(ID["voice"])})
+        text = body.decode("utf-8")
         data = say(text)
         self.send_response(200)
         self.send_header("Content-Type", "audio/wav")
@@ -96,6 +185,7 @@ def main():
     threading.Thread(target=worker, daemon=True).start()
     for _ in range(2):  # uppvärmning
         say("Hej, nu är jag igång.")
+    gpu(enroll_from_disk)
     print(f"Röstserver: http://127.0.0.1:{args.port}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
