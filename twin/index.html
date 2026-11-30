@@ -387,7 +387,20 @@ function render() {
 let last = performance.now() / 1000, t0 = last;
 if (params.has('demo')) { mode = 'demo'; setOn('demo'); demo.reset(); }
 if (params.has('mesh')) S.mesh = true;
-window.__twin = { S, force: null, setMode: m => { if (m === 'demo') { mode = 'demo'; demo.reset(); } else mode = m; } };
+// play(url): spelar upp ett ljud (t.ex. tvillingens röst från servern) och låter munnen följa det.
+function play(url) {
+  return new Promise(resolve => {
+    stopAudio(); ensureCtx();
+    audioEl = new Audio(url); audioEl.crossOrigin = 'anonymous';
+    srcNode = actx.createMediaElementSource(audioEl); srcNode.connect(analyser); analyser.connect(actx.destination);
+    const done = () => { stopAudio(); resolve(); };
+    audioEl.onended = done; audioEl.onerror = done;
+    audioEl.play().catch(done); mode = 'file'; peak = 0.05;
+  });
+}
+window.__twin = { S, force: null, play, stop: stopAudio, ensureCtx,
+  setMode: m => { if (m === 'demo') { mode = 'demo'; demo.reset(); } else mode = m; } };
+window.dispatchEvent(new Event('twin-ready'));
 function frame() {
   const now = performance.now() / 1000, dt = Math.min(0.05, now - last); last = now;
   const t = now - t0;

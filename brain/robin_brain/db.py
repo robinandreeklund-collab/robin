@@ -44,7 +44,11 @@ def now() -> str:
 
 def connect() -> sqlite3.Connection:
     config.DATA.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(config.DATA / "tvilling.db")
+    # Webbservern hanterar varje anrop i en egen tråd; anropen per tvilling serialiseras där med ett lås.
+    con = sqlite3.connect(config.DATA / "tvilling.db", check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    # Verktygsanropen i en replik sparas som JSON, så att historiken visar modellen vad som faktiskt gjordes.
+    if "meddelanden" not in {r[1] for r in con.execute("PRAGMA table_info(samtal)")}:
+        con.execute("ALTER TABLE samtal ADD COLUMN meddelanden TEXT")
     return con

@@ -3,6 +3,7 @@
 Svaret strömmas token för token, så att röst och ansikte senare kan börja innan hela svaret är klart.
 Thinking är avstängt (reasoning_effort=none): det halverar svarstiden och behövs inte i samtal.
 """
+import json
 from datetime import datetime
 from typing import Iterator
 
@@ -57,13 +58,22 @@ class Twin:
 
     def _history(self) -> list[dict]:
         rows = self.con.execute(
-            "SELECT roll, text FROM samtal WHERE person = ? ORDER BY id DESC LIMIT ?",
+            "SELECT roll, text, meddelanden FROM samtal WHERE person = ? ORDER BY id DESC LIMIT ?",
             (self.listener, config.HISTORY_TURNS)).fetchall()
-        return [{"role": r["roll"], "content": r["text"]} for r in reversed(rows)]
+        out = []
+        for r in reversed(rows):
+            if r["meddelanden"]:
+                out.extend(json.loads(r["meddelanden"]))  # verktygsanrop + resultat + svaret
+            else:
+                out.append({"role": r["roll"], "content": r["text"]})
+        while out and out[0]["role"] != "user":  # börja aldrig mitt i en replik
+            out.pop(0)
+        return out
 
-    def _log(self, role: str, text: str):
-        self.con.execute("INSERT INTO samtal (person, roll, text, tid) VALUES (?, ?, ?, ?)",
-                         (self.listener, role, text, db.now()))
+    def _log(self, role: str, text: str, messages: list[dict] | None = None):
+        self.con.execute("INSERT INTO samtal (person, roll, text, tid, meddelanden) VALUES (?, ?, ?, ?, ?)",
+                         (self.listener, role, text, db.now(),
+                          json.dumps(messages, ensure_ascii=False) if messages else None))
         self.con.commit()
 
     def reply(self, text: str, on_tool=None) -> Iterator[str]:
@@ -72,18 +82,21 @@ class Twin:
         messages = [{"role": "system", "content": self._system_prompt(memories)},
                     *self._history(), {"role": "user", "content": text}]
         self._log("user", text)
+        first_new = len(messages)
         answer = ""
         for _ in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, tools=tools_for(self.is_owner),
                 temperature=0.7, stream=True, extra_body={"reasoning_effort": "none"})
             calls: dict[int, dict] = {}
+            round_text = ""
             for chunk in stream:
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
                 if delta.content:
                     answer += delta.content
+                    round_text += delta.content
                     yield delta.content
                 for tc in delta.tool_calls or []:
                     c = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
@@ -93,7 +106,7 @@ class Twin:
                         c["arguments"] += tc.function.arguments or ""
             if not calls:
                 break
-            messages.append({"role": "assistant", "content": answer or None, "tool_calls": [
+            messages.append({"role": "assistant", "content": round_text or None, "tool_calls": [
                 {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
                 for c in calls.values()]})
             for c in calls.values():
@@ -101,4 +114,7 @@ class Twin:
                 if on_tool:
                     on_tool(c["name"], c["arguments"], result)
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
-        self._log("assistant", answer)
+        turn = messages[first_new:]
+        if turn:  # det blev verktygsanrop: spara hela förloppet så att historiken visar dem
+            turn.append({"role": "assistant", "content": round_text})
+        self._log("assistant", answer, turn or None)

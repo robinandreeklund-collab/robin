@@ -1,0 +1,137 @@
+<!-- Samtalslagret ovanpå ansiktet. Läggs in i twin/index.html av server.py. -->
+<style>
+  #bar, #msg { display: none !important; }
+  #tag { top: max(14px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: .02em; }
+  #status { position: fixed; top: max(14px, env(safe-area-inset-top)); right: 16px; display: flex; align-items: center; gap: 8px;
+    padding: 5px 12px 5px 10px; border-radius: 999px; background: var(--pill); color: #fff; font-size: 12px; backdrop-filter: blur(8px); }
+  #status i { width: 8px; height: 8px; border-radius: 50%; background: #8e8e93; transition: background .2s; }
+  #status.listening i { background: #ff453a; animation: pulse 1s infinite; }
+  #status.thinking i { background: #ffd60a; animation: pulse .6s infinite; }
+  #status.speaking i { background: #30d158; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  #sub { position: fixed; left: 50%; bottom: calc(max(22px, env(safe-area-inset-bottom)) + 84px); transform: translateX(-50%);
+    width: min(720px, calc(100vw - 32px)); text-align: center; color: #fff; font-size: clamp(17px, 2.3vw, 24px); line-height: 1.35;
+    text-shadow: 0 1px 3px rgba(0,0,0,.8), 0 0 18px rgba(0,0,0,.55); font-weight: 500; pointer-events: none; min-height: 1.4em; }
+  #you { position: fixed; right: 16px; top: max(56px, calc(env(safe-area-inset-top) + 44px)); max-width: min(600px, calc(100vw - 32px)); padding: 6px 12px; border-radius: 14px 14px 4px 14px;
+    background: rgba(10,132,255,.85); color: #fff; font-size: 14px; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  #you.show { opacity: 1; }
+  #tools { position: fixed; left: 16px; top: max(56px, calc(env(safe-area-inset-top) + 44px)); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  .chip { padding: 8px 12px; border-radius: 12px; background: rgba(20,20,22,.72); color: #fff; font-size: 13px; backdrop-filter: blur(8px);
+    max-width: 280px; animation: chipIn .35s ease-out, chipOut .5s ease-in 7s forwards; box-shadow: 0 4px 16px rgba(0,0,0,.25); }
+  .chip small { display: block; opacity: .75; margin-top: 2px; }
+  @keyframes chipIn { from { transform: translateX(-20px); opacity: 0; } }
+  @keyframes chipOut { to { transform: translateX(-20px); opacity: 0; } }
+  #dock { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 999px; background: var(--pill); backdrop-filter: blur(10px);
+    width: min(560px, calc(100vw - 24px)); box-sizing: border-box; }
+  #dock input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #fff; font: inherit; font-size: 15px; padding: 0 10px; }
+  #dock input::placeholder { color: rgba(255,255,255,.6); }
+  #mic { flex: none; width: 52px; height: 52px; border-radius: 50%; border: 0; cursor: pointer; background: #fff; color: #111;
+    font-size: 22px; display: grid; place-items: center; transition: transform .15s, background .15s; touch-action: none; }
+  #mic.rec { background: #ff453a; color: #fff; transform: scale(1.12); box-shadow: 0 0 0 8px rgba(255,69,58,.25); }
+  #mic:disabled { opacity: .5; }
+  #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.35); backdrop-filter: blur(6px);
+    color: #fff; cursor: pointer; z-index: 10; }
+  #start div { text-align: center; } #start b { display: block; font-size: 28px; margin-bottom: 6px; } #start span { opacity: .8; }
+  .hide #dock, .hide #status, .hide #tools, .hide #you { display: none !important; }
+</style>
+<div id="status"><i></i><span>Redo</span></div>
+<div id="tools"></div>
+<div id="you"></div>
+<div id="sub"></div>
+<div id="dock">
+  <button id="mic" title="Håll inne och prata (eller håll mellanslag)">🎤</button>
+  <input id="txt" placeholder="Håll in 🎤 eller mellanslag och prata, eller skriv här …" autocomplete="off">
+</div>
+<div id="start"><div><b>Tryck för att träffa Robin</b><span>Ljudet behöver en knapptryckning för att starta</span></div></div>
+<script>
+(() => {
+  'use strict';
+  const vem = new URLSearchParams(location.search).get('vem') || 'robin';
+  const $ = id => document.getElementById(id);
+  const statusEl = $('status'), sub = $('sub'), you = $('you'), txt = $('txt'), mic = $('mic');
+  const twin = () => window.__twin;
+
+  function setStatus(k, label) { statusEl.className = k; statusEl.lastChild.textContent = label; }
+
+  // ---- uppspelningskö: meningarna spelas i ordning, munnen följer ljudet ----
+  const queue = []; let playing = false, gen = 0;
+  async function pump(myGen) {
+    if (playing) return; playing = true;
+    while (queue.length && myGen === gen) {
+      const item = queue.shift();
+      sub.textContent = item.text; setStatus('speaking', 'Pratar');
+      await twin().play(item.url);
+    }
+    playing = false;
+    if (myGen === gen && !busy) { setStatus('', 'Redo'); setTimeout(() => { if (!playing) sub.textContent = ''; }, 2500); }
+  }
+  function interrupt() { gen++; queue.length = 0; twin() && twin().stop(); playing = false; }
+
+  function chip(label, args) {
+    const c = document.createElement('div'); c.className = 'chip';
+    let detail = '';
+    if (args.varor) detail = args.varor.join(', ');
+    else if (args.text && args.nar) detail = `${args.text} · ${args.nar.replace('T', ' kl. ')}`;
+    else if (args.text) detail = args.text;
+    c.innerHTML = `${label}${detail ? '<small></small>' : ''}`;
+    if (detail) c.querySelector('small').textContent = detail;
+    $('tools').prepend(c); setTimeout(() => c.remove(), 8000);
+  }
+
+  // ---- skicka en replik och strömma svaret ----
+  let busy = false;
+  async function send(text) {
+    text = text.trim(); if (!text) return;
+    interrupt(); const myGen = gen; busy = true;
+    you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
+    sub.textContent = ''; setStatus('thinking', 'Tänker');
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, vem }) });
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true }); let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line) continue;
+        const ev = JSON.parse(line); if (myGen !== gen) continue;
+        if (ev.type === 'audio') { queue.push(ev); pump(myGen); }
+        else if (ev.type === 'tool') chip(ev.label, ev.args);
+        else if (ev.type === 'error') { sub.textContent = '⚠️ ' + ev.message; }
+      }
+    }
+    busy = false; if (!playing && myGen === gen) setStatus('', 'Redo');
+  }
+
+  // ---- mikrofon: håll inne för att prata ----
+  let rec = null, chunks = [], stream = null;
+  async function startRec() {
+    if (rec) return; interrupt();
+    try { stream = stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    catch (e) { sub.textContent = 'Kunde inte öppna mikrofonen.'; return; }
+    chunks = []; rec = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    rec.onstop = async () => {
+      const blob = new Blob(chunks, { type: 'audio/webm' }); rec = null; mic.classList.remove('rec');
+      if (blob.size < 2000) { setStatus('', 'Redo'); return; }
+      setStatus('thinking', 'Lyssnar klart …');
+      const r = await (await fetch('/api/stt', { method: 'POST', body: blob })).json();
+      if (r.text) send(r.text); else { setStatus('', 'Redo'); sub.textContent = '(hörde inget)'; }
+    };
+    rec.start(); mic.classList.add('rec'); setStatus('listening', 'Lyssnar');
+  }
+  function stopRec() { if (rec && rec.state === 'recording') rec.stop(); }
+  mic.addEventListener('pointerdown', e => { e.preventDefault(); startRec(); });
+  addEventListener('pointerup', stopRec); addEventListener('pointercancel', stopRec);
+  addEventListener('keydown', e => { if (e.code === 'Space' && document.activeElement !== txt && !e.repeat) { e.preventDefault(); startRec(); } });
+  addEventListener('keyup', e => { if (e.code === 'Space' && document.activeElement !== txt) { e.preventDefault(); stopRec(); } });
+  txt.addEventListener('keydown', e => { if (e.key === 'Enter') { send(txt.value); txt.value = ''; txt.blur(); } });
+
+  // ---- start: ljud kräver en knapptryckning; tvillingen hälsar ----
+  $('start').onclick = async () => {
+    $('start').remove(); twin().ensureCtx();
+    const name = vem.charAt(0).toUpperCase() + vem.slice(1);
+    const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();
+    queue.push(r); pump(gen);
+  };
+})();
+</script>

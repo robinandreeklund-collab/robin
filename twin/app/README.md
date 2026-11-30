@@ -1,0 +1,42 @@
+# Tvillingen i webbläsaren
+
+Ansiktet (`twin/index.html`), hjärnan (`brain/`), röst och tal till text, ihopkopplade och helt lokala.
+
+```powershell
+brain\.venv\Scripts\python.exe twin\app\server.py
+```
+
+| Adress | Vad |
+|---|---|
+| http://127.0.0.1:8790 | Tvillingen med Robins ansikte (kräver `twin/private/model.json` + `photo.jpg`) |
+| http://127.0.0.1:8790/?vem=elsa | Samma, men som ett av barnen (barnregler, barnets minne) |
+| http://127.0.0.1:8790/_ui | Samtalslagret utan ansikte, för test |
+
+Port 8790, eftersom 8765 används av ett annat program på datorn. Ändra med `TWIN_PORT`.
+
+## Använda
+- **Håll in 🎤 eller mellanslag** och prata, släpp för att skicka. Eller skriv i rutan och tryck Enter.
+- Börjar du prata medan tvillingen pratar, avbryts den.
+- Verktyg som används (inköpslista, påminnelser, minne) syns som kort uppe till vänster.
+
+## Kedjan (uppmätt 2026-11-30, RTX 5090)
+| Steg | Vad | Tid |
+|---|---|---|
+| Tal till text | **KB-Whisper large** (KBLab, svensk) via faster-whisper, float16 på GPU | ca 0,5–0,7 s |
+| Hjärna | Qwen 27B i LM Studio, se `brain/` | ca 0,4 s till första meningen |
+| Text till tal | **Piper** `sv_SE-nst-medium` (lokal neural röst, CPU) | under 0,1 s per mening |
+| Ansikte | 2D-tvillingen, munnen följer ljudet | realtid |
+
+Svaret strömmas: varje mening blir ljud så fort den är klar. Från att du släpper knappen tills tvillingen
+börjar prata tar det ungefär 1,5 s.
+
+**Varför Piper och inte Windows-rösten Bengt:** Bengt är så robotlik att Whisper inte förstod honom
+("Hedgepappa, Gondu, Pamina ..."). Pipers två svenska röster transkriberades ord för ord rätt. Piper är ett
+mellansteg tills Robins egen röst finns (research §4: F5-TTS/XTTS/Chatterbox finjusterad på Robin, eller ElevenLabs).
+
+## Fällor som är lösta
+- faster-whisper 1.2 + PyAV 19: `metadata_errors` finns inte längre. Ljudet avkodas därför med ffmpeg.
+- CTranslate2 på Windows hittar inte cuBLAS/cuDNN från pip-paketen förrän deras `bin`-mappar läggs till (görs i `server.py`).
+- SQLite från flera trådar: anslutningen öppnas med `check_same_thread=False` och anropen låses per person.
+- Historiken sparade bara text, så modellen började säga "det är tillagt" utan att anropa verktyget.
+  Nu sparas hela förloppet (verktygsanrop och resultat) i `samtal.meddelanden`.

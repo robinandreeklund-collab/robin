@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="sv"><head><meta charset="utf-8"><title>Tvillingen (test utan ansikte)</title>
+<style>:root{--pill:rgba(20,20,22,.62)} html,body{margin:0;height:100%;background:#2c2c2e;color:#fff;font:15px system-ui,"Segoe UI",sans-serif;overflow:hidden}
+#mouth{position:fixed;left:50%;top:42%;width:160px;height:8px;background:#ff6b6b;border-radius:80px;transform:translate(-50%,-50%);transition:height .05s}
+#tag{position:fixed;padding:4px 10px;border-radius:999px;background:var(--pill)}</style></head>
+<body><div id="tag">Test: ansiktet ersatt av en mun som följer ljudet</div><div id="mouth"></div>
+<script>
+// Samma gränssnitt som twin/index.html exponerar: play(url), stop(), ensureCtx().
+let actx, an, el, src; const td = new Float32Array(1024);
+function ensureCtx(){ if(!actx){ actx = new AudioContext(); an = actx.createAnalyser(); an.fftSize = 1024; an.connect(actx.destination);} actx.resume(); }
+function stop(){ if(el){ el.pause(); el = null; } if(src){ try{src.disconnect()}catch(e){} src = null; } }
+function play(url){ return new Promise(res => { stop(); ensureCtx(); el = new Audio(url); src = actx.createMediaElementSource(el); src.connect(an);
+  const d = () => { stop(); res(); }; el.onended = d; el.onerror = d; el.play().catch(d); }); }
+window.__twin = { play, stop, ensureCtx };
+(function loop(){ let s = 0; if (an && el) { an.getFloatTimeDomainData(td); for (const v of td) s += v*v; s = Math.sqrt(s/td.length); }
+  document.getElementById('mouth').style.height = (8 + Math.min(1, s*6) * 70) + 'px'; requestAnimationFrame(loop); })();
+</script>
+</body></html>

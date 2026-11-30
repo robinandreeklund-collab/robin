@@ -9,6 +9,8 @@ $lms = "$env:USERPROFILE\.lmstudio\bin\lms.exe"
 if (-not (Test-Path $py)) { py -3.12 -m venv .venv }
 & $py -m pip install --quiet --upgrade pip
 & $py -m pip install --quiet "openai>=1.60" numpy
+# För webbappen (twin/app): tal till text, röst, och att bygga ansiktet från ett foto.
+& $py -m pip install --quiet faster-whisper nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*" piper-tts mediapipe scipy pillow
 
 # lms skriver vanliga meddelanden på stderr, som Windows PowerShell annars ser som fel.
 $ErrorActionPreference = 'Continue'

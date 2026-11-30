@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tvillingen",
+      "runtimeExecutable": "brain\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": ["twin\\app\\server.py"],
+      "port": 8790,
+      "url": "http://127.0.0.1:8790"
+    }
+  ]
+}

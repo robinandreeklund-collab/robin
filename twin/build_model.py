@@ -16,6 +16,7 @@ import base64
 import io
 import json
 import math
+import tempfile
 from pathlib import Path
 
 import mediapipe as mp
@@ -67,7 +68,7 @@ def load_image(path, max_side):
 
 
 def landmarks_of(img, task, num_faces=1):
-    tmp_path = Path("/tmp") / f"twin-{id(img)}.png"
+    tmp_path = Path(tempfile.gettempdir()) / f"twin-{id(img)}.png"  # /tmp finns inte på Windows
     img.save(tmp_path, "PNG")
     try:
         return detect(tmp_path, task, num_faces)
