@@ -481,7 +481,7 @@ class Handler(BaseHTTPRequestHandler):
         # Hjärnan: dela svaret i fraser. Första frasen så tidigt som möjligt (efter 2-3 ord eller ett skiljetecken),
         # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
         twin, lock = twin_for(who, test)
-        buf, sent_first, full = "", False, []
+        buf, sent_first, full, short = "", False, [], ""
 
         def say(phrase: str):
             # Qwen skriver ibland verktygsanropet som text (<rorelse namn="nicka">). Gör det till en gest, läs det aldrig upp.
@@ -509,16 +509,23 @@ class Handler(BaseHTTPRequestHandler):
                     emit({"type": "text", "delta": part})
                     if open_tag():
                         continue
+                    # Varje fras blir en egen röstgenerering, och tonfallet börjar om. Delades första frasen efter fyra
+                    # ord ("Det verkar som att" | "det inte går ...") lät det hackigt och robotaktigt. Nu: vänta in första
+                    # skiljetecknet (ord-gränsen bara efter 14 ord), och slå ihop väldigt korta meningar ("Elton.").
                     if not sent_first:
-                        m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){3}\S+)\s", buf)
+                        m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){13}\S+)\s", buf)
                         if m:
                             say(m.group(1))
                             buf, sent_first = buf[m.end():], True
                     while (m := SENTENCE_END.match(buf)) and len(m.group(1)) > 3:
-                        say(m.group(1))
+                        short = (short + " " + m.group(1)).strip()
                         buf = buf[m.end():]
-                if buf.strip():
-                    say(buf)
+                        if len(short) >= 28:
+                            say(short)
+                            short = ""
+                rest = (short + " " + buf).strip()
+                if rest:
+                    say(rest)
             text_q.put(None)
             for w in workers:
                 w.join()
