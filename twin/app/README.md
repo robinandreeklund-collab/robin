@@ -194,3 +194,8 @@ design: Claude Design "Tvillingens träningsrum".
 - Test utan att röra riktiga data: starta servern med `TWIN_PORT`, `ROBIN_DATA`, `TWIN_SAMTAL` och `TWIN_HUMOR_DIR`
   mot en kopia. Uppmätt på en kopia: alla övningar, minne, ordbok, skills, profil, export och likhetsprov
   fungerade; i realtid valdes Trösta när Tula sa att hon slagit sig, och rösten pratade lugnt.
+
+## 3D-ansiktet i stället för MuseTalk (2026-11-30)
+Robins egen 3D-modell (TalkingGaussian, `twin/gaussian/`) kör som ansiktsserver i WSL. Starta `twin\gaussian\start_3d.ps1`
+och webbservern med `TWIN_FACE_URL=http://127.0.0.1:8793`. Snabbare än MuseTalk (0,15 s per sekund tal), skarpare
+ansikte, inga hack i testet. Gester (titta/nicka) stöds inte än av 3D-servern; MuseTalk-servern finns kvar som reserv.

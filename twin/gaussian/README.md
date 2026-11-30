@@ -52,6 +52,21 @@ Grund: [TalkingGaussian](https://github.com/Fictionarry/TalkingGaussian) (ECCV 2
 | Träning | Mungren, ansiktsgren, sammanfogning | `train_mouth/face/fuse.py` |
 | Rendering | Ljud → video | `synthesize_fuse.py` |
 
+## I appen, i realtid (sedan 2026-11-30)
+`gs_server.py` är en ansiktsserver med samma gränssnitt som MuseTalk-servern (`twin/demo/face_server.py`: `/info`,
+`/idle.mp4`, `/stream`), så appen byter bara adress:
+```powershell
+.\twin\gaussian\start_3d.ps1                       # 3D-ansiktet i WSL, port 8793 (ca 2 min att starta)
+$env:TWIN_FACE_URL='http://127.0.0.1:8793'; brain\.venv\Scripts\python.exe twin\app\server.py
+```
+- Tomgång: ett lugnt avsnitt av inspelningen (huvud, kropp, blinkningar) fram och tillbaka, 630 bilder, renderat med
+  tyst mun. Talet fortsätter i samma sekvens, så huvudet hoppar inte.
+- Munnen: HuBERT på ljudbitarna (1 s bakåtkontext), 8 bildrutors fönster som i träningen.
+- Uppmätt: 1 s tal renderas på 0,15 s (MuseTalk: 0,44–0,65 s). Hela kedjan: inga hack på 54 s tal, första ljud+bild
+  1,1–1,8 s. Bilderna är 512×512 (webbläsaren skalar upp).
+- Saknas än: gester (titta åt höger, nicka). 3D-modellen följer inspelningens huvudrörelser; att styra huvudet fritt
+  kräver att kamerans läge ändras per bild, vilket går (det är 3D) men inte är byggt.
+
 ## Vad som kommer sedan
-- **Realtid:** rendering i Gaussian Splatting går i över 100 fps på ett 5090. Det som återstår är att strömma ljud in och bilder ut i stället för att rendera hela filer. Det kopplas sedan till appen via WebRTC (LiveKit/Pipecat).
+- **Gester i 3D:** vrid kameran runt huvudet för titta/nicka/skaka.
 - **Jämförelse:** samma video kan laddas upp till en hostad videoreplika (Anam/Tavus) som riktmärke.
