@@ -30,6 +30,21 @@ REF = os.environ.get("TWIN_VOICE_REF") or str(
 JOBS: "queue.Queue" = queue.Queue()
 STREAMER = None                 # StreamTTS, skapas vid start
 STREAM_LOCK = threading.Lock()
+# Humör (brain/robin_brain/skills.py): hur uttrycksfull rösten är, och ett eget referensklipp per humör när Robin har
+# spelat in ett i träningsrummet (ljud/humor/<humör>.wav, gitignorerat). Inställningarna räknas fram en gång per humör.
+HUMOR = {"neutral": 0.5, "glad": 0.7, "lugn": 0.35, "bestamd": 0.6, "busig": 0.75, "berattande": 0.45}
+HUMOR_DIR = HERE / "ljud" / "humor"
+CONDS: dict = {}
+
+
+def conds_for(humor: str):
+    humor = humor if humor in HUMOR else "neutral"
+    if humor not in CONDS:
+        ref = HUMOR_DIR / f"{humor}.wav"
+        TTS.prepare_conditionals(str(ref) if ref.exists() else REF, exaggeration=HUMOR[humor])
+        CONDS[humor] = TTS.conds
+        print(f"röst: humör {humor} ({ref.name if ref.exists() else 'standardklipp'}, uttryck {HUMOR[humor]})", flush=True)
+    return CONDS[humor]
 
 
 def worker():
@@ -173,7 +188,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if self.path == "/say_stream":  # strömmande röst: [4 byte längd] + PCM16LE 24 kHz, bit för bit
+        from urllib.parse import parse_qs, urlparse
+        url = urlparse(self.path)
+        if url.path == "/reload_humor":  # nya referensklipp per humör från träningsrummet
+            with STREAM_LOCK:
+                CONDS.clear()
+            return self._json({"ok": True})
+        if url.path == "/say_stream":  # strömmande röst: [4 byte längd] + PCM16LE 24 kHz, bit för bit
+            humor = parse_qs(url.query).get("humor", ["neutral"])[0]
             import struct
             import numpy as np
             text = body.decode("utf-8").strip()
@@ -184,6 +206,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             st = {}
             with STREAM_LOCK:  # en röst i taget
+                TTS.conds = conds_for(humor)
                 for chunk in STREAMER.stream(text, stats=st):
                     pcm = (np.clip(chunk, -1, 1) * 32767).astype("<i2").tobytes()
                     try:
@@ -191,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError):
                         break
-            print(f"röst (ström): första {st.get('first', 0):.2f} s, {st.get('audio', 0):.1f} s ljud på "
+            print(f"röst (ström, {humor}): första {st.get('first', 0):.2f} s, {st.get('audio', 0):.1f} s ljud på "
                   f"{st.get('total', 0):.2f} s: {text[:50]}", flush=True)
             return
         if self.path == "/identify_face":  # jpeg -> {"face": bool, "robin": likhet, "is_robin": bool}

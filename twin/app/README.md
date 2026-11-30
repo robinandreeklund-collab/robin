@@ -168,3 +168,29 @@ Upplagt som ett videosamtal (`twin/app/app.html`), i stället för små piller i
   ring följer ljudnivån. Tangentbordsknappen (eller /) öppnar skrivfältet; går mikrofonen inte att öppna visas ett
   meddelande och skrivfältet öppnas.
 - Startskärm med "Starta samtal" (barnen ser "Hej Ellie! Prata med AI-pappa"). Fungerar i mobil-/plattstorlek.
+
+## Träningsrummet och skills (2026-11-30)
+http://127.0.0.1:8790/traning (stjärnan uppe till höger i samtalet). Bakgrund och plan: `research/traning-av-tvillingen.md`,
+design: Claude Design "Tvillingens träningsrum".
+
+- **Träna:** 16 teman (livsberättelse, barnen var för sig, föräldraskap, tröst, humor, åsikter ...) med sex övningar:
+  Intervju, Rätta mig, Mest du?, Snabbkoll, Med känsla (röstprov per humör) och Berätta fritt. Svar går med rösten
+  eller text. Rättelser blir minnen som väger tyngst; val och rättelser blir träningspar (SFT/DPO, export i
+  Likhetsprovet till `brain/data/traning/`).
+- **Minnet efter DeerMem** (`brain/robin_brain/memory.py`): kategori, säkerhet, källa och tema per minne;
+  förstärkning i stället för dubbletter; rättelser ersätter det de rättar; hybridsökning FTS5 + bge-m3.
+  **Minneskomprimering** (`komprimering.py`): när det varit tyst en minut efter ett samtal blir det minnen.
+  **Profilen** "vem jag är" (`profil.py`) skrivs om en gång per dygn och står i systemprompten.
+- **Skills** (`brain/robin_brain/skills.py`, startversioner i `brain/skills/`, tränade i `brain/data/skills/`):
+  SKILL.md med beskrivning, utlösande ord, humör och vem den gäller. Inför varje replik väljs högst en (på ord,
+  eller på betydelse med tydlig marginal). Den står i `<bakgrund>`, appen visar den som ett kort, och **humöret
+  styr rösten**: röstservern har en inställning per humör och använder Robins egen inspelning i det humöret
+  (`twin/voice/ljud/humor/<humör>.wav`, byggs av övningen Med känsla när det finns minst 6 s).
+- **Ordboken** (`ordbok.py`): ord och uttryck Robin säger oftare än svenska i allmänhet (wordfreq), från hans
+  repliker, träningssvar, inspelningar och Pocket-utskrifter (`brain/data/korpus/`). Bekräftade står i prompten,
+  strukna som "säg aldrig". Dessutom 3 riktiga yttranden av Robin som liknar läget i varje prompt (stil-RAG).
+- **Likhetsprovet** (`likhet.py`): fakta och åsikter med frågor ur minnet och en domare, stil och beteende ur
+  Rätta mig, språk ur ordboken, röst ur röstservern. Historik över tid.
+- Test utan att röra riktiga data: starta servern med `TWIN_PORT`, `ROBIN_DATA`, `TWIN_SAMTAL` och `TWIN_HUMOR_DIR`
+  mot en kopia. Uppmätt på en kopia: alla övningar, minne, ordbok, skills, profil, export och likhetsprov
+  fungerade; i realtid valdes Trösta när Tula sa att hon slagit sig, och rösten pratade lugnt.

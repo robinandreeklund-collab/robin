@@ -165,6 +165,7 @@
   <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.9 17.9A10 10 0 0 1 12 20c-7 0-11-8-11-8a18 18 0 0 1 5.1-5.9M9.9 4.2A9 9 0 0 1 12 4c7 0 11 8 11 8a18 18 0 0 1-2.2 3.2M1 1l22 22"/><path d="M14.1 14.1a3 3 0 1 1-4.2-4.2"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/></symbol>
 </svg>
 <div class="ui">
   <div id="scrimTop"></div><div id="scrimBot"></div>
@@ -175,6 +176,7 @@
   </div>
   <div id="top">
     <button id="intervju" class="icon glass" title="Intervjuläge"></button>
+    <a id="trainBtn" class="icon glass" href="/traning" title="Träningsrummet: träna tvillingen att bli mer lik dig"><svg><use href="#i-star"/></svg></a>
     <button id="camBtn" class="icon glass" title="Visa/dölj din bild"><svg><use href="#i-cam"/></svg></button>
     <button id="hideBtn" class="icon glass" title="Dölj allt utom ansiktet (H)"><svg><use href="#i-eye"/></svg></button>
   </div>
@@ -288,6 +290,7 @@
             t.rt.push(ev);
           } else if (ev.type === 'end') t.rt.end(ev.resume);
           else if (ev.type === 'tool') chip(ev.label, ev.args);
+          else if (ev.type === 'skill') chip('Skill: ' + ev.titel, { text: 'Humör: ' + ({ neutral: 'neutral', glad: 'glad', lugn: 'lugn', bestamd: 'bestämd', busig: 'busig', berattande: 'berättande' }[ev.humor] || ev.humor) });
           else if (ev.type === 'error') toast('Något gick fel: ' + ev.message);
           else if (ev.type === 'done' && ev.marks) console.log('rt', ev.marks);
         }

@@ -12,7 +12,7 @@ from typing import Iterator
 
 from openai import OpenAI
 
-from . import config, db, intervju
+from . import config, db, intervju, ordbok, profil, skills
 from .memory import Memory
 from .tools import ToolRunner, tools_for
 
@@ -52,6 +52,7 @@ class Twin:
         # Den riktiga personan ligger i data/ (gitignorerad: familj och vänner). Mallen i repot är reserv.
         real = config.DATA / "persona.md"
         self.persona = (real if real.exists() else config.ROOT / "persona.md").read_text(encoding="utf-8")
+        self.last_skill: dict | None = None  # skill (med humör) för senaste repliken; servern skickar humöret till rösten
 
     def _system_prompt(self) -> str:
         """Den fasta delen (persona, vem, regler). Den ändras inte mellan replikerna, så att LM Studio kan
@@ -62,7 +63,9 @@ class Twin:
                "förälder, anpassa språket efter barnet, och uppmuntra barnet att berätta saker för riktiga pappa också.")
         return (
             f"{self.persona}\n\n"
-            f"## Vem du pratar med\n- {who}\n\n"
+            + profil.prompt_section(self.con) + "\n"   # "vem jag är", byggd av minnet (profil.py)
+            + ordbok.prompt_section(self.con) + "\n"   # bekräftade uttryck (ordbok.py)
+            + f"## Vem du pratar med\n- {who}\n\n"
             "## Regler\n"
             "- Svara alltid på svenska, som Robin, i första person. Svaret blir uppläst, så skriv som man pratar: "
             "korta meningar, inga listor, ingen markdown, inga emojis. Oftast räcker en eller två meningar, "
@@ -79,7 +82,7 @@ class Twin:
             "verktyget rorelse och svara kort, till exempel 'Så här?'. Höger och vänster är din egen.\n"
         )
 
-    def _context(self, memories: list[dict]) -> str:
+    def _context(self, memories: list[dict], skill: dict | None = None, examples: list[str] | None = None) -> str:
         """Det som ändras från replik till replik. Läggs först i det nya användarmeddelandet (Qwens mall tillåter
         bara ett systemmeddelande, först), så att systemprompten och historiken före kan återanvändas ur cachen:
         första ordet efter ca 0,1 s i stället för 0,4-0,5 s. Sparas inte i historiken."""
@@ -88,6 +91,9 @@ class Twin:
             f"<bakgrund>\nDet är {swedish_now()}.\n"
             f"Det du minns som kan vara relevant:\n{mem}\n"
             + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview else "")
+            + (skills.prompt_block(skill) if skill else "")
+            + ("Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
+               + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else "")
             + "</bakgrund>\n\n"
         )
 
@@ -116,14 +122,38 @@ class Twin:
     PROACTIVE = ("(Robin sitter vid datorn och är tyst just nu. Ta initiativet enligt intervjuläget: ställ nästa "
                  "fråga eller be om ett röstprov, kort. Hälsa inte igen om ni redan har pratat en stund.)")
 
+    def _style(self, text: str, proactive: bool = False):
+        """Skill för läget (med humör) och riktiga exempel på hur Robin pratar."""
+        self.last_skill = None
+        if proactive or not text.strip():
+            return None, []
+        try:
+            self.last_skill = skills.choose(self.memory, text, self.listener, self.is_owner)
+            examples = ordbok.examples_for(self.con, self.memory, self.memory._embed([text])[0])
+        except Exception as e:  # stilen får aldrig stoppa ett svar
+            print("stil:", e, flush=True)
+            examples = []
+        return self.last_skill, examples
+
+    def answer_once(self, text: str, temperature: float = 0.7) -> str:
+        """Ett svar som tvillingen skulle ge, utan historik, verktyg eller sparande (träningsrummet)."""
+        memories = self.memory.search(text, self.listener, self.is_owner)
+        skill, examples = self._style(text)
+        messages = [{"role": "system", "content": self._system_prompt()},
+                    {"role": "user", "content": self._context(memories, skill, examples) + text}]
+        r = self.client.chat.completions.create(model=config.CHAT_MODEL, messages=messages, temperature=temperature,
+                                                max_tokens=300, extra_body={"reasoning_effort": "none"})
+        return (r.choices[0].message.content or "").strip()
+
     def reply(self, text: str, on_tool=None, proactive: bool = False) -> Iterator[str]:
         """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop.
         proactive=True: ingen har sagt något, tvillingen tar själv initiativet (intervjuläget)."""
         if proactive:
             text = self.PROACTIVE
         memories = self.memory.search("intervju om Robin" if proactive else text, self.listener, self.is_owner)
+        skill, examples = self._style(text, proactive)
         messages = [{"role": "system", "content": self._system_prompt()},
-                    *self._history(), {"role": "user", "content": self._context(memories) + text}]
+                    *self._history(), {"role": "user", "content": self._context(memories, skill, examples) + text}]
         self._log("user", "[tyst, tvillingen tog initiativet]" if proactive else text)
         first_new = len(messages)
         answer = ""

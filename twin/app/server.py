@@ -303,7 +303,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(st, ensure_ascii=False).encode("utf-8"), "application/json")
         if p == "/api/status":
             return self._send(200, json.dumps({"stt": EARS.model is not None}).encode(), "application/json")
+        if p == "/traning":  # träningsrummet
+            return self._send(200, (HERE / "traning.html").read_bytes(), "text/html; charset=utf-8")
+        if p.startswith("/api/") and TRAIN:
+            return self._train(TRAIN.get, p, parse_qs(url.query))
         self._send(404, b"", "text/plain")
+
+    def _train(self, fn, *args):
+        try:
+            r = fn(*args)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return self._send(500, json.dumps({"fel": f"{type(e).__name__}: {e}"}, ensure_ascii=False).encode("utf-8"),
+                              "application/json")
+        if r is None:
+            return self._send(404, b"", "text/plain")
+        code, obj = r if isinstance(r, tuple) else (200, r)
+        return self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json")
 
     def do_POST(self):
         url = urlparse(self.path)
@@ -345,6 +362,8 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(body or b"{}")
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
                               req.get("frame"), bool(req.get("proaktiv")))
+        if url.path.startswith("/api/") and TRAIN:
+            return self._train(TRAIN.post, url.path, parse_qs(url.query), body)
         self._send(404, b"", "text/plain")
 
     def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False):
@@ -384,11 +403,13 @@ class Handler(BaseHTTPRequestHandler):
                 b += part
             return b
 
+        style = {"humor": "neutral"}  # humöret från vald skill (brain/robin_brain/skills.py) styr rösten
+
         def voice_worker():  # text -> ljudbitar (strömmande röst)
             vu = urllib.parse.urlparse(VOICE_URL)
             while (piece := text_q.get()) is not None:
                 conn = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
-                conn.request("POST", "/say_stream", piece.encode("utf-8"))
+                conn.request("POST", "/say_stream?humor=" + style["humor"], piece.encode("utf-8"))
                 r = conn.getresponse()
                 first = True
                 while (hdr := recv_exact(r, 4)) is not None:
@@ -448,6 +469,9 @@ class Handler(BaseHTTPRequestHandler):
                         if n == "be_om_rostprov" else None,
                         emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
                         proactive=proactive):
+                    if "first_token" not in marks and (sk := twin.last_skill):
+                        style["humor"] = sk["humor"]
+                        emit({"type": "skill", "slug": sk["slug"], "titel": sk["title"], "humor": sk["humor"]})
                     marks.setdefault("first_token", time.perf_counter() - t0)
                     buf += part
                     full.append(part)
@@ -612,9 +636,15 @@ class Handler(BaseHTTPRequestHandler):
             emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
 
 
+TRAIN = None  # träningsrummet (traning_api.py), skapas i main
+
+
 def main():
+    global TRAIN
     sys.stdout.reconfigure(encoding="utf-8")
     threading.Thread(target=EARS.warm, daemon=True).start()  # ladda Whisper medan sidan öppnas
+    import traning_api
+    TRAIN = traning_api.TrainingAPI(EARS, VOICE_URL, identity_call, lambda: Twin("robin", save=False))
     # TWIN_HOST=0.0.0.0 gör appen nåbar från hemnätverket (laptopen, twin/laptop/tvilling.py). Kräver att
     # port 8790 är öppen för lokala subnätet i Windows brandvägg.
     srv = ThreadingHTTPServer((os.environ.get("TWIN_HOST", "127.0.0.1"), PORT), Handler)
