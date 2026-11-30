@@ -95,7 +95,38 @@ class Ears:
 
 
 VOICE, EARS = Voice(), Ears()
-AUDIO: dict[str, bytes] = {}  # meningar som väntar på att hämtas
+FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8791")
+
+
+def face_info() -> dict | None:
+    """Ansiktsservern (twin/demo/face_server.py): MuseTalk-video av Robin. None om den inte kör."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(FACE_URL + "/info", timeout=1) as r:
+            return json.loads(r.read())
+    except Exception:
+        return None
+
+
+def speak_media(text: str, start: int | None) -> tuple[dict, int | None]:
+    """Text -> röst, och om ansiktsservern kör och start är angiven: ett videoklipp av Robin som säger det.
+    Returnerar händelsen till webbläsaren och var nästa klipp ska börja."""
+    import urllib.request
+    wav = VOICE.say(text)
+    key = uuid.uuid4().hex
+    if start is not None:
+        try:
+            req = urllib.request.Request(f"{FACE_URL}/render?start={start}", data=wav,
+                                         headers={"Content-Type": "audio/wav"}, method="POST")
+            with urllib.request.urlopen(req, timeout=60) as r:
+                frames = int(r.headers["X-Frames"])
+                MEDIA[key] = (r.read(), "video/mp4")
+            return {"type": "video", "url": f"/media/{key}", "text": text, "start": start, "frames": frames}, start + frames
+        except Exception as e:
+            print("ansiktsservern svarade inte:", e, flush=True)
+    MEDIA[key] = (wav, "audio/wav")
+    return {"type": "audio", "url": f"/media/{key}", "text": text}, start
+MEDIA: dict[str, tuple[bytes, str]] = {}  # ljud/video per mening, hämtas en gång
 TWINS: dict[str, tuple[Twin, threading.Lock]] = {}
 TWINS_LOCK = threading.Lock()
 
@@ -130,6 +161,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         p = url.path
+        if p in ("/", "/index.html") and (info := face_info()):  # riktig video av Robin
+            html = (HERE / "live.html").read_text(encoding="utf-8").replace("__FRAMES__", str(info["frames"]))
+            overlay = (HERE / "app.html").read_text(encoding="utf-8")
+            return self._send(200, html.replace("</body>", overlay + "\n</body>").encode("utf-8"), "text/html; charset=utf-8")
         if p in ("/", "/index.html"):
             if not (PRIVATE / "model.json").exists():
                 return self._send(200, (HERE / "saknar_foto.html").read_bytes(), "text/html; charset=utf-8")
@@ -148,9 +183,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"", "text/plain")
             ctype = {"json": "application/json", "jpg": "image/jpeg", "png": "image/png"}[f.suffix[1:]]
             return self._send(200, f.read_bytes(), ctype)
-        if p.startswith("/tts/"):
-            data = AUDIO.pop(p[5:], None)
-            return self._send(200, data, "audio/wav") if data else self._send(404, b"", "text/plain")
+        if p.startswith("/media/"):
+            item = MEDIA.pop(p[7:], None)
+            return self._send(200, *item) if item else self._send(404, b"", "text/plain")
+        if p == "/face/idle.mp4":  # tomgångsloopen från ansiktsservern
+            import urllib.request
+            with urllib.request.urlopen(FACE_URL + "/idle.mp4", timeout=10) as r:
+                return self._send(200, r.read(), "video/mp4")
+        if p == "/2d":  # gamla 2D-ansiktet
+            html = (TWIN / "index.html").read_text(encoding="utf-8")
+            overlay = (HERE / "app.html").read_text(encoding="utf-8")
+            return self._send(200, html.replace("</body>", overlay + "\n</body>").encode("utf-8"), "text/html; charset=utf-8")
         if p == "/api/status":
             return self._send(200, json.dumps({"stt": EARS.model is not None}).encode(), "application/json")
         self._send(404, b"", "text/plain")
@@ -165,17 +208,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"text": text, "s": round(time.perf_counter() - t0, 2)},
                                               ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/say":  # fast fras (hälsningen), utan att gå via hjärnan
-            text = json.loads(body or b"{}").get("text", "")
-            key = uuid.uuid4().hex
-            AUDIO[key] = VOICE.say(text)
-            return self._send(200, json.dumps({"url": f"/tts/{key}", "text": text}, ensure_ascii=False).encode("utf-8"),
-                              "application/json")
+            req = json.loads(body or b"{}")
+            ev, _ = speak_media(req.get("text", ""), req.get("frame"))
+            return self._send(200, json.dumps(ev, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/chat":
             req = json.loads(body or b"{}")
-            return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0])
+            return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
+                              req.get("frame"))
         self._send(404, b"", "text/plain")
 
-    def _chat(self, text: str, who: str):
+    def _chat(self, text: str, who: str, frame: int | None = None):
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -185,13 +227,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
             self.wfile.flush()
 
+        cursor = [frame]  # bildruta i tomgångsloopen där nästa klipp börjar
+
         def speak(sentence):
             sentence = sentence.strip()
             if not re.search(r"\w", sentence):
                 return
-            key = uuid.uuid4().hex
-            AUDIO[key] = VOICE.say(sentence)
-            emit({"type": "audio", "url": f"/tts/{key}", "text": sentence})
+            ev, cursor[0] = speak_media(sentence, cursor[0])
+            emit(ev)
 
         tools = []
         twin, lock = twin_for(who)

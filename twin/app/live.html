@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Robin</title>
+<style>
+  :root { --pill: rgba(20,20,22,.62); }
+  html, body { margin: 0; height: 100%; background: #e9e7e2; overflow: hidden;
+    font: 15px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; }
+  video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; object-position: 50% 30%; background: #e9e7e2; }
+  #talk { opacity: 0; }
+  #talk.on { opacity: 1; }
+  #tag { position: fixed; padding: 4px 10px; border-radius: 999px; background: var(--pill); color: #fff; opacity: .75; }
+</style>
+</head>
+<body>
+<!-- Tomgångsloopen (LivePortrait: lugna huvudrörelser + blinkningar) och talklippen (MuseTalk) på samma bildrutor. -->
+<video id="idle" src="/face/idle.mp4" muted loop playsinline autoplay></video>
+<video id="talk" playsinline></video>
+<div id="tag">AI-version av mig</div>
+<script>
+(() => {
+  'use strict';
+  const FPS = 25, FRAMES = __FRAMES__;  // antal bilder i tomgångsloopen
+  const idle = document.getElementById('idle'), talk = document.getElementById('talk');
+  let done = null;
+
+  // Vilken bildruta i loopen som syns nu: nästa klipp börjar där, så att huvudet inte hoppar.
+  const frame = () => Math.round(idle.currentTime * FPS) % FRAMES;
+
+  function stop() {
+    talk.pause(); talk.classList.remove('on'); talk.removeAttribute('src');
+    if (done) { const d = done; done = null; d(); }
+  }
+  // play(url, item): spelar ett talklipp (video med ljud). När det är slut fortsätter tomgångsloopen
+  // från klippets sista bildruta. Ljudklipp (om ansiktsservern inte kör) spelas bara upp.
+  function play(url, item = {}) {
+    return new Promise(resolve => {
+      if (item.type !== 'video') { const a = new Audio(url); a.onended = a.onerror = resolve; a.play().catch(resolve); return; }
+      done = resolve;
+      talk.src = url;
+      talk.onplaying = () => { talk.classList.add('on'); idle.pause(); };
+      talk.onended = talk.onerror = () => {
+        const end = (item.start + item.frames) % FRAMES;
+        idle.currentTime = end / FPS; idle.play();
+        // Vänta en bildruta så att tomgångsvideon hunnit visa rätt bild innan klippet döljs.
+        requestAnimationFrame(() => requestAnimationFrame(stop));
+      };
+      talk.play().catch(() => stop());
+    });
+  }
+  window.__twin = { play, stop, frame, ensureCtx() { idle.play().catch(() => {}); } };
+  addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
+})();
+</script>
+</body>
+</html>

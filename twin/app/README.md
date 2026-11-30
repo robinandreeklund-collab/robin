@@ -40,3 +40,13 @@ mellansteg tills Robins egen röst finns (research §4: F5-TTS/XTTS/Chatterbox f
 - SQLite från flera trådar: anslutningen öppnas med `check_same_thread=False` och anropen låses per person.
 - Historiken sparade bara text, så modellen började säga "det är tillagt" utan att anropa verktyget.
   Nu sparas hela förloppet (verktygsanrop och resultat) i `samtal.meddelanden`.
+
+## Riktig video (sedan 2026-11-30)
+Kör ansiktsservern också, så visar http://127.0.0.1:8790 riktig video av Robin i stället för 2D-ansiktet (`/2d`):
+```powershell
+twin\demo\.venv\Scripts\python.exe twin\demo\face_server.py   # port 8791, ca 1 min att starta
+```
+- Tomgång: `idle_motion.py` (LivePortrait) gör 20 s lugna huvudrörelser och blinkningar från selfien, spelad fram och tillbaka.
+- Tal: varje mening blir ett MuseTalk-klipp (h264 + ljud) som börjar på samma bildruta som tomgångsloopen, så att huvudet inte hoppar.
+- Uppmätt: ca 35 bilder/s (snabbare än realtid), t.ex. 7,8 s video på 5,5 s. Första klippet efter start tar längre tid
+  medan cuDNN provar ut kärnor, därför värms servern upp vid start. Allt GPU-arbete körs i en tråd (se `face_server.py`).
