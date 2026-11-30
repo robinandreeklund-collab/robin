@@ -127,3 +127,18 @@ efter 0,5 s buffert).
   Första ljud+bild 2,3–2,7 s, uppspelningen startar 2,8–3,2 s. Med 0,3 s buffert blev det små uppehåll (0,1 s).
 - Röstklonen använder `twin/voice/ljud/referens_laptop.wav` (Robin via laptopen, 48 kHz), som lät mer som Robin
   än Pocket-klippet (16 kHz). `TWIN_VOICE_REF` skriver över.
+
+## Snabbare start (2026-11-30)
+Från fråga till första ljud+bild: **1,0–1,1 s** (förut 2,3–3,2 s), 1,8 s när ett verktyg används.
+- **Thinking bara när något ska göras.** Qwen 9B tänkte 0,4–2 s före första ordet med `reasoning_effort=low`.
+  Med `none` kommer första ordet efter 0,1 s, men verktygen träffade bara 9/16 (mot 14/16). `wants_action()` i
+  `brain/robin_brain/twin.py` väljer `low` när repliken låter som inköp, påminnelse, minne, rörelse, röstprov eller
+  intervju (och när tvillingen tar initiativet), annars `none`. Ställs med `ROBIN_REASONING` / `ROBIN_REASONING_TALK`.
+- **Cachebar prompt.** Tid, minnen och intervjuläget låg i systemprompten, så LM Studio fick räkna om hela
+  prompten (3 700 polletter) varje gång. Nu står de i `<bakgrund>` först i det nya användarmeddelandet (Qwens mall
+  tillåter bara ett systemmeddelande, först): första ordet 0,12–0,14 s i stället för 0,4–0,5 s.
+- **Första röstbiten 20 polletter** (0,64 s ljud): räcker för webbläsarens buffert på 0,5 s, så uppspelningen
+  startar på första biten. 14 gav 0,40 s och väntan på bit två; 17 gav små uppehåll.
+- Mikrofonen skickar efter 0,7 s tystnad (förut 0,9 s).
+- `test_rt.py` skickar `"test": true`: samma historik, men inget sparas (testfrågor i historiken fick modellen att
+  upprepa gamla svar).

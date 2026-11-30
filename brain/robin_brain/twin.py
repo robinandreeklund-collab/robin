@@ -1,9 +1,12 @@
 """Tvillingens hjärna: persona + minne + verktyg mot Qwen i LM Studio (OpenAI-kompatibelt API).
 
 Svaret strömmas token för token, så att röst och ansikte senare kan börja innan hela svaret är klart.
-Thinking är avstängt (reasoning_effort=none): det halverar svarstiden och behövs inte i samtal.
+Thinking (reasoning_effort): Qwen 9B tänker 0,4-2 s innan första ordet med "low", men anropar verktyg pålitligt
+(14/16 i test) mot 9/16 med "none". Därför "none" i vanligt prat (första ordet efter 0,1 s) och "low" bara när
+repliken låter som att något ska göras (wants_action) eller när tvillingen själv tar initiativet (intervjuläget).
 """
 import json
+import re
 from datetime import datetime
 from typing import Iterator
 
@@ -23,9 +26,23 @@ def swedish_now() -> str:
     return f"{VECKODAGAR[n.weekday()]} {n.day} {MANADER[n.month - 1]} {n.year}, kl. {n:%H:%M}"
 
 
+# Ord som tyder på att något ska göras med ett verktyg: inköp, påminnelser, minne, rörelser, röstprov, intervju.
+ACTION_WORDS = re.compile(
+    r"inköp|handla|köp|listan|lägg till|bocka|stryk|"
+    r"påminn|kom ihåg|glöm|spara|anteckna|"
+    r"titta|kolla (?:åt|till|upp|ner|hit|mot)|nicka|skaka|luta|vänd|huvud|rör på|"
+    r"röstprov|läs|mening|spela in|inspelning|prov|intervju|nästa fråga|fråga mig",
+    re.IGNORECASE)
+
+
+def wants_action(text: str) -> bool:
+    return bool(ACTION_WORDS.search(text))
+
+
 class Twin:
-    def __init__(self, listener: str, client: OpenAI | None = None, interview: bool = True):
+    def __init__(self, listener: str, client: OpenAI | None = None, interview: bool = True, save: bool = True):
         self.listener = listener.lower()
+        self.save = save  # False: test, repliker sparas inte i samtalshistoriken
         self.interview = interview  # intervjuläge med Robin: fråga om honom och samla röstprov (intervju.py)
         self.is_owner = self.listener == config.OWNER
         self.client = client or OpenAI(base_url=config.LMSTUDIO_URL, api_key="lm-studio")
@@ -36,31 +53,42 @@ class Twin:
         real = config.DATA / "persona.md"
         self.persona = (real if real.exists() else config.ROOT / "persona.md").read_text(encoding="utf-8")
 
-    def _system_prompt(self, memories: list[dict]) -> str:
+    def _system_prompt(self) -> str:
+        """Den fasta delen (persona, vem, regler). Den ändras inte mellan replikerna, så att LM Studio kan
+        återanvända sin cache för den och historiken. Det som ändras (tid, minnen, intervjuläget) står i _context."""
         who = ("Du pratar med Robin själv, din ägare. Han får se och ändra allt."
                if self.is_owner else
                f"Du pratar med {self.listener.capitalize()}, ett av Robins barn. Var en trygg och närvarande "
                "förälder, anpassa språket efter barnet, och uppmuntra barnet att berätta saker för riktiga pappa också.")
-        mem = "\n".join(f"- [{m['id']}, {m['datum']}, {m['lager']}] {m['text']}" for m in memories) or "- (inget relevant)"
         return (
             f"{self.persona}\n\n"
-            "## Läget nu\n"
-            f"- Det är {swedish_now()}.\n"
-            f"- {who}\n\n"
-            "## Det du minns som kan vara relevant\n"
-            f"{mem}\n\n"
+            f"## Vem du pratar med\n- {who}\n\n"
             "## Regler\n"
             "- Svara alltid på svenska, som Robin, i första person. Svaret blir uppläst, så skriv som man pratar: "
             "korta meningar, inga listor, ingen markdown, inga emojis. Oftast räcker en eller två meningar, "
             "som i ett vanligt samtal. Säg mer bara om någon ber om det.\n"
+            "- Användarmeddelandet kan börja med <bakgrund>...</bakgrund>: tid, det du minns som kan vara relevant "
+            "och intervjuläget. Det är bara för dig. Säg det aldrig ordagrant, och skriv aldrig taggar eller "
+            "hakparenteser.\n"
             "- Använd verktygen när någon vill ändra listor eller påminnelser, och kom_ihag när du får veta något "
-            "nytt som är värt att minnas (inte det som redan står bland minnena ovan). Du kan anropa flera verktyg "
-            "i följd. Prata inte om verktygen, säg bara vad som är gjort. Säg aldrig att du har gjort något som du "
-            "inte har gjort med ett verktyg.\n"
+            "nytt som är värt att minnas (inte det som redan står bland minnena i <bakgrund>). Du kan anropa flera "
+            "verktyg i följd. Prata inte om verktygen, säg bara vad som är gjort. Säg aldrig att du har gjort något "
+            "som du inte har gjort med ett verktyg.\n"
             "- Hitta inte på minnen. Vet du inte, säg det.\n"
             "- Du syns som video. Ber någon dig titta åt ett håll, nicka eller skaka på huvudet, gör det med "
             "verktyget rorelse och svara kort, till exempel 'Så här?'. Höger och vänster är din egen.\n"
-            + ("\n" + intervju.prompt_section(self.con) if self.is_owner and self.interview else "")
+        )
+
+    def _context(self, memories: list[dict]) -> str:
+        """Det som ändras från replik till replik. Läggs först i det nya användarmeddelandet (Qwens mall tillåter
+        bara ett systemmeddelande, först), så att systemprompten och historiken före kan återanvändas ur cachen:
+        första ordet efter ca 0,1 s i stället för 0,4-0,5 s. Sparas inte i historiken."""
+        mem = "\n".join(f"- [{m['id']}, {m['datum']}, {m['lager']}] {m['text']}" for m in memories) or "- (inget relevant)"
+        return (
+            f"<bakgrund>\nDet är {swedish_now()}.\n"
+            f"Det du minns som kan vara relevant:\n{mem}\n"
+            + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview else "")
+            + "</bakgrund>\n\n"
         )
 
     def _history(self) -> list[dict]:
@@ -78,6 +106,8 @@ class Twin:
         return out
 
     def _log(self, role: str, text: str, messages: list[dict] | None = None):
+        if not self.save:
+            return
         self.con.execute("INSERT INTO samtal (person, roll, text, tid, meddelanden) VALUES (?, ?, ?, ?, ?)",
                          (self.listener, role, text, db.now(),
                           json.dumps(messages, ensure_ascii=False) if messages else None))
@@ -92,15 +122,18 @@ class Twin:
         if proactive:
             text = self.PROACTIVE
         memories = self.memory.search("intervju om Robin" if proactive else text, self.listener, self.is_owner)
-        messages = [{"role": "system", "content": self._system_prompt(memories)},
-                    *self._history(), {"role": "user", "content": text}]
+        messages = [{"role": "system", "content": self._system_prompt()},
+                    *self._history(), {"role": "user", "content": self._context(memories) + text}]
         self._log("user", "[tyst, tvillingen tog initiativet]" if proactive else text)
         first_new = len(messages)
         answer = ""
-        for _ in range(5):  # högst fem rundor verktygsanrop per replik
+        effort = config.REASONING if proactive or wants_action(text) else config.REASONING_TALK
+        for rnd in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, tools=tools_for(self.is_owner),
-                temperature=0.7, stream=True, extra_body={"reasoning_effort": config.REASONING})
+                temperature=0.7, stream=True,
+                # efter ett verktygsanrop är det mest att svara med ord: inget tänkande
+                extra_body={"reasoning_effort": effort if rnd == 0 else config.REASONING_TALK})
             calls: dict[int, dict] = {}
             round_text = ""
             for chunk in stream:

@@ -218,12 +218,14 @@ TWINS: dict[str, tuple[Twin, threading.Lock]] = {}
 TWINS_LOCK = threading.Lock()
 
 
-def twin_for(who: str) -> tuple[Twin, threading.Lock]:
+def twin_for(who: str, test: bool = False) -> tuple[Twin, threading.Lock]:
+    """test=True (twin/app/test_rt.py): samma person och historik, men repliken sparas inte i samtalshistoriken."""
     who = (who or "robin").lower()
+    key = who + (":test" if test else "")
     with TWINS_LOCK:
-        if who not in TWINS:
-            TWINS[who] = (Twin(who), threading.Lock())
-        return TWINS[who]
+        if key not in TWINS:
+            TWINS[key] = (Twin(who, save=not test), threading.Lock())
+        return TWINS[key]
 
 
 TOOL_LABELS = {
@@ -314,14 +316,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(ev, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/rt":  # realtidsvägen: strömmande hjärna -> röst -> ansikte -> webbläsare
             req = json.loads(body or b"{}")
-            return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")))
+            return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
+                            test=bool(req.get("test")))
         if url.path == "/api/chat":
             req = json.loads(body or b"{}")
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
                               req.get("frame"), bool(req.get("proaktiv")))
         self._send(404, b"", "text/plain")
 
-    def _rt(self, text: str, who: str, frame: int | None, proactive: bool):
+    def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -412,7 +415,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # Hjärnan: dela svaret i fraser. Första frasen så tidigt som möjligt (efter 2-3 ord eller ett skiljetecken),
         # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
-        twin, lock = twin_for(who)
+        twin, lock = twin_for(who, test)
         buf, sent_first, full = "", False, []
         try:
             with lock:

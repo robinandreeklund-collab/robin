@@ -15,7 +15,8 @@ OWNER = os.environ.get("ROBIN_OWNER", "robin")  # den som har ägarrättigheter
 
 # Hur mycket modellen får "tänka" före svaret. Qwen 27B klarar verktygen med "none" (snabbast). Qwen 9B anropar
 # inga verktyg alls med "none" men gör det rätt med "low" (ca 0,7 s), uppmätt 2026-11-30.
-REASONING = os.environ.get("ROBIN_REASONING", "low")
+REASONING = os.environ.get("ROBIN_REASONING", "low")            # när något ska göras (verktyg)
+REASONING_TALK = os.environ.get("ROBIN_REASONING_TALK", "none")  # vanligt prat: första ordet 0,1 s i stället för 0,7-2 s
 
 MEMORY_TOP_K = 5
 MEMORY_MIN_SCORE = 0.45  # cosinuslikhet med bge-m3; under detta räknas minnet som irrelevant

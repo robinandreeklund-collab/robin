@@ -15,7 +15,7 @@ URL = "http://127.0.0.1:8790/api/rt"
 
 
 def run(text):
-    req = urllib.request.Request(URL, data=json.dumps({"text": text, "vem": "robin", "frame": 0}).encode(),
+    req = urllib.request.Request(URL, data=json.dumps({"text": text, "vem": "robin", "frame": 0, "test": True}).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.perf_counter()
     arrivals = []  # (tid, ljudlängd)

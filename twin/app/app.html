@@ -159,7 +159,7 @@
   // någon börjar och slutar prata. En halv sekund före starten sparas också, så att inget ord klipps. När tvillingen
   // tänker eller pratar lyssnar den inte (annars hör den sig själv i högtalarna) – man turas om, som i telefon.
   // Ljudet skickas som okomprimerad wav: bättre för tal till text och för att träna Robins röst senare.
-  const VAD = { startMs: 120, endMs: 900, minMs: 450, maxMs: 20000, prerollMs: 500 };
+  const VAD = { startMs: 120, endMs: 700, minMs: 450, maxMs: 20000, prerollMs: 500 };
   let micCtx = null, handsFree = false, pushToTalk = false, recState = 'idle', heard = [], preroll = [],
       voiceMs = 0, silenceMs = 0, noise = 0.004, sr = 48000;
   const twinBusy = () => busy || playing || Date.now() - lastPlayEnd < 500;  // halv sekund efter eget tal

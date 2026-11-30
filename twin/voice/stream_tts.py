@@ -105,7 +105,7 @@ class StreamTTS:
         return wav.squeeze(0).float().cpu().numpy()
 
     @torch.inference_mode()
-    def stream(self, text: str, first: int = 14, every: int = 25, stats: dict | None = None):
+    def stream(self, text: str, first: int = 20, every: int = 25, stats: dict | None = None):
         """Ger ljudbitar (float32, 24 kHz) så fort de finns. stats fylls med tider om den skickas in."""
         t0 = time.perf_counter()
         tokens, emitted, prev_tail, next_at, n_chunks = [], 0, None, first, 0
@@ -180,7 +180,8 @@ class StreamTTS:
                     tokens.append(t2)
                 if not done and len(tokens) >= next_at:
                     piece = window_decode(final=False)
-                    # Bitarna växer gradvis (14, 15, sedan 25 polletter): kort första bit för snabb start, sedan hinner
+                    # Bitarna växer gradvis (20, 15, sedan 25 polletter; 20 ger 0,64 s ljud efter kvarhållningen, så att
+                    # webbläsarens buffert på 0,5 s räcker redan med första biten, och nästa bit hinner fram; 17 gav små uppehåll): kort första bit för snabb start, sedan hinner
                     # resten av kedjan (ansiktet) ikapp utan uppehåll.
                     n_chunks += 1
                     next_at = len(tokens) + (15 if n_chunks == 1 else 25 if n_chunks == 2 else every)
