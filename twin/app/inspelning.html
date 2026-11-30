@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Spela in avataren</title>
+<style>
+  :root { --bg:#0f1115; --kort:#1a1d24; --text:#f2f3f5; --dim:#9aa1ad; --gron:#3ccf8e; --rod:#ff4d5a; --gul:#ffc44d; --bla:#5aa9ff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font: 18px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .vy { display:none; min-height:100%; padding: max(20px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)); flex-direction:column; gap:16px; }
+  .vy.aktiv { display:flex; }
+  h1 { font-size:28px; margin:4px 0 0; line-height:1.2; }
+  h2 { font-size:15px; margin:0; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:.06em; }
+  p { margin:0; }
+  .dim { color:var(--dim); }
+  .kort { background:var(--kort); border-radius:16px; padding:16px; }
+  ul.check { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; }
+  ul.check li { display:flex; gap:12px; align-items:flex-start; background:var(--kort); border-radius:14px; padding:14px; cursor:pointer; user-select:none; }
+  ul.check li .box { flex:none; width:26px; height:26px; border-radius:8px; border:2px solid #444b57; display:grid; place-items:center; font-size:16px; }
+  ul.check li.ok .box { background:var(--gron); border-color:var(--gron); color:#062; }
+  ul.check li b { display:block; }
+  button { font:inherit; border:0; border-radius:14px; padding:16px 18px; font-weight:700; cursor:pointer; }
+  .stor { width:100%; font-size:20px; padding:18px; background:var(--bla); color:#04121f; }
+  .stor:disabled { opacity:.4; }
+  .gron { background:var(--gron); color:#04210f; }
+  .sek { background:#2a2f39; color:var(--text); }
+  .val { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .val button { background:var(--kort); color:var(--text); border:2px solid transparent; text-align:left; font-weight:600; padding:14px; }
+  .val button.vald { border-color:var(--bla); }
+  .val small { display:block; color:var(--dim); font-weight:400; font-size:14px; margin-top:4px; }
+  .bild { position:relative; border-radius:16px; overflow:hidden; background:#000; aspect-ratio: 3/4; max-height:56vh; }
+  .bild video { width:100%; height:100%; object-fit:cover; display:block; }
+  .bild video.spegel { transform:scaleX(-1); }
+  .bild .ram { position:absolute; left:30%; right:30%; top:12%; bottom:46%; border:2px dashed rgba(255,255,255,.45); border-radius:50%; pointer-events:none; }
+  .tips { display:flex; flex-direction:column; gap:8px; }
+  .tips div { padding:12px 14px; border-radius:12px; background:#2a2412; color:#ffe2a3; }
+  .tips div.ok { background:#10291e; color:#b5f5d6; }
+  /* inspelning */
+  #vyRec { justify-content:space-between; }
+  .recrad { display:flex; align-items:center; justify-content:space-between; color:var(--dim); font-size:15px; }
+  .rec { display:flex; align-items:center; gap:8px; color:var(--rod); font-weight:700; }
+  .rec i { width:12px; height:12px; border-radius:50%; background:var(--rod); animation: puls 1.2s infinite; }
+  @keyframes puls { 50% { opacity:.25; } }
+  .steg { flex:1; display:flex; flex-direction:column; justify-content:center; gap:18px; text-align:center; }
+  .steg .titel { font-size:40px; font-weight:800; line-height:1.1; }
+  .steg .gor { font-size:22px; color:#d7dbe2; }
+  .steg .mening { font-size:30px; font-weight:700; color:var(--gul); }
+  .steg .tid { font-size:88px; font-weight:800; font-variant-numeric:tabular-nums; line-height:1; }
+  .steg .tid.lyssna { color:var(--bla); }
+  .steg .tid.prata { color:var(--gron); }
+  .steg .tid.gest { color:var(--gul); }
+  .bar { height:8px; background:#2a2f39; border-radius:99px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; background:var(--bla); transition:width .5s linear; }
+  .liten { font-size:14px; color:var(--dim); }
+  .mini { position:fixed; right:14px; bottom:max(14px, env(safe-area-inset-bottom)); width:84px; aspect-ratio:3/4; border-radius:12px; overflow:hidden; opacity:.8; }
+  .mini video { width:100%; height:100%; object-fit:cover; }
+  .mini video.spegel { transform:scaleX(-1); }
+  .fel { background:#3a1418; color:#ffc9ce; padding:14px; border-radius:12px; }
+</style>
+</head>
+<body>
+
+<!-- 1. Förbered -->
+<section class="vy aktiv" id="vyForbered">
+  <h2>Spela in avataren · 1 av 3</h2>
+  <h1>Förbered rummet</h1>
+  <p class="dim">Tryck på varje rad när den är klar. Hela inspelningen tar ungefär 10 minuter och mobilen säger exakt vad du ska göra hela tiden.</p>
+  <ul class="check" id="checklista">
+    <li><span class="box"></span><span><b>Mobilen står stadigt</b>Stativ eller bokhög, i ögonhöjd, ca 60–80 cm från dig.</span></li>
+    <li><span class="box"></span><span><b>Ljus framifrån</b>Fönster eller lampa <u>bakom mobilen</u>, inte bakom dig.</span></li>
+    <li><span class="box"></span><span><b>Lugn bakgrund</b>Ingen tv, inga människor eller djur som rör sig.</span></li>
+    <li><span class="box"></span><span><b>Tyst rum</b>Fläktar och diskmaskin av, dörren stängd.</span></li>
+    <li><span class="box"></span><span><b>Du</b>Inga glasögon, keps eller hörlurar. Samma kläder hela tiden.</span></li>
+    <li><span class="box"></span><span><b>Ljudet på</b>Mobilen på ljud (inte tyst läge) och volymen uppe, så att du hör instruktionerna.</span></li>
+  </ul>
+  <h2 style="margin-top:6px">Vilken kamera?</h2>
+  <div class="val" id="kameraval">
+    <button data-face="environment" class="vald">Bakre kameran<small>Bäst bild. Du ser inte skärmen – allt läses upp.</small></button>
+    <button data-face="user">Främre kameran<small>Du ser skärmen, men bilden blir lite sämre.</small></button>
+  </div>
+  <button class="stor" id="tillKoll" disabled>Nästa: kamerakoll</button>
+  <p class="liten" id="hjalpForbered"></p>
+</section>
+
+<!-- 2. Kamerakoll -->
+<section class="vy" id="vyKoll">
+  <h2>Spela in avataren · 2 av 3</h2>
+  <h1>Kamerakoll</h1>
+  <p class="dim">Sätt dig där du ska sitta. Mobilen säger till om något behöver ändras. Ansiktet ska vara ungefär i ovalen.</p>
+  <div class="bild"><video id="forhands" playsinline muted autoplay></video><div class="ram"></div></div>
+  <div class="tips" id="tips"><div>Startar kameran …</div></div>
+  <p class="liten" id="kamerainfo"></p>
+  <button class="stor gron" id="starta" disabled>Starta inspelningen</button>
+  <button class="sek" id="tillbaka">Tillbaka</button>
+</section>
+
+<!-- 3. Inspelning -->
+<section class="vy" id="vyRec">
+  <div class="recrad"><span class="rec"><i></i> SPELAR IN</span><span id="totaltid">0:00</span></div>
+  <div class="steg">
+    <div class="liten" id="stegnr"></div>
+    <div class="titel" id="stegtitel">Gör dig redo</div>
+    <div class="mening" id="stegmening" hidden></div>
+    <div class="gor" id="steggor"></div>
+    <div class="tid" id="stegtid"></div>
+  </div>
+  <div>
+    <div class="bar"><i id="bar"></i></div>
+    <div class="recrad" style="margin-top:10px"><span class="liten" id="uppladdat">Sparat 0 MB</span><button class="sek" id="avbryt" style="padding:10px 14px">Avbryt</button></div>
+  </div>
+  <div class="mini"><video id="mini" playsinline muted autoplay></video></div>
+</section>
+
+<!-- 4. Klart -->
+<section class="vy" id="vyKlar">
+  <h2>Spela in avataren · 3 av 3</h2>
+  <h1 id="klarTitel">Sparar …</h1>
+  <div class="kort" id="klarText"><p>Laddar upp det sista till datorn. Stäng inte sidan.</p></div>
+  <div class="kort" id="nasta" hidden>
+    <b>Vad händer nu?</b>
+    <ol style="margin:8px 0 0; padding-left:20px">
+      <li>Videon ligger sparad på datorn (twin/private/video), bara lokalt.</li>
+      <li>Säg till Claude: <i>”videon är inspelad”</i>.</li>
+      <li>Claude bygger avataren från den och visar en jämförelse som du och Evelina får titta på.</li>
+    </ol>
+  </div>
+  <button class="sek" id="igen" hidden>Spela in igen</button>
+</section>
+
+<script>
+const $ = s => document.querySelector(s);
+const vyer = ["vyForbered", "vyKoll", "vyRec", "vyKlar"];
+function visa(id) { vyer.forEach(v => $("#" + v).classList.toggle("aktiv", v === id)); window.scrollTo(0, 0); }
+
+// ---------- tal ----------
+let rost = null;
+function valjRost() {
+  const r = speechSynthesis.getVoices();
+  rost = r.find(v => /sv[-_]SE/i.test(v.lang) && /Alva|Klara|Sofie|Google/i.test(v.name)) || r.find(v => /^sv/i.test(v.lang)) || null;
+}
+if ("speechSynthesis" in window) { valjRost(); speechSynthesis.onvoiceschanged = valjRost; }
+let talLogg = [];   // när mobilen pratade (sekunder in i videon), så att de bitarna kan hoppas över
+function sag(text) {
+  return new Promise(res => {
+    if (!("speechSynthesis" in window) || !text) return res();
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "sv-SE"; if (rost) u.voice = rost; u.rate = 0.98;
+    const start = recT();
+    let klar = false;
+    const slut = () => { if (klar) return; klar = true; if (start !== null) talLogg.push([start, recT()]); res(); };
+    u.onend = slut; u.onerror = slut;
+    setTimeout(slut, 900 + text.length * 95);   // om webbläsaren aldrig säger "klar"
+    speechSynthesis.speak(u);
+  });
+}
+let ljud = null;
+function ton(hz = 880, ms = 160) {
+  try {
+    ljud = ljud || new (window.AudioContext || window.webkitAudioContext)();
+    const o = ljud.createOscillator(), g = ljud.createGain();
+    o.frequency.value = hz; g.gain.value = 0.12; o.connect(g); g.connect(ljud.destination);
+    o.start(); o.stop(ljud.currentTime + ms / 1000);
+  } catch (e) {}
+}
+const vila = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- steg 1 ----------
+const rader = [...document.querySelectorAll("#checklista li")];
+rader.forEach(li => li.onclick = () => {
+  li.classList.toggle("ok"); li.querySelector(".box").textContent = li.classList.contains("ok") ? "✓" : "";
+  $("#tillKoll").disabled = !rader.every(r => r.classList.contains("ok"));
+});
+let face = "environment";
+document.querySelectorAll("#kameraval button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#kameraval button").forEach(x => x.classList.toggle("vald", x === b));
+  face = b.dataset.face;
+});
+if (!window.isSecureContext) $("#hjalpForbered").innerHTML = '<span class="fel" style="display:block">Kameran fungerar bara via <b>https://</b>. Öppna sidan med https i början.</span>';
+$("#tillKoll").onclick = async () => { sag("Kamerakoll. Sätt dig där du ska sitta och titta in i kameran."); visa("vyKoll"); await startaKamera(); };
+
+// ---------- steg 2: kamera + koll ----------
+let strom = null, kollTimer = null, senasteTips = "", senastSagt = 0, kollOk = false;
+async function startaKamera() {
+  stoppaKamera();
+  try {
+    strom = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: face }, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+    });
+  } catch (e) {
+    $("#tips").innerHTML = `<div class="fel">Kameran gick inte att starta (${e.name}). Tillåt kamera och mikrofon för sidan och försök igen.</div>`;
+    return;
+  }
+  for (const v of [$("#forhands"), $("#mini")]) { v.srcObject = strom; v.classList.toggle("spegel", face === "user"); }
+  const s = strom.getVideoTracks()[0].getSettings();
+  $("#kamerainfo").textContent = `Kamera: ${s.width}×${s.height}, ${Math.round(s.frameRate || 0)} bilder/s`;
+  $("#starta").disabled = false;
+  kollTimer = setInterval(koll, 1500);
+}
+function stoppaKamera() {
+  clearInterval(kollTimer);
+  if (strom) strom.getTracks().forEach(t => t.stop());
+  strom = null;
+}
+async function koll() {
+  const v = $("#forhands");
+  if (!v.videoWidth) return;
+  const c = document.createElement("canvas");
+  const sk = 720 / Math.max(v.videoWidth, v.videoHeight);
+  c.width = Math.round(v.videoWidth * sk); c.height = Math.round(v.videoHeight * sk);
+  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.8));
+  try {
+    const r = await (await fetch("/api/inspelning/koll", { method: "POST", body: blob })).json();
+    kollOk = r.ok;
+    $("#tips").innerHTML = r.tips.map(t => `<div class="${r.ok ? "ok" : ""}">${t}</div>`).join("");
+    $("#starta").classList.toggle("gron", r.ok);
+    const text = r.ok ? "Allt ser bra ut. Tryck på Starta inspelningen när du är redo." : r.tips[0];
+    const nu = Date.now();
+    if (text !== senasteTips || nu - senastSagt > 12000) {   // säg nya tips direkt, samma tips högst var 12:e sekund
+      if (!speechSynthesis.speaking) { senasteTips = text; senastSagt = nu; sag(text); }
+    }
+  } catch (e) {}
+}
+$("#tillbaka").onclick = () => { stoppaKamera(); visa("vyForbered"); };
+
+// ---------- steg 3: manus ----------
+// typ: lyssna (tyst, munnen stängd), prata, mening (efter tonen), gest, hand. sek räknas efter att mobilen pratat klart.
+function manus() {
+  const m = [
+    { id: "lyssna_1", titel: "Lyssna", typ: "lyssna", sek: 60,
+      sag: "Första steget. Sitt tyst och titta in i kameralinsen, som om någon pratar med dig. Blinka som vanligt, nicka lite ibland och le svagt någon gång. Munnen stängd. En minut, från nu.",
+      gor: "Sitt tyst, titta i kameran. Blinka, nicka lite, le svagt. Munnen stängd." },
+    { id: "prata_dag", titel: "Prata: din dag", typ: "prata", sek: 45,
+      sag: "Bra! Nu ska du prata, lugnt, som med barnen eller en vän. Berätta om din dag. Börja nu.",
+      gor: "Berätta om din dag. Lugnt tempo, låt tänderna synas som vanligt." },
+    { id: "prata_glad", titel: "Prata: något roligt", typ: "prata", sek: 45,
+      sag: "Berätta nu om något du gillar, eller ett roligt minne. Gärna glatt och engagerat.",
+      gor: "Något du gillar eller ett roligt minne. Glatt och engagerat." },
+    { id: "prata_lugn", titel: "Prata lugnt", typ: "prata", sek: 35,
+      sag: "Prata nu lugnt och mjukt, som när du tröstar någon.",
+      gor: "Lugnt och mjukt, som när du tröstar." },
+    { id: "prata_bestamd", titel: "Var bestämd", typ: "prata", sek: 25,
+      sag: "Säg nu något bestämt, som en tillsägelse.",
+      gor: "Något bestämt, som en tillsägelse." },
+    { id: "prata_skratt", titel: "Skratta", typ: "prata", sek: 30,
+      sag: "Berätta något roligt, och skratta på riktigt.",
+      gor: "Något roligt – skratta på riktigt." },
+    { id: "mening_pbm", titel: "Säg meningen", typ: "mening", sek: 7, mening: "Pappa bakar bullar, mamma målar boden.",
+      sag: "Nu tre meningar. Säg dem tydligt efter tonen. Den första: Pappa bakar bullar, mamma målar boden.", gor: "Säg den tydligt nu." },
+    { id: "mening_sjo", titel: "Säg meningen", typ: "mening", sek: 9, mening: "Sju sjösjuka sjömän sköttes av sju sköna sjuksköterskor.",
+      sag: "Sju sjösjuka sjömän sköttes av sju sköna sjuksköterskor.", gor: "Säg den tydligt nu." },
+    { id: "mening_vokaler", titel: "Säg vokalerna", typ: "mening", sek: 9, mening: "Ooo, iii, ååå, äää, ööö.",
+      sag: "Och vokalerna, långsamt: O, I, Å, Ä, Ö.", gor: "Långsamt och tydligt." },
+    { id: "prata_fritt", titel: "Prata fritt", typ: "prata", sek: 40,
+      sag: "Bra! Prata nu fritt om vad du vill, till exempel vad ni ska göra i helgen.",
+      gor: "Vad du vill – till exempel vad ni ska göra i helgen." },
+    { id: "lyssna_2", titel: "Lyssna", typ: "lyssna", sek: 30,
+      sag: "Nu lyssnar du igen. Sitt tyst och titta i kameran, munnen stängd. Trettio sekunder.",
+      gor: "Sitt tyst, titta i kameran. Munnen stängd." },
+  ];
+  m.push({ id: "gest_intro", titel: "Gester", typ: "paus", sek: 1,
+    sag: "Nu gester. Gör varje rörelse lugnt, och kom tillbaka till rakt läge efteråt. Två gånger var.", gor: "Lugna rörelser, tillbaka till rakt läge." });
+  const gester = [["hoger", "Titta åt höger", "Titta långsamt åt höger, och tillbaka."], ["vanster", "Titta åt vänster", "Titta långsamt åt vänster, och tillbaka."],
+                  ["upp", "Titta upp", "Titta upp, och tillbaka."], ["ner", "Titta ner", "Titta ner, och tillbaka."],
+                  ["luta", "Luta huvudet", "Luta huvudet åt sidan, och tillbaka."], ["nicka", "Nicka", "Nicka två gånger."],
+                  ["skaka", "Skaka på huvudet", "Skaka på huvudet."]];
+  for (const [id, titel, sag] of gester) for (const n of [1, 2]) {
+    m.push({ id: `gest_${id}_${n}`, titel, typ: "gest", sek: 4, sag: n === 1 ? sag : "En gång till.", gor: sag });
+    m.push({ id: `vila_${id}_${n}`, titel: "Rakt läge", typ: "paus", sek: 2.5, sag: "", gor: "Titta rakt in i kameran." });
+  }
+  m.push({ id: "hand_intro", titel: "Sten, sax, påse", typ: "paus", sek: 1,
+    sag: "Nu sten, sax, påse. Håll upp handen bredvid ansiktet, så att den syns i bild.", gor: "Handen bredvid ansiktet, i bild." });
+  for (const n of [1, 2]) for (const [id, titel, sag] of [["sten", "Sten", "Visa sten. Knuten hand."], ["sax", "Sax", "Visa sax."], ["pase", "Påse", "Visa påse. Platt hand."]]) {
+    m.push({ id: `hand_${id}_${n}`, titel, typ: "hand", sek: 3, sag: n === 1 ? sag : titel, gor: "Håll handen stilla bredvid ansiktet." });
+    m.push({ id: `handner_${id}_${n}`, titel: "Ner med handen", typ: "paus", sek: 2, sag: n === 1 ? "Ner med handen." : "", gor: "Handen ner." });
+  }
+  m.push({ id: "lyssna_3", titel: "Lyssna", typ: "lyssna", sek: 10,
+    sag: "Sista steget. Sitt tyst och titta i kameran i tio sekunder.", gor: "Sitt tyst, titta i kameran." });
+  return m;
+}
+
+// ---------- inspelning + uppladdning ----------
+let rec = null, recStart = null, id = null, bitNr = 0, ko = [], skickar = false, sparat = 0, avbruten = false, typ = "";
+const recT = () => recStart === null ? null : +((performance.now() - recStart) / 1000).toFixed(2);
+function valjTyp() {
+  for (const t of ["video/mp4;codecs=avc1.640033,mp4a.40.2", "video/mp4;codecs=avc1,mp4a", "video/mp4",
+                   "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
+  return "";
+}
+async function skicka() {
+  if (skickar) return;
+  skickar = true;
+  while (ko.length) {
+    const [n, blob] = ko[0];
+    try {
+      const r = await fetch(`/api/inspelning/bit?id=${id}&n=${n}&typ=${encodeURIComponent(typ)}`, { method: "POST", body: blob });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json(); sparat = j.bytes; ko.shift();
+      $("#uppladdat").textContent = `Sparat ${(sparat / 1e6).toFixed(0)} MB på datorn` + (ko.length > 2 ? ` · ${ko.length} bitar i kö` : "");
+    } catch (e) {
+      $("#uppladdat").textContent = "Tappade kontakten med datorn – försöker igen …";
+      await vila(2000);
+    }
+  }
+  skickar = false;
+}
+
+let stegLogg = [];
+async function spelaIn() {
+  clearInterval(kollTimer);
+  try { await navigator.wakeLock?.request("screen"); } catch (e) {}
+  ton(660, 1);   // låser upp ljudet på iPhone (måste ske efter ett tryck)
+  visa("vyRec");
+  $("#stegtitel").textContent = "Gör dig redo";
+  $("#steggor").textContent = "Sätt dig på plats och titta in i kameran.";
+  await sag("Sätt dig på plats. Inspelningen börjar om tio sekunder.");
+  for (let s = 10; s > 0; s--) { $("#stegtid").textContent = s; $("#stegtid").className = "tid"; if (s <= 3) ton(520, 90); await vila(1000); }
+
+  typ = valjTyp();
+  const d = new Date(), z = n => String(n).padStart(2, "0");   // lokal tid i filnamnet
+  id = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+  bitNr = 0; ko = []; stegLogg = []; talLogg = []; avbruten = false;
+  rec = new MediaRecorder(strom, { mimeType: typ || undefined, videoBitsPerSecond: 20_000_000, audioBitsPerSecond: 192_000 });
+  typ = rec.mimeType || typ;
+  rec.ondataavailable = e => { if (e.data && e.data.size) { ko.push([bitNr++, e.data]); skicka(); } };
+  const stopp = new Promise(r => rec.onstop = r);
+  rec.start(3000);
+  recStart = performance.now();
+  const klocka = setInterval(() => { const t = recT() || 0; $("#totaltid").textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`; }, 500);
+
+  const m = manus(), total = m.reduce((a, s) => a + s.sek, 0);
+  let gjort = 0;
+  for (let i = 0; i < m.length && !avbruten; i++) {
+    const s = m[i];
+    $("#stegnr").textContent = `Steg ${i + 1} av ${m.length}`;
+    $("#stegtitel").textContent = s.titel;
+    $("#steggor").textContent = s.gor || "";
+    $("#stegmening").hidden = !s.mening; $("#stegmening").textContent = s.mening || "";
+    $("#stegtid").textContent = ""; $("#stegtid").className = "tid " + (s.typ === "mening" ? "prata" : s.typ);
+    const logg = { id: s.id, typ: s.typ, titel: s.titel, mening: s.mening, instruktion_start: recT() };
+    if (s.sag) await sag(s.sag);
+    if (s.typ === "mening") { await vila(250); ton(880, 160); }
+    logg.start = recT();
+    const slut = performance.now() + s.sek * 1000;
+    while (!avbruten) {
+      const kvar = (slut - performance.now()) / 1000;
+      if (kvar <= 0) break;
+      $("#stegtid").textContent = Math.ceil(kvar);
+      $("#bar").style.width = `${Math.min(100, 100 * (gjort + s.sek - kvar) / total)}%`;
+      await vila(Math.min(250, kvar * 1000));
+    }
+    logg.slut = recT(); stegLogg.push(logg); gjort += s.sek;
+  }
+  clearInterval(klocka);
+  if (!avbruten) await sag("Klart! Bra jobbat. Nu sparar jag det sista.");
+  rec.stop(); await stopp;
+  avsluta();
+}
+
+async function avsluta() {
+  visa("vyKlar");
+  stoppaKamera();
+  while (ko.length || skickar) { $("#klarText").innerHTML = `<p>Laddar upp det sista till datorn (${ko.length} bitar kvar). Stäng inte sidan.</p>`; await vila(500); }
+  const info = { id, avbruten, typ, steg: stegLogg, tal: talLogg, bitar: bitNr, kamera: face,
+                 installningar: strom ? null : undefined, webblasare: navigator.userAgent, langd_s: recT() };
+  try { info.installningar = lastSettings; } catch (e) {}
+  try {
+    const r = await (await fetch(`/api/inspelning/klar?id=${id}`, { method: "POST", body: JSON.stringify(info) })).json();
+    if (avbruten) {
+      $("#klarTitel").textContent = "Avbruten";
+      $("#klarText").innerHTML = `<p>Det som hann spelas in (${r.mb} MB) är sparat. Du kan spela in igen när du vill.</p>`;
+    } else {
+      $("#klarTitel").textContent = "Klart! 🎉";
+      $("#klarText").innerHTML = `<p>Videon (${r.mb} MB) är sparad på datorn som <b>${r.video}</b>.</p>`;
+      $("#nasta").hidden = false;
+      sag("Videon är sparad på datorn. Säg till Claude att videon är inspelad, så byggs avataren av den.");
+    }
+  } catch (e) {
+    $("#klarTitel").textContent = "Något gick fel";
+    $("#klarText").innerHTML = `<p class="fel">Kunde inte spara det sista (${e}). Videobitarna som redan kom fram finns kvar på datorn.</p>`;
+  }
+  $("#igen").hidden = false;
+  recStart = null;
+}
+let lastSettings = null;
+$("#starta").onclick = () => {
+  lastSettings = strom?.getVideoTracks()[0]?.getSettings() || null;
+  if (!kollOk && !confirm("Kamerakollen är inte helt nöjd än. Vill du starta ändå?")) return;
+  spelaIn();
+};
+$("#avbryt").onclick = () => { if (confirm("Avbryta inspelningen?")) { avbruten = true; speechSynthesis.cancel(); } };
+$("#igen").onclick = () => location.reload();
+window.__inspelning = { manus };   // för test
+</script>
+</body>
+</html>

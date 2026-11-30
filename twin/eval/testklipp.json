@@ -1,0 +1,15 @@
+{
+  "_om": "Fasta testmeningar för avatarprovet (twin/eval/). Samma klipp för alla modeller, med Robins klonade röst.",
+  "klipp": [
+    {"id": "01_hej", "text": "Hej! Vad roligt att se dig. Hur har du haft det idag?"},
+    {"id": "02_pbm", "text": "Pappa bakar bullar, mamma målar boden, och Bella pussar bebisen."},
+    {"id": "03_glad", "text": "Vi vann! Det var helt fantastiskt, jag är så stolt över dig!"},
+    {"id": "04_lugn", "text": "Kom hit, gumman. Det ordnar sig, vi tar det lugnt tillsammans."},
+    {"id": "05_fraga", "text": "Vad tycker du att vi ska göra i helgen? Ska vi cykla ner till sjön?"},
+    {"id": "06_lang", "text": "När jag var liten bodde vi i ett gult trähus i Gate, och på sommaren åkte jag moppe överallt med kompisarna, ofta alldeles för fort."},
+    {"id": "07_vokaler", "text": "Ooo, iii, ååå, äää, ööö. Sju sjösjuka sjömän sköttes av sju sköna sjuksköterskor."},
+    {"id": "08_skratt", "text": "Haha, nej men vad roligt! Det där har jag aldrig hört förut."},
+    {"id": "09_bestamd", "text": "Nu räcker det, kompis. Datorn av, så hittar vi på något annat."},
+    {"id": "10_jobb", "text": "Jag jobbar med Crewlo, en plattform som hjälper företag att få saker gjorda, lite som en digital kollega."}
+  ]
+}

@@ -310,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(st, ensure_ascii=False).encode("utf-8"), "application/json")
         if p == "/api/status":
             return self._send(200, json.dumps({"stt": EARS.model is not None}).encode(), "application/json")
+        if p == "/inspelning":  # inspelningsläget för mobilen (inspelning.py)
+            return self._send(200, (HERE / "inspelning.html").read_bytes(), "text/html; charset=utf-8")
         if p == "/traning":  # träningsrummet
             return self._send(200, (HERE / "traning.html").read_bytes(), "text/html; charset=utf-8")
         if p.startswith("/api/") and TRAIN:
@@ -338,6 +340,19 @@ class Handler(BaseHTTPRequestHandler):
             if r.get("name"):
                 PRESENCE["name"], PRESENCE["t"] = r["name"], time.time()
             return self._send(200, json.dumps(r).encode(), "application/json")
+        if url.path.startswith("/api/inspelning/"):  # mobilen spelar in avatarvideon (inspelning.py)
+            import inspelning
+            q = parse_qs(url.query)
+            what = url.path.rsplit("/", 1)[1]
+            if what == "koll":
+                r = inspelning.koll(body)
+            elif what == "bit":
+                r = inspelning.bit(q["id"][0], int(q["n"][0]), q.get("typ", [""])[0], body)
+            elif what == "klar":
+                r = inspelning.klar(q["id"][0], json.loads(body or b"{}"))
+            else:
+                return self._send(404, b"", "text/plain")
+            return self._send(200, json.dumps(r, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/listen":  # strömmande lyssning (lyssna.py): PCM16 i bitar, servern avgör när du är klar
             q = parse_qs(url.query)
             sid = q.get("sid", [""])[0]
@@ -679,6 +694,37 @@ class Handler(BaseHTTPRequestHandler):
 TRAIN = None  # träningsrummet (traning_api.py), skapas i main
 
 
+class DualServer(ThreadingHTTPServer):
+    """http och https på samma port: en TLS-anslutning börjar alltid med byten 0x16. Mobilen behöver https för
+    kameran (inspelningsläget); laptopen och allt annat fortsätter med vanlig http. Ingen ny port i brandväggen."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        try:
+            import inspelning
+            self.tls = inspelning.ssl_context()
+        except Exception as e:
+            print("https av (inget certifikat):", e, flush=True)
+            self.tls = None
+
+    def finish_request(self, request, client_address):  # körs i anslutningens egen tråd
+        if self.tls:
+            import socket
+            try:
+                request.settimeout(10)
+                first = request.recv(1, socket.MSG_PEEK)
+                request.settimeout(None)
+                if first == b"\x16":
+                    request = self.tls.wrap_socket(request, server_side=True)
+            except (OSError, ValueError):  # t.ex. mobilen som avbryter första gången den ser certifikatet
+                try:
+                    request.close()
+                except OSError:
+                    pass
+                return
+        super().finish_request(request, client_address)
+
+
 def main():
     global TRAIN
     sys.stdout.reconfigure(encoding="utf-8")
@@ -687,8 +733,12 @@ def main():
     TRAIN = traning_api.TrainingAPI(EARS, VOICE_URL, identity_call, lambda: Twin("robin", save=False))
     # TWIN_HOST=0.0.0.0 gör appen nåbar från hemnätverket (laptopen, twin/laptop/tvilling.py). Kräver att
     # port 8790 är öppen för lokala subnätet i Windows brandvägg.
-    srv = ThreadingHTTPServer((os.environ.get("TWIN_HOST", "127.0.0.1"), PORT), Handler)
+    srv = DualServer((os.environ.get("TWIN_HOST", "127.0.0.1"), PORT), Handler)
     print(f"Tvillingen: http://127.0.0.1:{PORT}   (?vem=elsa för ett av barnen)", flush=True)
+    if srv.tls and os.environ.get("TWIN_HOST") == "0.0.0.0":
+        import inspelning
+        for ip in inspelning.lan_ips():
+            print(f"Inspelningsläget i mobilen: https://{ip}:{PORT}/inspelning", flush=True)
     srv.serve_forever()
 
 
