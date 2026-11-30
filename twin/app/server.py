@@ -304,6 +304,17 @@ class Handler(BaseHTTPRequestHandler):
             if pending[0] and (final or len(pending[0]) >= need) and re.search(r"\w", pending[0]):
                 # Långa meningar delas vid kommatecken: kortare bitar ger kortare uppehåll mellan klippen.
                 parts = re.split(r"(?<=,)\s+", pending[0]) if len(pending[0]) > 40 else [pending[0]]
+                split = []  # delar utan kommatecken: vid "och"/"men", annars vid mellanslaget närmast mitten
+                for p in parts:
+                    while len(p) > 55:
+                        m = [x.start() for x in re.finditer(r"\s(?=(och|men|så|eller)\s)", p) if 15 < x.start() < len(p) - 15]
+                        cut = min(m, key=lambda i: abs(i - len(p) // 2)) if m else p.rfind(" ", 0, len(p) // 2 + 10)
+                        if cut <= 0:
+                            break
+                        split.append(p[:cut].strip())
+                        p = p[cut:].strip()
+                    split.append(p)
+                parts = split
                 chunk = ""
                 for p in parts:
                     chunk = (chunk + " " + p).strip()

@@ -38,9 +38,19 @@ def worker():
 
 
 def say(text: str) -> bytes:
+    # En bit som slutar med kommatecken fick Chatterbox att fortsätta babbla (19 s ljud för en halv mening).
+    text = text.strip()
+    if text.endswith((",", ";")):
+        text = text[:-1] + "."
+
     def gen():
         t = time.perf_counter()
         wav = TTS.generate(text, language_id="sv", audio_prompt_path=REF, exaggeration=0.5, cfg_weight=0.5)
+        # Säkerhet: aldrig mycket längre än texten rimligen tar att säga (ca 14 tecken/s, plus marginal).
+        max_len = int((len(text) / 11 + 1.5) * TTS.sr)
+        if wav.shape[-1] > max_len:
+            print(f"röst: klippte {wav.shape[-1] / TTS.sr:.1f} s till {max_len / TTS.sr:.1f} s", flush=True)
+            wav = wav[..., :max_len]
         buf = io.BytesIO()
         sf.write(buf, wav.squeeze(0).cpu().numpy(), TTS.sr, format="WAV", subtype="PCM_16")
         print(f"röst: {wav.shape[-1] / TTS.sr:.1f} s på {time.perf_counter() - t:.2f} s: {text[:50]}", flush=True)
