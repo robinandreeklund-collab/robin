@@ -453,7 +453,8 @@
 
   // ---- intervjuläge: tvillingen tar initiativet när Robin sitter tyst vid datorn ----
   const prog = $('intervju'), panel = $('panel');
-  let interviewOn = vem === 'robin', lastActivity = Date.now(), lastProactive = 0, proactiveStreak = 0;
+  let interviewOn = false,  // av från början: slås på i intervjupanelen (annars ville tvillingen hela tiden intervjua)
+      lastActivity = Date.now(), lastProactive = 0, proactiveStreak = 0;
   async function refreshProgress() {
     try {
       const s = await (await fetch('/api/intervju')).json();

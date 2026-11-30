@@ -35,6 +35,13 @@ VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")
 VOCAB = ("Robin, Evelina, Elton, Ellie, Tula, Fröjd, Hjo, Vättern, Crewlo, Vättaporten, Kupatana, "
          "Sven Fridén, Fredrik Åberg, Marie, Kerstin, Agnes, Bergboms, Blekinge Tekniska Högskola.")  # Robins klonade röst (Chatterbox)
 SENTENCE_END = re.compile(r"(.+?[.!?…:])(\s+|$)", re.S)
+TOOL_TAG = re.compile(r"<\s*rorelse\b[^>]*?namn\s*=\s*[\"']?(\w+)[^>]*>|<[^>]{0,80}>")
+
+
+def strip_tags(text: str) -> tuple[str, list[str]]:
+    """Tar bort taggar ur texten och ger gesterna i <rorelse namn="..."> tillbaka."""
+    gestures = [m.group(1) for m in TOOL_TAG.finditer(text) if m.group(1)]
+    return re.sub(r"\s{2,}", " ", TOOL_TAG.sub(" ", text)).strip(), gestures
 
 
 # ---------------- text till tal (Piper, lokal neural svensk röst) ----------------
@@ -461,6 +468,16 @@ class Handler(BaseHTTPRequestHandler):
         # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
         twin, lock = twin_for(who, test)
         buf, sent_first, full = "", False, []
+
+        def say(phrase: str):
+            # Qwen skriver ibland verktygsanropet som text (<rorelse namn="nicka">). Gör det till en gest, läs det aldrig upp.
+            phrase, gs = strip_tags(phrase)
+            gestures.extend(g for g in gs if g)
+            if re.search(r"\w", phrase):
+                text_q.put(phrase.strip())
+
+        def open_tag() -> bool:  # vänta med att dela när en tagg har börjat men inte slutat
+            return "<" in buf and ">" not in buf.rsplit("<", 1)[1]
         try:
             with lock:
                 for part in twin.reply(text, on_tool=lambda n, a, r: (
@@ -476,16 +493,18 @@ class Handler(BaseHTTPRequestHandler):
                     buf += part
                     full.append(part)
                     emit({"type": "text", "delta": part})
+                    if open_tag():
+                        continue
                     if not sent_first:
                         m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){3}\S+)\s", buf)
                         if m:
-                            text_q.put(m.group(1).strip())
+                            say(m.group(1))
                             buf, sent_first = buf[m.end():], True
                     while (m := SENTENCE_END.match(buf)) and len(m.group(1)) > 3:
-                        text_q.put(m.group(1).strip())
+                        say(m.group(1))
                         buf = buf[m.end():]
-                if buf.strip() and re.search(r"\w", buf):
-                    text_q.put(buf.strip())
+                if buf.strip():
+                    say(buf)
             text_q.put(None)
             for w in workers:
                 w.join()

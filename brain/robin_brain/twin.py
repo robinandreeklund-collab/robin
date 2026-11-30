@@ -35,6 +35,9 @@ ACTION_WORDS = re.compile(
     re.IGNORECASE)
 
 
+TAG = re.compile(r"<[^>]{0,80}>")
+
+
 def wants_action(text: str) -> bool:
     return bool(ACTION_WORDS.search(text))
 
@@ -78,11 +81,15 @@ class Twin:
             "verktyg i följd. Prata inte om verktygen, säg bara vad som är gjort. Säg aldrig att du har gjort något "
             "som du inte har gjort med ett verktyg.\n"
             "- Hitta inte på minnen. Vet du inte, säg det.\n"
+            "- Svara på det som frågas, med det du vet. Byt inte ämne, och försök inte intervjua eller lära dig mer i "
+            "ett vanligt samtal (det görs i träningsrummet). Ställ en motfråga bara när det är naturligt, inte varje gång.\n"
+            "- Frågar någon vad du vet om dem eller någon annan: berätta det konkreta du vet ur minnena, kort.\n"
             "- Du syns som video. Ber någon dig titta åt ett håll, nicka eller skaka på huvudet, gör det med "
             "verktyget rorelse och svara kort, till exempel 'Så här?'. Höger och vänster är din egen.\n"
         )
 
-    def _context(self, memories: list[dict], skill: dict | None = None, examples: list[str] | None = None) -> str:
+    def _context(self, memories: list[dict], skill: dict | None = None, examples: list[str] | None = None,
+                 proactive: bool = False) -> str:
         """Det som ändras från replik till replik. Läggs först i det nya användarmeddelandet (Qwens mall tillåter
         bara ett systemmeddelande, först), så att systemprompten och historiken före kan återanvändas ur cachen:
         första ordet efter ca 0,1 s i stället för 0,4-0,5 s. Sparas inte i historiken."""
@@ -90,7 +97,8 @@ class Twin:
         return (
             f"<bakgrund>\nDet är {swedish_now()}.\n"
             f"Det du minns som kan vara relevant:\n{mem}\n"
-            + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview else "")
+            # Intervjun bara när tvillingen själv tar initiativet: annars tog den över varje svar ("vill gärna veta mer").
+            + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview and proactive else "")
             + (skills.prompt_block(skill) if skill else "")
             + ("Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
                + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else "")
@@ -122,6 +130,20 @@ class Twin:
     PROACTIVE = ("(Robin sitter vid datorn och är tyst just nu. Ta initiativet enligt intervjuläget: ställ nästa "
                  "fråga eller be om ett röstprov, kort. Hälsa inte igen om ni redan har pratat en stund.)")
 
+    ABOUT = re.compile(r"vad (vet|minns|kan) du (redan )?(om|egentligen om)|vad har du lärt dig|berätta (vad du vet|om mig)",
+                       re.IGNORECASE)
+
+    def _memories(self, text: str) -> list[dict]:
+        """Minnen till repliken. 'Vad vet du om mig/Evelina?' får många (och de säkraste), inte bara 5 lika ord."""
+        if self.ABOUT.search(text):
+            found = self.memory.search(text, self.listener, self.is_owner, k=15, min_score=0.3)
+            if len(found) < 10:
+                ids = {m["id"] for m in found}
+                found += [m for m in self.memory.list(limit=60) if m["id"] not in ids and
+                          (self.is_owner or m["lager"] == "familj")][:15 - len(found)]
+            return found
+        return self.memory.search(text, self.listener, self.is_owner)
+
     def _style(self, text: str, proactive: bool = False):
         """Skill för läget (med humör) och riktiga exempel på hur Robin pratar."""
         self.last_skill = None
@@ -137,7 +159,7 @@ class Twin:
 
     def answer_once(self, text: str, temperature: float = 0.7) -> str:
         """Ett svar som tvillingen skulle ge, utan historik, verktyg eller sparande (träningsrummet)."""
-        memories = self.memory.search(text, self.listener, self.is_owner)
+        memories = self._memories(text)
         skill, examples = self._style(text)
         messages = [{"role": "system", "content": self._system_prompt()},
                     {"role": "user", "content": self._context(memories, skill, examples) + text}]
@@ -150,10 +172,10 @@ class Twin:
         proactive=True: ingen har sagt något, tvillingen tar själv initiativet (intervjuläget)."""
         if proactive:
             text = self.PROACTIVE
-        memories = self.memory.search("intervju om Robin" if proactive else text, self.listener, self.is_owner)
+        memories = self._memories("intervju om Robin" if proactive else text)
         skill, examples = self._style(text, proactive)
         messages = [{"role": "system", "content": self._system_prompt()},
-                    *self._history(), {"role": "user", "content": self._context(memories, skill, examples) + text}]
+                    *self._history(), {"role": "user", "content": self._context(memories, skill, examples, proactive) + text}]
         self._log("user", "[tyst, tvillingen tog initiativet]" if proactive else text)
         first_new = len(messages)
         answer = ""
@@ -203,6 +225,8 @@ class Twin:
                     round_text += d
                     yield d
             messages.pop()  # systemknuffen sparas inte i historiken
+        # Taggar som modellen skrivit som text (<rorelse ...>) sparas inte: annars lär den sig att skriva dem.
+        answer, round_text = TAG.sub("", answer).strip(), TAG.sub("", round_text).strip()
         turn = messages[first_new:]
         if turn:  # det blev verktygsanrop: spara hela förloppet så att historiken visar dem
             turn.append({"role": "assistant", "content": round_text})
