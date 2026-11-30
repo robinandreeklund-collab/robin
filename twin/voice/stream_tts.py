@@ -31,15 +31,19 @@ CFM_STEPS = 5              # avkodningssteg (standard 10): 0,21 s i stället fö
 
 
 class StreamTTS:
-    def __init__(self, tts, ref_wav: str, exaggeration: float = 0.5, cfm_steps: int = 10):
+    def __init__(self, tts, ref_wav: str, exaggeration: float = 0.5, cfm_steps: int = 10, fast: bool = True):
         self.tts = tts
+        self.fast = None
+        if fast:  # T3 som CUDA-graf: 138 polletter/s mot 51 (se fast_t3.py)
+            from fast_t3 import FastT3
+            self.fast = FastT3(tts.t3)
         self.cfm_steps = cfm_steps  # avkodningssteg: 10 = Chatterbox standard (bäst ljud), 5 = snabbare men sämre
         tts.prepare_conditionals(ref_wav, exaggeration=exaggeration)  # en gång, inte per mening
         self.sr = tts.sr
 
     def _tokens(self, text: str, cfg_weight=0.5, temperature=0.8, repetition_penalty=2.0, min_p=0.05, top_p=1.0,
                 max_new_tokens=1000):
-        """T3:s genereringsslinga (från chatterbox/models/t3/t3.py) som generator: en talpollett i taget."""
+        """T3:s genereringsslinga (från chatterbox/models/t3/t3.py) som generator: en talpollett (int) i taget."""
         tts, t3 = self.tts, self.tts.t3
         text_tokens = tts.tokenizer.text_to_tokens(punc_norm(text), language_id="sv").to(tts.device)
         text_tokens = torch.cat([text_tokens, text_tokens], dim=0)  # två sekvenser för CFG
@@ -47,6 +51,11 @@ class StreamTTS:
         embeds, len_cond = t3.prepare_input_embeds(t3_cond=tts.conds.t3, text_tokens=text_tokens,
                                                    speech_tokens=t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1]),
                                                    cfg_weight=cfg_weight)
+        if self.fast is not None:
+            yield from self.fast.generate(embeds, cfg_weight=cfg_weight, temperature=temperature,
+                                          repetition_penalty=repetition_penalty, min_p=min_p,
+                                          max_new_tokens=max_new_tokens)
+            return
         # Uttalskontrollen (AlignmentStreamAnalyzer) kräver attentionvärden, vilket tvingar fram långsam "eager"-
         # attention: 40 polletter/s mot 70 utan (realtid = 25). Utan den skyddar längdtaket mot babbel.
         analyzer = None
@@ -75,7 +84,7 @@ class StreamTTS:
             if nxt.view(-1) == t3.hp.stop_speech_token:
                 return
             generated = torch.cat([generated, nxt], dim=1)
-            yield nxt
+            yield int(nxt)
             emb = t3.speech_emb(nxt) + t3.speech_pos_emb.get_fixed_embedding(i + 1)
             out = model(inputs_embeds=torch.cat([emb, emb]), past_key_values=past, output_attentions=att,
                         output_hidden_states=True, return_dict=True)
@@ -86,7 +95,7 @@ class StreamTTS:
         final=False: modellens strömningsläge. De sista 3 polletterna (dess "framåtblick") avkodas inte än, så att
         biten inte rundas av som om meningen tog slut där; de kommer med i nästa bit."""
         s3 = self.tts.s3gen
-        toks = drop_invalid_tokens(torch.cat(tokens[start:], dim=1)[0]).to(self.tts.device)
+        toks = drop_invalid_tokens(torch.tensor(tokens[start:], device=self.tts.device))
         if toks.numel() <= (0 if final else 3):
             return np.zeros(0, dtype=np.float32)
         mels = s3.flow_inference(toks, ref_dict=self.tts.conds.gen, n_cfm_timesteps=self.cfm_steps, finalize=final)
@@ -119,53 +128,76 @@ class StreamTTS:
             # Bara ett fönster: CTX polletter före det som redan skickats. Ljudet läggs på rätt plats i
             # helheten (pollett i = prov SPT*i), så att emit() kan räkna som om allt avkodats.
             w0 = max(0, emitted // SPT - CTX)
-            part = self._decode(tokens, w0, final=True)  # finalize=False har ett fel i Chatterbox (masklängd); HOLD täcker i stället
+            gate.clear()
+            try:
+                part = self._decode(tokens, w0, final=True)
+            finally:
+                gate.set()
+            # (finalize=False har ett fel i Chatterbox, masklängd; HOLD täcker i stället)
             full = np.zeros(SPT * w0 + len(part), dtype=np.float32)
             full[SPT * w0:] = part
             return emit(full, final)
 
-        # T3 genererar i en egen tråd medan bitarna avkodas här, så att de två överlappar.
+        # T3 genererar i en egen tråd och lämnar polletter i en kö; den här tråden avkodar dem bit för bit.
         import queue
         import threading
         q = queue.Queue()
+        halt = threading.Event()  # sätts om lyssnaren slutar läsa (avbrutet svar)
+        # T3 och avkodningen turas om: körda samtidigt trängdes de (om Python-låset och GPU-kön) så att första
+        # biten tog 0,82 s i stället för 0,34. Med FastT3 (5x realtid) räcker det gott att T3 väntar under avkodning.
+        gate = threading.Event()
+        gate.set()
 
         def producer():
             with torch.inference_mode():
                 try:
                     for tok in self._tokens(text, max_new_tokens=max_tokens):
+                        if self.fast is not None:
+                            gate.wait()
+                        if halt.is_set():
+                            break
                         q.put(tok)
                 finally:
                     q.put(None)
-        threading.Thread(target=producer, daemon=True).start()
+        th = threading.Thread(target=producer, daemon=True)
+        th.start()
 
-        done = False
-        while not done:
-            tok = q.get()
-            if tok is None:
-                break
-            tokens.append(tok)
-            while not q.empty():  # ta allt som hunnit bli klart medan förra biten avkodades
-                t2 = q.get()
-                if t2 is None:
-                    done = True
+        def first_out():
+            if stats is not None and "first" not in stats:
+                stats["first"] = time.perf_counter() - t0
+        try:
+            done = False
+            while not done:
+                tok = q.get()
+                if tok is None:
                     break
-                tokens.append(t2)
-            if not done and len(tokens) >= next_at:
-                piece = window_decode(final=False)
-                # Bitarna växer gradvis (10, 15, sedan 25 polletter; 40 gav inte kortare uppehåll): kort första bit för snabb start, sedan hinner
-                # resten av kedjan (ansiktet) ikapp utan uppehåll.
-                n_chunks += 1
-                next_at = len(tokens) + (15 if n_chunks == 1 else 25 if n_chunks == 2 else every)
+                tokens.append(tok)
+                while not q.empty():  # ta allt som hunnit bli klart medan förra biten avkodades
+                    t2 = q.get()
+                    if t2 is None:
+                        done = True
+                        break
+                    tokens.append(t2)
+                if not done and len(tokens) >= next_at:
+                    piece = window_decode(final=False)
+                    # Bitarna växer gradvis (14, 15, sedan 25 polletter): kort första bit för snabb start, sedan hinner
+                    # resten av kedjan (ansiktet) ikapp utan uppehåll.
+                    n_chunks += 1
+                    next_at = len(tokens) + (15 if n_chunks == 1 else 25 if n_chunks == 2 else every)
+                    if piece is not None:
+                        first_out()
+                        yield piece
+            if tokens:
+                piece = window_decode(final=True)
                 if piece is not None:
-                    if stats is not None and "first" not in stats:
-                        stats["first"] = time.perf_counter() - t0
+                    first_out()
                     yield piece
-        if tokens:
-            piece = window_decode(final=True)
-            if piece is not None:
-                if stats is not None and "first" not in stats:
-                    stats["first"] = time.perf_counter() - t0
-                yield piece
+        finally:
+            # FastT3 har en enda uppsättning buffertar: nästa mening får inte börja förrän den här tråden är klar
+            # (t.ex. om lyssnaren kopplade ner mitt i).
+            halt.set()
+            gate.set()
+            th.join()
         if stats is not None:
             stats["total"] = time.perf_counter() - t0
             stats["audio"] = emitted / SR

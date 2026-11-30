@@ -113,3 +113,17 @@ lms unload robin-hjarna; lms load qwen/qwen3.8-27b --gpu max --context-length 81
 9B (6 GB) frigör 11 GB grafikminne, så röst och video kan räknas parallellt. Den kräver `reasoning_effort=low`
 (med `none` anropar den inga verktyg). Svenskan är något sämre än med 27B. Mätt: första klippet 3,3–5 s,
 cirka 8 s när ett verktyg används.
+
+## Realtid: strömmande röst utan hack (2026-11-30)
+`/api/rt`: hjärnan strömmar, varje fras går till röstserverns `/say_stream` (PCM i bitar), varje ljudbit till
+ansiktsserverns `/stream`, och ljud + bilder går som ndjson till webbläsaren (`live.html` spelar upp mot ljudklockan
+efter 0,5 s buffert).
+
+- **Hacken** kom av att Chatterbox T3 (talpolletterna) bara gick i 51 polletter/s (realtid = 25) och tappade
+  under realtid när ansiktet räknade samtidigt. `twin/voice/fast_t3.py` kör ett helt T3-steg som en inspelad
+  CUDA-graf med statisk KV-cache: samma logits (skillnad 2e-5), **138 polletter/s**. T3 och avkodningen turas om
+  (körda samtidigt trängdes de: första biten 0,82 s mot 0,35 s).
+- Uppmätt med `twin/app/test_rt.py` (simulerar webbläsarens uppspelning): tre svar på 28–37 s tal, **0 hack**.
+  Första ljud+bild 2,3–2,7 s, uppspelningen startar 2,8–3,2 s. Med 0,3 s buffert blev det små uppehåll (0,1 s).
+- Röstklonen använder `twin/voice/ljud/referens_laptop.wav` (Robin via laptopen, 48 kHz), som lät mer som Robin
+  än Pocket-klippet (16 kHz). `TWIN_VOICE_REF` skriver över.
