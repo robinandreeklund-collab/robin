@@ -71,6 +71,20 @@ Om exempelvideon ovan:
   UTF-8-utskrift.
 - Tid: LivePortrait ca 4 min för 18 s, MuseTalk ca 4,5 min med förberedelse. Det är inte realtid.
 
+## RTX 5090 (uppmätt 2026-11-30)
+
+`setup.ps1` känner av NVIDIA och installerar PyTorch med CUDA 12.8 (sm_120). AMD-lösningarna nedan (MIOpen
+avstängt) körs bara på ROCm. Python 3.12 fungerar om 3.11 saknas.
+
+| Prov: MuseTalks exempel, 1500 bilder (60 s ljud), `--batch-size 20` | Tid | Bilder/s |
+|---|---|---|
+| Förberedelse av videon (första gången) | ca 70 s | |
+| Läppsynk + sparade bilder + mp4 (`--reuse`) | 50 s | ca 30 |
+| Bara läppsynk (`--reuse --skip-save`) | 28 s | **ca 53** |
+
+Själva läppsynken går alltså i dubbel realtid och använder ca 3,4 GB VRAM. Det som är långsamt är att spara
+png-bilder till disk. För realtid ska bilderna strömmas direkt (WebRTC) i stället för att sparas.
+
 ## Prestanda och AMD-fällor (uppmätt 2026-11-29)
 
 - Provet med MuseTalks exempelvideo: 200 bilder (8 s) på ca 22 s, alltså **ca 9 bilder/s**. Det är inte realtid

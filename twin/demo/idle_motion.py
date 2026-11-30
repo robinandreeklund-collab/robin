@@ -61,7 +61,8 @@ def main():
 
     sys.stdout.reconfigure(encoding="utf-8")
     import torch
-    torch.backends.cudnn.enabled = False  # MIOpens batchnorm kraschar på gfx1151
+    if torch.version.hip:
+        torch.backends.cudnn.enabled = False  # MIOpens batchnorm kraschar på gfx1151
     os.chdir(LIVEPORTRAIT)
     sys.path.insert(0, str(LIVEPORTRAIT))
     import imageio

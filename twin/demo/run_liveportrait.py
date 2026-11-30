@@ -20,7 +20,8 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     import torch
-    torch.backends.cudnn.enabled = False
+    if torch.version.hip:  # bara AMD; på NVIDIA körs cuDNN som vanligt
+        torch.backends.cudnn.enabled = False
     # Sökvägar i argumenten är relativa till twin/demo, men LivePortrait måste köras i sin egen mapp.
     args = [str((HERE / a).resolve()) if (HERE / a).exists() or a.startswith(("private", "work")) else a
             for a in sys.argv[1:]]

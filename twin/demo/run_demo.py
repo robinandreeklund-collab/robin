@@ -28,6 +28,8 @@ def main():
     ap.add_argument("--name", default="robin")
     ap.add_argument("--reuse", action="store_true", help="använd redan förberedd video")
     ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--skip-save", action="store_true",
+                    help="spara inga bilder/video, bara mät hastigheten (för realtidstest)")
     args = ap.parse_args()
 
     clips = {Path(a).stem: str(Path(a).resolve()) for a in args.audio}
@@ -50,20 +52,26 @@ def main():
     sys.modules["musetalk.utils.preprocessing"] = mp_preprocessing
 
     # MIOpens batchnorm ger miopenStatusUnknownError på gfx1151; ansiktsparsern körs med PyTorchs egna kärnor.
+    # Behövs bara på AMD (ROCm); på NVIDIA får cuDNN köra som vanligt.
     import torch
-    from musetalk.utils.face_parsing import FaceParsing
-    call = FaceParsing.__call__
+    if torch.version.hip:
+        from musetalk.utils.face_parsing import FaceParsing
+        call = FaceParsing.__call__
 
-    def call_without_miopen(self, *a, **kw):
-        with torch.backends.cudnn.flags(enabled=False):
-            return call(self, *a, **kw)
-    FaceParsing.__call__ = call_without_miopen
+        def call_without_miopen(self, *a, **kw):
+            with torch.backends.cudnn.flags(enabled=False):
+                return call(self, *a, **kw)
+        FaceParsing.__call__ = call_without_miopen
+    else:
+        torch.backends.cudnn.benchmark = True
     builtins.input = lambda prompt="": (print(prompt, "y"), "y")[1]  # förbered om utan att fråga
 
     sys.argv = ["realtime_inference.py", "--version", "v15",
                 "--unet_model_path", "models/musetalkV15/unet.pth",
                 "--unet_config", "models/musetalkV15/musetalk.json",
                 "--inference_config", str(cfg), "--batch_size", str(args.batch_size)]
+    if args.skip_save:
+        sys.argv.append("--skip_save_images")
     runpy.run_path("scripts/realtime_inference.py", run_name="__main__")
 
 

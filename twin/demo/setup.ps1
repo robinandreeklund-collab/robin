@@ -1,15 +1,26 @@
-# Sätter upp demon på Z13:an (AMD Ryzen AI Max, Radeon 8060S / gfx1151), Windows.
-# Kräver: Python 3.11 (py-launchern), git, ffmpeg (winget install Gyan.FFmpeg), ca 5 GB disk.
+# Sätter upp demon på Windows. Känner av grafikkortet:
+#   - NVIDIA (RTX 5090, Blackwell/sm_120): PyTorch med CUDA 12.8
+#   - annars Z13:an (AMD Ryzen AI Max, Radeon 8060S / gfx1151): PyTorch från AMD:s TheRock-byggen
+# Kräver: Python 3.11 eller 3.12 (py-launchern), git, ffmpeg (winget install Gyan.FFmpeg), ca 5 GB disk.
 # Kör i twin\demo:  powershell -ExecutionPolicy Bypass -File setup.ps1
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $py = '.venv\Scripts\python.exe'
+$nvidia = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
 
-if (-not (Test-Path $py)) { py -3.11 -m venv .venv }
+if (-not (Test-Path $py)) {
+  $ver = if ((py -0 2>&1) -match '3\.11') { '3.11' } else { '3.12' }
+  py "-$ver" -m venv .venv
+}
 & $py -m pip install --upgrade pip
 
-# PyTorch för gfx1151 från AMD:s TheRock-byggen (vanliga ROCm-hjul stöder inte kortet).
-& $py -m pip install --index-url https://rocm.nightlies.amd.com/v2/gfx1151/ torch torchvision torchaudio
+if ($nvidia) {
+  # cu128-hjulen har kärnor för sm_120 (RTX 50-serien).
+  & $py -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision torchaudio
+} else {
+  # PyTorch för gfx1151 från AMD:s TheRock-byggen (vanliga ROCm-hjul stöder inte kortet).
+  & $py -m pip install --index-url https://rocm.nightlies.amd.com/v2/gfx1151/ torch torchvision torchaudio
+}
 
 # MuseTalks beroenden utom mmpose/mmcv/tensorflow (ersatta av MediaPipe i mp_preprocessing.py).
 & $py -m pip install "diffusers==0.30.2" "accelerate>=0.28" "transformers==4.39.2" "huggingface_hub==0.30.2" `
@@ -19,7 +30,7 @@ if (-not (Test-Path MuseTalk)) { git clone --depth 1 https://github.com/TMElyral
 
 # Vikterna för inferens (DWPose och SyncNet behövs inte).
 Push-Location MuseTalk
-& $py -c @"
+& ..\$py -c @"
 from huggingface_hub import hf_hub_download as d
 M = 'models'
 for f in ['musetalkV15/musetalk.json', 'musetalkV15/unet.pth']: d('TMElyralab/MuseTalk', f, local_dir=M)
@@ -43,4 +54,4 @@ if (-not (Test-Path $task)) {
   curl.exe -sSL https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task -o $task
 }
 
-& $py -c "import torch; print('GPU:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"
+& $py -c "import torch; print('GPU:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '', torch.version.cuda or torch.version.hip)"
