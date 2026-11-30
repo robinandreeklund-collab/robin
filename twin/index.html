@@ -242,7 +242,8 @@ function deform(t, dt) {
   if (browUp > 0.01) for (let i = 0; i < N; i++) if (wBrow[i] > 0.01) py[i] -= wBrow[i] * browUp;
 
   // --- mun: käke, bredd, leende ---
-  const jaw = S.open * F.h * 0.065;
+  // Utan riktiga tänder (leendefoto) öppnas munnen mindre, så att munhålan inte blir ett stort mörkt hål.
+  const jaw = S.open * F.h * (teethTex ? 0.065 : 0.045);
   const wid = S.width * F.mouthHalf * 0.10 + S.smile * F.mouthHalf * 0.06 - S.open * F.mouthHalf * 0.06;
   const lift = S.smile * F.h * 0.012;
   for (let i = 0; i < N; i++) {
@@ -339,7 +340,8 @@ function render() {
   const openPx = (py[I.innerLower[5]] - py[I.innerUpper[5]]) - (ry[I.innerLower[5]] - ry[I.innerUpper[5]]);
   gl.enable(gl.STENCIL_TEST);
   gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
-  drawPoly(fan, [0.07, 0.025, 0.03], [0.13, 0.045, 0.05], [mcx, mcy], [F.mouthHalf, Math.max(openPx, 2)]);
+  drawPoly(fan, teethTex ? [0.07, 0.025, 0.03] : [0.24, 0.09, 0.09], teethTex ? [0.13, 0.045, 0.05] : [0.12, 0.04, 0.045],
+           [mcx, mcy], [F.mouthHalf, Math.max(openPx, 2)]);
   if (openPx > 2) {
     // tänder: dina egna tänder (utklippta ur ett leende foto), fästa vid överläppen
     gl.stencilFunc(gl.EQUAL, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
@@ -362,6 +364,15 @@ function render() {
       gl.bindBuffer(gl.ARRAY_BUFFER, teethUV); a = gl.getAttribLocation(pTeeth, 'aUV'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, pos.length / 2);
       gl.disable(gl.BLEND);
+    } else {
+      // Inget leendefoto: enkla övre tänder som ett ljust band under överläppen, mörkare mot mungiporna.
+      const th = Math.min(openPx * 0.45, F.h * 0.022), band = [];
+      for (let k = 0; k < up.length - 1; k++) {
+        const i = up[k], j = up[k+1];
+        const fi = Math.sin(Math.PI * k / (up.length - 1)), fj = Math.sin(Math.PI * (k+1) / (up.length - 1));
+        band.push(px[i], py[i], px[j], py[j], px[i], py[i] + th * fi, px[j], py[j], px[j], py[j] + th * fj, px[i], py[i] + th * fi);
+      }
+      drawPoly(band, [0.88, 0.85, 0.80], [0.30, 0.22, 0.21], [mcx, mcy - openPx * 0.3], [F.mouthHalf * 0.95, F.h]);
     }
   }
   gl.disable(gl.STENCIL_TEST);
