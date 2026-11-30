@@ -9,7 +9,9 @@
   html, body { margin: 0; height: 100%; background: #e9e7e2; overflow: hidden;
     font: 15px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; }
   video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; object-position: 50% 30%; background: #e9e7e2; }
-  #talk { opacity: 0; }
+  #talk, #rt { opacity: 0; }
+  #rt { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; object-position: 50% 30%; }
+  #rt.on { opacity: 1; }
   #talk.on { opacity: 1; }
   #tag { position: fixed; padding: 4px 10px; border-radius: 999px; background: var(--pill); color: #fff; opacity: .75; }
 </style>
@@ -50,7 +52,62 @@
       talk.play().catch(() => stop());
     });
   }
-  window.__twin = { play, stop, frame, ensureCtx() { idle.play().catch(() => {}); } };
+  // ---- realtid: ljudbitar via WebAudio, bildrutor på en canvas, synkade mot ljudklockan ----
+  const cv = document.createElement('canvas'); cv.id = 'rt'; document.body.insertBefore(cv, talk.nextSibling);
+  const g2 = cv.getContext('2d');
+  let actx = null, frames = [], tNext = 0, active = false, endResume = null, doneCb = null, chain = Promise.resolve(), shown = false;
+  const b64bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const sources = [];
+
+  function freeze() { idle.pause(); return frame(); }  // tänker: stå still så att talet börjar på samma bildruta
+  function rtPush(ev) {
+    chain = chain.then(async () => {
+      actx = actx || new AudioContext(); if (actx.state !== 'running') await actx.resume();
+      if (!active) { active = true; endResume = null; frames = []; shown = false; tNext = actx.currentTime + 0.25; }  // liten buffert mot hack i början
+      const start = Math.max(tNext, actx.currentTime + 0.03);
+      let dur = ev.frames.length / FPS;
+      if (ev.audio) {
+        const b = b64bytes(ev.audio), n = b.length / 2, dv = new DataView(b.buffer), buf = actx.createBuffer(1, n, ev.sr);
+        const ch = buf.getChannelData(0); for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+        const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination); src.start(start);
+        sources.push(src); src.onended = () => sources.splice(sources.indexOf(src), 1);
+        dur = n / ev.sr;
+      }
+      const step = ev.frames.length ? dur / ev.frames.length : 0;
+      const bmps = await Promise.all(ev.frames.map(f => createImageBitmap(new Blob([b64bytes(f)], { type: 'image/jpeg' }))));
+      bmps.forEach((bmp, k) => frames.push({ t: start + k * step, bmp }));
+      tNext = start + dur;
+    });
+    return chain;
+  }
+  function rtEnd(resume) { chain = chain.then(() => { endResume = resume; }); }
+  function rtDone() { return new Promise(r => { doneCb = r; if (!active) { doneCb = null; r(); } }); }
+  function rtStop() {
+    sources.splice(0).forEach(s => { try { s.stop(); } catch (e) {} });
+    frames = []; active = false; endResume = null; cv.classList.remove('on'); shown = false; idle.play().catch(() => {});
+    if (doneCb) { const d = doneCb; doneCb = null; d(); }
+  }
+  (function loop() {
+    if (active && actx) {
+      const now = actx.currentTime;
+      let f = null; while (frames.length && frames[0].t <= now) { f = frames.shift(); }
+      if (f) {
+        if (cv.width !== f.bmp.width) { cv.width = f.bmp.width; cv.height = f.bmp.height; }
+        g2.drawImage(f.bmp, 0, 0); f.bmp.close();
+        if (!shown) { shown = true; cv.classList.add('on'); idle.pause(); }
+      }
+      if (endResume !== null && !frames.length && now >= tNext) {  // klart: tillbaka till tomgången på rätt bildruta
+        idle.currentTime = (endResume % FRAMES) / FPS; idle.play().catch(() => {});
+        active = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => { cv.classList.remove('on'); shown = false;
+          if (doneCb) { const d = doneCb; doneCb = null; d(); } }));
+      }
+    }
+    requestAnimationFrame(loop);
+  })();
+
+  window.__twin = { play, stop() { stop(); rtStop(); }, frame, freeze, ensureCtx() { idle.play().catch(() => {}); actx = actx || new AudioContext(); actx.resume(); },
+    rt: { push: rtPush, end: rtEnd, done: rtDone, active: () => active } };
   addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
 })();
 </script>

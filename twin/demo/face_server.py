@@ -37,7 +37,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 MUSETALK = HERE / "MuseTalk"
 FPS = 25
-BATCH = 8  # lägre minnestopp; kortet delas med Qwen, rösten och Whisper
+BATCH = 16  # (8 behövdes med Qwen 27B; med 9B finns plats)
 
 
 def load(video: str, name: str):
@@ -125,9 +125,8 @@ class Face:
         import torch
         while True:
             self.jobs.get()()
-            # Lämna tillbaka PyTorchs reservminne: LM Studio (Qwen) och rösten delar samma 32 GB, och när kortet
-            # är nästan fullt flyttar Windows ut delar av Qwen till vanligt RAM, vilket gjorde svaren 5 gånger långsammare.
-            torch.cuda.empty_cache()
+            # (Med Qwen 27B behövdes torch.cuda.empty_cache() här för att inte tränga ut Qwen ur grafikminnet. Med
+            # 9B finns plats, och rensningen gjorde varje ljudbit i realtidsläget långsammare.)
 
     def _run(self, fn, *args):
         done, box = threading.Event(), {}
@@ -235,6 +234,66 @@ class Face:
             out.unlink(missing_ok=True)
 
 
+# ---------------- realtid: bilder per ljudbit (strömmande) ----------------
+# En "session" per svar. Ljudet kommer i bitar (PCM16, 24 kHz, från den strömmande rösten). För varje bit räknas
+# bara de nya bildrutorna fram (25 per sekund ljud), med 1 s ljudkontext bakåt för whisper-funktionerna, och
+# skickas tillbaka som JPEG direkt: ingen mp4-kodning och ingen väntan på hela meningen.
+SESSIONS: dict[str, dict] = {}
+from concurrent.futures import ThreadPoolExecutor
+POOL = ThreadPoolExecutor(max_workers=8)
+CTX_FRAMES = 25          # ljudkontext bakåt (1 s) vid beräkning av whisper-funktioner för en bit
+JPEG_WIDTH = 768         # bildbredd i strömmen (mindre data över nätet; webbläsaren skalar upp)
+
+
+def _stream_chunk(face: "Face", sess: dict, final: bool) -> list[bytes]:
+    import cv2
+    import torch
+    g, a, tl = face.g, face.avatar, sess["tl"]
+    due = (sess["samples24"] + (959 if final else 0)) // 960 - sess["frames_out"]
+    frames = []
+    if due > 0:
+        f0 = sess["frames_out"]
+        ws = max(0, f0 - CTX_FRAMES)
+        audio = sess["buf16"][ws * 640:(f0 + due) * 640]  # 640 prov per bildruta vid 16 kHz
+        feats = g["audio_processor"].feature_extractor(audio, return_tensors="pt", sampling_rate=16000).input_features
+        prompts = g["audio_processor"].get_whisper_chunk(
+            [feats.to(dtype=g["weight_dtype"])], g["device"], g["weight_dtype"], g["whisper"], len(audio), fps=FPS,
+            audio_padding_length_left=2, audio_padding_length_right=2)
+        prompts = prompts[f0 - ws:f0 - ws + due]
+        due = len(prompts)
+        order = tl.take(due)
+        lat = torch.cat([a.input_latent_list_cycle[i] for i in order], dim=0)
+        with torch.no_grad():
+            for b in range(0, due, BATCH):
+                wb, lb = prompts[b:b + BATCH], lat[b:b + BATCH]
+                bs = lb.shape[0]
+                if bs < BATCH:  # samma form varje gång (cuDNN)
+                    wb = torch.cat([wb, wb[-1:].expand(BATCH - bs, *wb.shape[1:])])
+                    lb = torch.cat([lb, lb[-1:].expand(BATCH - bs, *lb.shape[1:])])
+                feat = g["pe"](wb.to(g["device"]))
+                pred = g["unet"].model(lb.to(device=g["device"], dtype=g["unet"].model.dtype), g["timesteps"],
+                                       encoder_hidden_states=feat).sample
+                recon = g["vae"].decode_latents(pred.to(dtype=g["vae"].vae.dtype))[:bs]
+                for k, res in enumerate(recon):
+                    frames.append((order[b + k], res))
+        sess["frames_out"] += due
+    if final:  # gör klart en gest som inte hann bli färdig medan tvillingen pratade (utan munrörelse)
+        while tl.busy():
+            frames.append((tl.next(), None))
+
+    def finish(item):  # sammanfogning med originalbilden + JPEG, på processorn (parallellt, cv2 släpper GIL)
+        idx, res = item
+        f = a.frame_list_cycle[idx]
+        if res is not None:
+            x1, y1, x2, y2 = a.coord_list_cycle[idx]
+            res = cv2.resize(res.astype(np.uint8), (x2 - x1, y2 - y1))
+            f = g["get_image_blending"](f.copy(), res, [x1, y1, x2, y2], a.mask_list_cycle[idx], a.mask_coords_list_cycle[idx])
+        h, w = f.shape[:2]
+        small = cv2.resize(f, (JPEG_WIDTH, int(h * JPEG_WIDTH / w) // 2 * 2), interpolation=cv2.INTER_AREA)
+        return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 82])[1].tobytes()
+    return list(POOL.map(finish, frames))
+
+
 FACE: Face | None = None
 
 
@@ -251,6 +310,40 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _stream(self, u):
+        """POST /stream?sid=S&state=..&add=G&final=0|1  kropp: PCM16LE 24 kHz mono (en ljudbit, kan vara tom).
+        Svar: bildrutor som [4 byte antal] + ([4 byte längd] + JPEG)*, och X-State/X-Resume/X-Frames."""
+        import struct
+        from scipy.signal import resample_poly
+        q = parse_qs(u.query)
+        sid, final = q["sid"][0], q.get("final", ["0"])[0] == "1"
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        sess = SESSIONS.get(sid)
+        if sess is None:  # ny session: tidslinjen fortsätter där webbläsarens tomgångsloop är
+            raw = q.get("state", ["0"])[0]
+            state = json.loads(raw) if raw.startswith("{") else {"c": int(raw)}
+            sess = SESSIONS[sid] = {"tl": Timeline(FACE.manifest, state), "buf16": np.zeros(0, np.float32),
+                                    "samples24": 0, "frames_out": 0, "t": time.time()}
+        if (add := q.get("add", [None])[0]) and add in FACE.manifest["gestures"]:
+            sess["tl"].p.append(add)
+        if body:
+            pcm = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768
+            sess["buf16"] = np.concatenate([sess["buf16"], resample_poly(pcm, 2, 3).astype(np.float32)])
+            sess["samples24"] += len(pcm)
+        t0 = time.perf_counter()
+        jpgs = FACE._run(_stream_chunk, FACE, sess, final)
+        tl = sess["tl"]
+        if final:
+            SESSIONS.pop(sid, None)
+        for k in [k for k, s in SESSIONS.items() if time.time() - s["t"] > 300]:  # städa övergivna
+            SESSIONS.pop(k, None)
+        if jpgs:
+            print(f"ström {sid[:6]}: {len(jpgs)} bilder på {time.perf_counter() - t0:.2f} s"
+                  + (f", gest {tl.g}" if tl.g else ""), flush=True)
+        data = struct.pack("<I", len(jpgs)) + b"".join(struct.pack("<I", len(j)) + j for j in jpgs)
+        self._send(200, data, "application/octet-stream",
+                   {"X-State": json.dumps(tl.state()), "X-Resume": str(tl.c), "X-Frames": str(len(jpgs))})
+
     def do_GET(self):
         p = urlparse(self.path).path
         if p == "/idle.mp4":
@@ -263,6 +356,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == "/stream":
+            return self._stream(u)
         if u.path != "/render":
             return self._send(404, b"", "text/plain")
         q = parse_qs(u.query)

@@ -22,6 +22,8 @@ HERE = Path(__file__).resolve().parent
 TTS = None
 REF = str(HERE / "ljud" / "referens_18s.wav")
 JOBS: "queue.Queue" = queue.Queue()
+STREAMER = None                 # StreamTTS, skapas vid start
+STREAM_LOCK = threading.Lock()
 
 
 def worker():
@@ -165,6 +167,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/say_stream":  # strömmande röst: [4 byte längd] + PCM16LE 24 kHz, bit för bit
+            import struct
+            import numpy as np
+            text = body.decode("utf-8").strip()
+            if text.endswith((",", ";")):
+                text = text[:-1] + "."
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.end_headers()
+            st = {}
+            with STREAM_LOCK:  # en röst i taget
+                for chunk in STREAMER.stream(text, stats=st):
+                    pcm = (np.clip(chunk, -1, 1) * 32767).astype("<i2").tobytes()
+                    try:
+                        self.wfile.write(struct.pack("<I", len(pcm)) + pcm)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+            print(f"röst (ström): första {st.get('first', 0):.2f} s, {st.get('audio', 0):.1f} s ljud på "
+                  f"{st.get('total', 0):.2f} s: {text[:50]}", flush=True)
+            return
         if self.path == "/identify_face":  # jpeg -> {"face": bool, "robin": likhet, "is_robin": bool}
             e = gpu(lambda: _face_embedding(body))
             name, s = _best_face(e) if e is not None else (None, 0.0)
@@ -200,6 +223,11 @@ def main():
     threading.Thread(target=worker, daemon=True).start()
     for _ in range(2):  # uppvärmning
         say("Hej, nu är jag igång.")
+    global STREAMER
+    from stream_tts import StreamTTS
+    STREAMER = StreamTTS(TTS, REF)  # strömmande röst (stream_tts.py), samma modell
+    for _ in STREAMER.stream("Hej, nu är jag igång."):
+        pass
     gpu(enroll_from_disk)
     print(f"Röstserver: http://127.0.0.1:{args.port}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

@@ -101,10 +101,42 @@
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     sub.textContent = ''; setStatus('thinking', 'Tänker');
     if (typeof proactiveStreak !== 'undefined') { proactiveStreak = 0; lastActivity = Date.now(); }  // Robin pratade
-    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, vem: speaker || seen || vem, frame: twin().frame ? twin().frame() : null }) });
-    await readStream(res, myGen);
+    await ask({ text, vem: speaker || seen || vem }, myGen);
     busy = false; if (!playing && myGen === gen) idleStatus();
     if (typeof refreshProgress === 'function') refreshProgress();
+  }
+
+  // Fråga tvillingen. Med strömmande ansikte (live.html har twin().rt): realtidsvägen /api/rt, där ljud och
+  // bildrutor kommer i små paket och spelas upp direkt. Annars den gamla vägen med hela klipp (/api/chat).
+  async function ask(body, myGen) {
+    const t = twin();
+    if (t.rt) {
+      body.frame = t.freeze ? t.freeze() : (t.frame ? t.frame() : null);
+      const res = await fetch('/api/rt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', started = false;
+      for (;;) {
+        const { value, done } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true }); let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line) continue;
+          const ev = JSON.parse(line); if (myGen !== gen) continue;
+          if (ev.type === 'av') {
+            if (!started) { started = true; playing = true; setStatus('speaking', 'Pratar'); }
+            if (ev.text) sub.textContent = ev.text;
+            t.rt.push(ev);
+          } else if (ev.type === 'end') t.rt.end(ev.resume);
+          else if (ev.type === 'tool') chip(ev.label, ev.args);
+          else if (ev.type === 'error') sub.textContent = '⚠️ ' + ev.message;
+          else if (ev.type === 'done' && ev.marks) console.log('rt', ev.marks);
+        }
+      }
+      if (started && myGen === gen) { busy = false; await t.rt.done(); playing = false; lastPlayEnd = Date.now(); }
+      if (!started) t.ensureCtx && t.ensureCtx();
+      return;
+    }
+    body.frame = t.frame ? t.frame() : null;
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    await readStream(res, myGen);
   }
 
   async function readStream(res, myGen) {  // ndjson: ljud/video-klipp, verktygskort, fel
@@ -250,9 +282,7 @@
   }, 1000);
   async function sendProactive() {
     interrupt(); const myGen = gen; busy = true; setStatus('thinking', 'Funderar på en fråga');
-    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: '', proaktiv: true, vem: 'robin', frame: twin().frame ? twin().frame() : null }) });
-    await readStream(res, myGen);
+    await ask({ text: '', proaktiv: true, vem: 'robin' }, myGen);
     busy = false; if (!playing && myGen === gen) idleStatus(); refreshProgress();
   }
 

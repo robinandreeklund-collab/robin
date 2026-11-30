@@ -312,11 +312,140 @@ class Handler(BaseHTTPRequestHandler):
             frame = req.get("frame")
             ev, _ = speak_media(req.get("text", ""), None if frame is None else {"c": frame})
             return self._send(200, json.dumps(ev, ensure_ascii=False).encode("utf-8"), "application/json")
+        if url.path == "/api/rt":  # realtidsvägen: strömmande hjärna -> röst -> ansikte -> webbläsare
+            req = json.loads(body or b"{}")
+            return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")))
         if url.path == "/api/chat":
             req = json.loads(body or b"{}")
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
                               req.get("frame"), bool(req.get("proaktiv")))
         self._send(404, b"", "text/plain")
+
+    def _rt(self, text: str, who: str, frame: int | None, proactive: bool):
+        """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
+        (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
+        och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
+        import base64
+        import http.client
+        import queue
+        import struct
+        import urllib.parse
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        lock_out = threading.Lock()
+        t0 = time.perf_counter()
+        marks = {}
+
+        def emit(obj):
+            with lock_out:
+                self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                self.wfile.flush()
+
+        sid = uuid.uuid4().hex
+        state = {"c": int(frame or 0)}
+        gestures: list[str] = []
+        text_q: "queue.Queue[str | None]" = queue.Queue()
+        pcm_q: "queue.Queue[tuple[bytes, str | None] | None]" = queue.Queue()
+
+        def recv_exact(r, n):
+            b = b""
+            while len(b) < n:
+                part = r.read(n - len(b))
+                if not part:
+                    return None
+                b += part
+            return b
+
+        def voice_worker():  # text -> ljudbitar (strömmande röst)
+            vu = urllib.parse.urlparse(VOICE_URL)
+            while (piece := text_q.get()) is not None:
+                conn = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
+                conn.request("POST", "/say_stream", piece.encode("utf-8"))
+                r = conn.getresponse()
+                first = True
+                while (hdr := recv_exact(r, 4)) is not None:
+                    pcm = recv_exact(r, struct.unpack("<I", hdr)[0])
+                    if pcm is None:
+                        break
+                    marks.setdefault("first_audio", time.perf_counter() - t0)
+                    pcm_q.put((pcm, piece if first else None))
+                    first = False
+                conn.close()
+            pcm_q.put(None)
+
+        def face_call(pcm: bytes, final: bool):
+            fu = urllib.parse.urlparse(FACE_URL)
+            q = {"sid": sid, "state": json.dumps(state), "final": "1" if final else "0"}
+            if gestures:
+                q["add"] = gestures.pop(0)
+            conn = http.client.HTTPConnection(fu.hostname, fu.port, timeout=60)
+            conn.request("POST", "/stream?" + urllib.parse.urlencode(q), pcm)
+            r = conn.getresponse()
+            data, resume = r.read(), r.getheader("X-Resume")
+            conn.close()
+            n = struct.unpack_from("<I", data, 0)[0]
+            frames, off = [], 4
+            for _ in range(n):
+                ln = struct.unpack_from("<I", data, off)[0]
+                frames.append(base64.b64encode(data[off + 4:off + 4 + ln]).decode())
+                off += 4 + ln
+            return frames, resume
+
+        def face_worker():  # ljudbit -> bildrutor -> webbläsaren
+            resume = None
+            while (item := pcm_q.get()) is not None:
+                pcm, piece = item
+                frames, resume = face_call(pcm, False)
+                marks.setdefault("first_av", time.perf_counter() - t0)
+                emit({"type": "av", "audio": base64.b64encode(pcm).decode(), "sr": 24000, "frames": frames,
+                      **({"text": piece} if piece else {})})
+            frames, resume = face_call(b"", True)  # sista bildrutorna och eventuell gest som ska bli klar
+            if frames:
+                emit({"type": "av", "audio": "", "sr": 24000, "frames": frames})
+            emit({"type": "end", "resume": int(resume or 0)})
+
+        workers = [threading.Thread(target=voice_worker, daemon=True), threading.Thread(target=face_worker, daemon=True)]
+        for w in workers:
+            w.start()
+
+        # Hjärnan: dela svaret i fraser. Första frasen så tidigt som möjligt (efter 2-3 ord eller ett skiljetecken),
+        # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
+        twin, lock = twin_for(who)
+        buf, sent_first, full = "", False, []
+        try:
+            with lock:
+                for part in twin.reply(text, on_tool=lambda n, a, r: (
+                        gestures.append(json.loads(a or "{}").get("namn")) if n == "rorelse" else None,
+                        PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())
+                        if n == "be_om_rostprov" else None,
+                        emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
+                        proactive=proactive):
+                    marks.setdefault("first_token", time.perf_counter() - t0)
+                    buf += part
+                    full.append(part)
+                    emit({"type": "text", "delta": part})
+                    if not sent_first:
+                        m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){3}\S+)\s", buf)
+                        if m:
+                            text_q.put(m.group(1).strip())
+                            buf, sent_first = buf[m.end():], True
+                    while (m := SENTENCE_END.match(buf)) and len(m.group(1)) > 3:
+                        text_q.put(m.group(1).strip())
+                        buf = buf[m.end():]
+                if buf.strip() and re.search(r"\w", buf):
+                    text_q.put(buf.strip())
+            text_q.put(None)
+            for w in workers:
+                w.join()
+            emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()}})
+            print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
+        except (BrokenPipeError, ConnectionResetError):
+            text_q.put(None)
+        except Exception as e:
+            text_q.put(None)
+            emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
 
     def _chat(self, text: str, who: str, frame: int | None = None, proactive: bool = False):
         self.send_response(200)

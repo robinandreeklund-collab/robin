@@ -92,7 +92,7 @@ class StreamTTS:
     def stream(self, text: str, first: int = 10, every: int = 25, stats: dict | None = None):
         """Ger ljudbitar (float32, 24 kHz) så fort de finns. stats fylls med tider om den skickas in."""
         t0 = time.perf_counter()
-        tokens, emitted, prev_tail, next_at = [], 0, None, first
+        tokens, emitted, prev_tail, next_at, n_chunks = [], 0, None, first, 0
         max_tokens = int(len(text) * 25 / 11) + 40  # tak: aldrig mycket längre än texten tar att säga
 
         def emit(wav, final):
@@ -145,7 +145,10 @@ class StreamTTS:
                 tokens.append(t2)
             if not done and len(tokens) >= next_at:
                 piece = window_decode(final=False)
-                next_at = len(tokens) + every
+                # Bitarna växer gradvis (10, 15, sedan 25 polletter; 40 gav inte kortare uppehåll): kort första bit för snabb start, sedan hinner
+                # resten av kedjan (ansiktet) ikapp utan uppehåll.
+                n_chunks += 1
+                next_at = len(tokens) + (15 if n_chunks == 1 else 25 if n_chunks == 2 else every)
                 if piece is not None:
                     if stats is not None and "first" not in stats:
                         stats["first"] = time.perf_counter() - t0
