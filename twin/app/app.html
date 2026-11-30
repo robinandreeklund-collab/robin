@@ -60,7 +60,7 @@
     if (playing) return; playing = true;
     while (queue.length && myGen === gen) {
       const item = queue.shift();
-      sub.textContent = item.text; setStatus('speaking', 'Pratar');
+      if (item.text) sub.textContent = item.text; setStatus('speaking', 'Pratar');
       await twin().play(item.url, item);
     }
     playing = false;
@@ -72,6 +72,7 @@
     const c = document.createElement('div'); c.className = 'chip';
     let detail = '';
     if (args.varor) detail = args.varor.join(', ');
+    else if (args.namn) detail = args.namn.replace('_', ' ').replace('hoger', 'höger').replace('vanster', 'vänster');
     else if (args.text && args.nar) detail = `${args.text} · ${args.nar.replace('T', ' kl. ')}`;
     else if (args.text) detail = args.text;
     c.innerHTML = `${label}${detail ? '<small></small>' : ''}`;

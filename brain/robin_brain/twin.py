@@ -31,7 +31,9 @@ class Twin:
         self.con = db.connect()
         self.memory = Memory(self.con, self.client)
         self.tools = ToolRunner(self.con, self.memory, self.listener, self.is_owner)
-        self.persona = (config.ROOT / "persona.md").read_text(encoding="utf-8")
+        # Den riktiga personan ligger i data/ (gitignorerad: familj och vänner). Mallen i repot är reserv.
+        real = config.DATA / "persona.md"
+        self.persona = (real if real.exists() else config.ROOT / "persona.md").read_text(encoding="utf-8")
 
     def _system_prompt(self, memories: list[dict]) -> str:
         who = ("Du pratar med Robin själv, din ägare. Han får se och ändra allt."
@@ -54,6 +56,8 @@ class Twin:
             "i följd. Prata inte om verktygen, säg bara vad som är gjort. Säg aldrig att du har gjort något som du "
             "inte har gjort med ett verktyg.\n"
             "- Hitta inte på minnen. Vet du inte, säg det.\n"
+            "- Du syns som video. Ber någon dig titta åt ett håll, nicka eller skaka på huvudet, gör det med "
+            "verktyget rorelse och svara kort, till exempel 'Så här?'. Höger och vänster är din egen.\n"
         )
 
     def _history(self) -> list[dict]:

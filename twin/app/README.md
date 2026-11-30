@@ -50,3 +50,22 @@ twin\demo\.venv\Scripts\python.exe twin\demo\face_server.py   # port 8791, ca 1 
 - Tal: varje mening blir ett MuseTalk-klipp (h264 + ljud) som börjar på samma bildruta som tomgångsloopen, så att huvudet inte hoppar.
 - Uppmätt: ca 35 bilder/s (snabbare än realtid), t.ex. 7,8 s video på 5,5 s. Första klippet efter start tar längre tid
   medan cuDNN provar ut kärnor, därför värms servern upp vid start. Allt GPU-arbete körs i en tråd (se `face_server.py`).
+
+## Styrning: gester (sedan 2026-11-30)
+Tvillingen kan titta höger/vänster/upp/ner, luta huvudet, nicka och skaka på huvudet. Hjärnan har verktyget
+`rorelse`, så "kan du titta till höger?" ger både ett svar och rörelsen. Höger/vänster är Robins egen.
+
+- `twin/demo/motion_bank.py` renderar en **rörelsebank** från selfien med LivePortrait (ca 45 s): tomgång byggd av
+  korta mjuka rörelser (0,9–1,7 s) som alla börjar och slutar i fotots pose, följd av gesterna (som också börjar och
+  slutar där). Tecknet på yaw är kalibrerat med `--kalibrera`.
+- `face_server.py` håller en **tidslinje**: tomgången loopar, och en begärd gest hakas in vid nästa neutrala punkt
+  (inom ca 1 s). Läget (`X-State`) följer med från klipp till klipp. Hinner inte gesten bli klar medan tvillingen
+  pratar, kommer ett stumt klipp efter.
+- Gör om banken (t.ex. nytt foto eller fler gester): kör `motion_bank.py`, radera
+  `twin/demo/MuseTalk/results/v15/avatars/robin_bank` och starta om ansiktsservern (förbereder igen, ca 3 min).
+
+Nästa steg mot helt fri styrning: rendera LivePortrait-poser live per bildruta i stället för en förrenderad bank.
+
+## Persona
+`brain/data/persona.md` (gitignorerad) är version 1, byggd från Robins två självpresentationer i Pocket
+2026-11-30. Finns den används den i stället för mallen `brain/persona.md`.

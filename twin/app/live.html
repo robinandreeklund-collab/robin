@@ -42,7 +42,7 @@
       talk.src = url;
       talk.onplaying = () => { talk.classList.add('on'); idle.pause(); };
       talk.onended = talk.onerror = () => {
-        const end = (item.start + item.frames) % FRAMES;
+        const end = (item.resume ?? (item.start + item.frames)) % FRAMES;
         idle.currentTime = end / FPS; idle.play();
         // Vänta en bildruta så att tomgångsvideon hunnit visa rätt bild innan klippet döljs.
         requestAnimationFrame(() => requestAnimationFrame(stop));

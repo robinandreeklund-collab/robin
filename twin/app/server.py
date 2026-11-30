@@ -108,24 +108,49 @@ def face_info() -> dict | None:
         return None
 
 
-def speak_media(text: str, start: int | None) -> tuple[dict, int | None]:
-    """Text -> röst, och om ansiktsservern kör och start är angiven: ett videoklipp av Robin som säger det.
-    Returnerar händelsen till webbläsaren och var nästa klipp ska börja."""
+def _face_post(state, add=None, wav=b""):
+    import urllib.parse
     import urllib.request
+    q = {"state": json.dumps(state)}
+    if add:
+        q["add"] = add
+    req = urllib.request.Request(f"{FACE_URL}/render?{urllib.parse.urlencode(q)}", data=wav or b"",
+                                 headers={"Content-Type": "audio/wav"}, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.status, r.read(), json.loads(r.headers["X-State"]), r.headers.get("X-Resume")
+
+
+def speak_media(text: str, state: dict | None, add: str | None = None) -> tuple[dict, dict | None]:
+    """Text -> röst, och om ansiktsservern kör (state är satt): ett videoklipp av Robin som säger det, med
+    gesten `add` inlagd så snart det går. Returnerar händelsen till webbläsaren och tidslinjens nya läge."""
     wav = VOICE.say(text)
     key = uuid.uuid4().hex
-    if start is not None:
+    if state is not None:
         try:
-            req = urllib.request.Request(f"{FACE_URL}/render?start={start}", data=wav,
-                                         headers={"Content-Type": "audio/wav"}, method="POST")
-            with urllib.request.urlopen(req, timeout=60) as r:
-                frames = int(r.headers["X-Frames"])
-                MEDIA[key] = (r.read(), "video/mp4")
-            return {"type": "video", "url": f"/media/{key}", "text": text, "start": start, "frames": frames}, start + frames
+            _, mp4, state, resume = _face_post(state, add, wav)
+            MEDIA[key] = (mp4, "video/mp4")
+            return {"type": "video", "url": f"/media/{key}", "text": text, "resume": int(resume)}, state
         except Exception as e:
             print("ansiktsservern svarade inte:", e, flush=True)
     MEDIA[key] = (wav, "audio/wav")
-    return {"type": "audio", "url": f"/media/{key}", "text": text}, start
+    return {"type": "audio", "url": f"/media/{key}", "text": text}, state
+
+
+def finish_gestures(state: dict | None, add: str | None = None) -> dict | None:
+    """Stumt klipp som gör klart en gest som inte hann bli färdig medan tvillingen pratade."""
+    if state is None or not (add or state.get("g") or state.get("p")):
+        return None
+    try:
+        status, mp4, _, resume = _face_post(state, add)
+        if status == 204:
+            return None
+        key = uuid.uuid4().hex
+        MEDIA[key] = (mp4, "video/mp4")
+        return {"type": "video", "url": f"/media/{key}", "text": "", "resume": int(resume)}
+    except Exception as e:
+        print("ansiktsservern svarade inte:", e, flush=True)
+        return None
+
 MEDIA: dict[str, tuple[bytes, str]] = {}  # ljud/video per mening, hämtas en gång
 TWINS: dict[str, tuple[Twin, threading.Lock]] = {}
 TWINS_LOCK = threading.Lock()
@@ -143,6 +168,7 @@ TOOL_LABELS = {
     "lagg_till_inkop": "🛒 La till på inköpslistan", "visa_inkopslista": "🛒 Tittade på inköpslistan",
     "bocka_av_inkop": "✅ Bockade av", "skapa_paminnelse": "⏰ Skapade en påminnelse",
     "visa_paminnelser": "⏰ Tittade på påminnelserna", "kom_ihag": "🧠 Kommer ihåg", "glom_minne": "🗑️ Glömde ett minne",
+    "rorelse": "🙂 Rörelse",
 }
 
 
@@ -209,7 +235,8 @@ class Handler(BaseHTTPRequestHandler):
                                               ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/say":  # fast fras (hälsningen), utan att gå via hjärnan
             req = json.loads(body or b"{}")
-            ev, _ = speak_media(req.get("text", ""), req.get("frame"))
+            frame = req.get("frame")
+            ev, _ = speak_media(req.get("text", ""), None if frame is None else {"c": frame})
             return self._send(200, json.dumps(ev, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/chat":
             req = json.loads(body or b"{}")
@@ -227,14 +254,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
             self.wfile.flush()
 
-        cursor = [frame]  # bildruta i tomgångsloopen där nästa klipp börjar
+        timeline = [None if frame is None else {"c": frame}]  # tidslinjens läge i ansiktsservern
+        gestures = []  # gester som modellen bett om och som ännu inte skickats till ansiktsservern
 
         def speak(sentence):
             sentence = sentence.strip()
             if not re.search(r"\w", sentence):
                 return
-            ev, cursor[0] = speak_media(sentence, cursor[0])
+            ev, timeline[0] = speak_media(sentence, timeline[0], gestures.pop(0) if gestures else None)
             emit(ev)
+
+        def tool_event(n, a):
+            args = json.loads(a or "{}")
+            if n == "rorelse":
+                gestures.append(args.get("namn"))
+            emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": args})
 
         tools = []
         twin, lock = twin_for(who)
@@ -245,15 +279,21 @@ class Handler(BaseHTTPRequestHandler):
                 for part in twin.reply(text, on_tool=lambda n, a, r: tools.append((n, a, r))):
                     while tools:
                         n, a, r = tools.pop(0)
-                        emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})
+                        tool_event(n, a)
                     emit({"type": "text", "delta": part})
                     buf += part
                     while (m := SENTENCE_END.match(buf)) and len(m.group(1)) > 3:
                         speak(m.group(1))
                         buf = buf[m.end():]
                 for n, a, r in tools:
-                    emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})
+                    tool_event(n, a)
                 speak(buf)
+                while gestures or (timeline[0] and (timeline[0].get("g") or timeline[0].get("p"))):
+                    ev = finish_gestures(timeline[0], gestures.pop(0) if gestures else None)
+                    if not ev:
+                        break
+                    emit(ev)
+                    timeline[0] = {"c": ev["resume"]}
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2)})
         except (BrokenPipeError, ConnectionResetError):
             pass

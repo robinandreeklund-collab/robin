@@ -38,9 +38,18 @@ ALL_TOOLS = {
         ["text", "lager"]),
     "glom_minne": _fn("glom_minne", "Radera ett minne med dess id (bara ägaren).",
                       {"id": {"type": "integer"}}, ["id"]),
+    "rorelse": _fn(
+        "rorelse",
+        "Gör en rörelse med huvudet i videon. Använd när någon ber dig titta åt ett håll, nicka eller skaka på "
+        "huvudet, och ibland av dig själv för att förstärka det du säger (nicka när du håller med). Höger och "
+        "vänster är DIN höger och vänster.",
+        {"namn": {"type": "string", "enum": ["titta_hoger", "titta_vanster", "titta_upp", "titta_ner",
+                                             "luta_huvudet", "nicka", "skaka_huvudet"]}},
+        ["namn"]),
 }
 
-CHILD_TOOLS = ["lagg_till_inkop", "visa_inkopslista", "bocka_av_inkop", "skapa_paminnelse", "visa_paminnelser", "kom_ihag"]
+CHILD_TOOLS = ["lagg_till_inkop", "visa_inkopslista", "bocka_av_inkop", "skapa_paminnelse", "visa_paminnelser",
+               "kom_ihag", "rorelse"]
 
 
 def tools_for(is_owner: bool) -> list[dict]:
@@ -112,3 +121,8 @@ class ToolRunner:
 
     def glom_minne(self, id):
         return {"raderat": self.memory.forget(int(id))}
+
+    # --- kroppen (videon) ---
+    def rorelse(self, namn):
+        # Själva rörelsen görs av webbservern (twin/app), som ser verktygsanropet och lägger in gesten i videon.
+        return {"gors": namn}
