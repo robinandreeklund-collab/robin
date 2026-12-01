@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from openai import OpenAI
-from robin_brain import config, db, komprimering, likhet, ordbok, profil, skills, traning
+from robin_brain import bakgrund, config, db, episoder, komprimering, likhet, ordbok, profil, skills, somn, traning
 from robin_brain import intervju
 from robin_brain.memory import Memory
 
@@ -70,15 +70,24 @@ class TrainingAPI:
             time.sleep(60)
 
     def _tick(self):
-        last = self.con.execute("SELECT MAX(tid) FROM samtal WHERE person = 'robin'").fetchone()[0]
+        # Minnets skrivväg (bakgrund.py): avslutade samtal (alla personer, även barnen) blir episoder och fakta, med
+        # datum, entiteter, källa, och motsägelser som stänger gamla fakta. Aldrig medan någon pratar (45 s tystnad).
+        last = self.con.execute("SELECT MAX(tid) FROM samtal").fetchone()[0]
         if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() > 45:
             with self.lock:
-                r = komprimering.run(self.con, self.client, self.memory)
-            if r.get("minnen"):
-                print(f"träning: komprimerade samtalet till {r['minnen']} minnen", flush=True)
+                r = bakgrund.efter_samtal(self.con, self.client, self.memory)
+            for e in r["episodlista"]:
+                print(f"minne: samtal med {e['person']}: {e['sammanfattning'][:120]}", flush=True)
+            if r["fakta"] or r["stangda"]:
+                print(f"minne: {r['fakta']} fakta, {r['stangda']} gamla stängda", flush=True)
                 with self.lock:
                     ordbok.build(self.con)
                     ordbok.build_examples(self.con, self.memory)
+        # Sömnen (somn.py): en gång per natt när ingen har pratat på en stund.
+        if last and somn.dags(self.con, last):
+            with self.lock:
+                res = somn.kor(self.con, self.client, self.memory)
+            print(f"minne: sömn klar: {res}", flush=True)
         st = self._status()
         if time.time() - st.get("profil", 0) > 24 * 3600 and self.con.execute("SELECT COUNT(*) FROM minnen").fetchone()[0]:
             with self.lock:

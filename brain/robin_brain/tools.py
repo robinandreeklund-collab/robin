@@ -4,6 +4,7 @@ Hårda regler ligger här: verktyg som lyssnaren inte får använda skickas inte
 argumenten kontrolleras igen när verktyget körs.
 """
 import json
+import secrets
 from datetime import datetime
 
 from . import db
@@ -38,14 +39,41 @@ ALL_TOOLS = {
         ["text", "lager"]),
     "glom_minne": _fn("glom_minne", "Radera ett minne med dess id (bara ägaren).",
                       {"id": {"type": "integer"}}, ["id"]),
+    "andra_minne": _fn(
+        "andra_minne",
+        "Föreslå en ändring av något du minns, när någon säger att du minns fel eller ber dig ändra eller ta bort "
+        "något. Ändrar INGENTING själv: hittar minnet och sparar förslaget. Fråga sedan personen om lov med orden "
+        "i svaret ('Ska jag ändra ... till ...?'); ändringen görs först när personen säger ja.",
+        {"vad": {"type": "string", "description": "det gamla minnet med egna ord, t.ex. 'Elton spelar fotboll'"},
+         "nytt": {"type": "string", "description": "hela den nya, rätta meningen i tredje person med namn; tom "
+                                                   "sträng om minnet ska tas bort"}},
+        ["vad", "nytt"]),
     "rorelse": _fn(
         "rorelse",
-        "Gör en rörelse med huvudet i videon. Använd när någon ber dig titta åt ett håll, nicka eller skaka på "
-        "huvudet, och ibland av dig själv för att förstärka det du säger (nicka när du håller med). Höger och "
-        "vänster är DIN höger och vänster.",
-        {"namn": {"type": "string", "enum": ["titta_hoger", "titta_vanster", "titta_upp", "titta_ner",
-                                             "luta_huvudet", "nicka", "skaka_huvudet"]}},
+        "Gör en rörelse eller en min i videon. Använd när någon ber om det (titta åt ett håll, le, blinka), och "
+        "ofta av dig själv för att visa känslan i det du säger: le eller skratta när något är kul, fundera när du "
+        "tänker, förvånad eller chockad när något är oväntat, ledsen när något är tråkigt, skeptisk när du tvivlar, "
+        "stopp när någon ska vänta. Höger och vänster är DIN höger och vänster.",
+        {"namn": {"type": "string", "enum": ["titta_hoger", "titta_vanster", "titta_upp", "luta_huvudet", "nicka", "skaka_huvudet", "le",
+                                             "skratta", "fundera", "forvanad", "chockad", "ledsen", "skeptisk",
+                                             "hoja_ogonbrynen", "blinka", "sucka", "missnojd", "stopp"]}},
         ["namn"]),
+    "sten_sax_pase": _fn(
+        "sten_sax_pase",
+        "Spela sten, sax, påse: väljer slumpvis åt dig och visar handen i videon. Anropa när du räknar 'sten, sax, "
+        "påse!', innan du vet vad den andra valde."),
+    # --- träning i samtalet (bara Robin): samma övningar som i träningsrummet ---
+    "starta_ovning": _fn(
+        "starta_ovning",
+        "Starta en träningsövning här i samtalet, så att du blir mer lik Robin. Föreslå det själv när Robin frågar "
+        "om ni ska träna, vad ni kan göra, eller om du vill lära dig mer om honom. Övningar: intervju (du frågar om "
+        "hans liv), ratta (du säger hur du skulle svara i ett läge, han rättar dig), mestdu (två förslag, han väljer "
+        "det som låter mest som han), beratta (han berättar fritt). Tema 'valfritt' = det du kan minst om.",
+        {"ovning": {"type": "string", "enum": ["intervju", "ratta", "mestdu", "beratta"]},
+         "tema": {"type": "string", "enum": ["valfritt", "livsberattelse", "uppvaxten", "evelina", "elton", "ellie",
+                                             "tula", "foraldraskap", "trost", "jobbet", "varderingar", "asikter",
+                                             "humor", "vardag", "mat_fritid", "beslut", "fraser"]}},
+        ["ovning"]),
     # --- intervjuläge (bara Robin) ---
     "be_om_rostprov": _fn(
         "be_om_rostprov",
@@ -60,15 +88,17 @@ ALL_TOOLS = {
         {"amne": {"type": "string"}, "sammanfattning": {"type": "string", "description": "en-två meningar"}},
         ["amne", "sammanfattning"]),
 }
-OWNER_ONLY = {"glom_minne", "be_om_rostprov", "intervju_amne_klart"}
+OWNER_ONLY = {"glom_minne", "be_om_rostprov", "intervju_amne_klart", "starta_ovning"}
 
 CHILD_TOOLS = ["lagg_till_inkop", "visa_inkopslista", "bocka_av_inkop", "skapa_paminnelse", "visa_paminnelser",
-               "kom_ihag", "rorelse"]
+               "kom_ihag", "andra_minne", "rorelse"]
+# sten_sax_pase anropas av koden (twin.py), inte av modellen: 9B-modellen skrev låtsade verktygssvar och räknade fel.
+NOT_FOR_MODEL = {"sten_sax_pase"}
 
 
 def tools_for(is_owner: bool) -> list[dict]:
     names = ALL_TOOLS if is_owner else CHILD_TOOLS
-    return [ALL_TOOLS[n] for n in names]
+    return [ALL_TOOLS[n] for n in names if n not in NOT_FOR_MODEL]
 
 
 class ToolRunner:
@@ -136,6 +166,73 @@ class ToolRunner:
     def glom_minne(self, id):
         return {"raderat": self.memory.forget(int(id))}
 
+    vantande: dict | None = None  # föreslagen minnesändring som väntar på ja/nej (twin.py: Twin._bekrafta)
+
+    def andra_minne(self, vad, nytt=""):
+        """Steg 1 av 2: hitta minnet och spara förslaget. Själva ändringen görs av utfor_andring() när personen
+        sagt ja (koden avgör ja/nej, inte språkmodellen, så att den aldrig kan låtsas att det är ändrat)."""
+        import time
+        hits = self.memory.search(vad, self.listener, self.is_owner, k=3, min_score=0.35)
+        nytt = (nytt or "").strip()
+        self.vantande = None
+        if not hits:
+            return {"hittat": None, "svar": "Jag hittar inget sådant i mitt minne. Vad är det som inte stämmer?"}
+        egna = hits if self.is_owner else [h for h in hits if h["person"] == self.listener]
+        if not egna:  # barn ändrar bara minnen om sig själva
+            return {"hittat": hits[0]["text"], "svar": "Det där kan bara pappa ändra. Säg till honom, så fixar han det!"}
+        h = egna[0]
+        self.vantande = {"id": h["id"], "gammalt": h["text"], "nytt": nytt, "lager": h["lager"],
+                         "person": h["person"], "t": time.time()}
+        gammal = h["text"].rstrip(".")
+        if nytt:
+            fraga = f"Jag minns att {gammal}. Ska jag ändra det till: {nytt.rstrip('.')}?"
+        else:
+            fraga = f"Jag minns att {gammal}. Ska jag glömma det?"
+        return {"hittat": h["text"], "nytt": nytt or None, "svar": fraga}
+
+    def utfor_andring(self) -> dict | None:
+        """Steg 2: personen sa ja. Det gamla minnet stängs (historiken finns kvar), det nya sparas och ersätter det."""
+        v, self.vantande = self.vantande, None
+        if not v:
+            return None
+        ny_id = None
+        if v["nytt"]:
+            ny_id = self.memory.add(v["nytt"], v["lager"], v["person"], vem_sa=self.listener, kalla="rättat i samtal",
+                                    sakerhet=0.95)
+        if ny_id != v["id"]:  # (add() förstärker i stället för att skapa om den nya meningen är nästan densamma)
+            self.memory.close(v["id"], ersatt_av=ny_id)
+        return {**v, "ny_id": ny_id}
+
+    # --- träning i samtalet ---
+    twin = None              # sätts av Twin (övningarna behöver tvillingens eget svar, answer_once)
+    pagaende_ovning: dict | None = None  # övningen som väntar på Robins svar (twin.py: Twin._ovning)
+
+    def starta_ovning(self, ovning="intervju", tema="valfritt"):
+        """Skapar en övning precis som träningsrummet (traning.new_item, samma tabell) och sparar den som pågående.
+        Robins nästa replik blir svaret (Twin._ovning). Frågan formuleras här, inte av språkmodellen."""
+        import time
+        from . import traning
+        if ovning not in ("intervju", "ratta", "mestdu", "beratta"):
+            ovning = "intervju"
+        if tema not in traning.TEMAN:  # det tvillingen kan minst om
+            prog = traning.progress(self.con)
+            tema = min(prog, key=lambda s: (prog[s]["procent"], s))
+        item = traning.new_item(self.con, self.memory.client, self.twin, tema, ovning)
+        self.pagaende_ovning = {**item, "t": time.time()}
+        titel = traning.TEMAN[tema][0].lower()
+        f = (item.get("fraga") or "").strip()
+        if ovning == "ratta":
+            svar = (f"Okej, rätta mig! {f} Då skulle jag säga: {item['tvilling'].strip()} "
+                    "Är det så du säger, eller hur säger du?")
+        elif ovning == "mestdu":
+            svar = (f"Vilken låter mest som du? {f} Förslag A: {item['tvilling'].strip()} "
+                    f"Förslag B: {item['tvilling_b'].strip()} A eller B?")
+        elif ovning == "beratta":
+            svar = f"Okej, berätta! {f}"
+        else:
+            svar = f"Okej, vi pratar om {titel}! {f}"
+        return {"tema": traning.TEMAN[tema][0], "ovning": ovning, "svar": svar}
+
     # --- intervjuläge ---
     def be_om_rostprov(self, kategori):
         # Webbservern ser anropet och märker Robins nästa sparade yttrande med kategorin.
@@ -153,3 +250,8 @@ class ToolRunner:
     def rorelse(self, namn):
         # Själva rörelsen görs av webbservern (twin/app), som ser verktygsanropet och lägger in gesten i videon.
         return {"gors": namn}
+
+    def sten_sax_pase(self):
+        # Slumpen väljs här (språkmodeller väljer nästan alltid sten). Webbservern visar handen: gesten med samma namn.
+        val = secrets.choice(["sten", "sax", "pase"])
+        return {"jag_valde": {"pase": "påse"}.get(val, val), "gest": val}

@@ -1,22 +1,45 @@
-"""Minne i lager: familj (alla), person (den det gäller + Robin), privat (bara Robin).
+"""Faktaminnet (v2): lager, giltighetstid, källa, entiteter och sammanvägd hämtning.
 
-Byggt efter DeerFlows DeerMem (se research/traning-av-tvillingen.md):
-- varje minne har en **kategori** (db.KATEGORIER), en **säkerhet** 0-1, en **källa** och ett **tema**;
-- samma sak två gånger gör minnet säkrare i stället för att dubblera det (förstärkning);
-- **rättelser** ersätter det de rättar och väger tyngst i sökningen;
-- **hybridsökning**: fulltext (FTS5/BM25, exakta ord och namn) ihop med bge-m3-vektorer (betydelse).
+Lager: familj (alla), person (den det gäller + Robin), privat (bara Robin). Vem som får se vad avgörs här i koden,
+aldrig av modellen.
 
-Vilka minnen en lyssnare får se avgörs här i koden, aldrig av modellen.
+v1 (DeerFlows DeerMem): kategori, säkerhet, källa, tema; förstärkning i stället för dubbletter; rättelser väger tyngst;
+hybridsökning (FTS5/BM25 + bge-m3).
+
+v2 (2026-11-30, research/minne-sota-2026.md):
+- **Giltighetstid** (Zep/Graphiti): giltig_fran/giltig_till. Ett faktum som slutar gälla stängs (giltig_till och
+  ersatt_av) i stället för att raderas, så att "vad spelade Elton innan?" fortfarande går att svara på. Vanlig hämtning
+  ser bara det som gäller nu.
+- **Källa** (Agent Zero Memory): kalla_fran/kalla_till pekar på de exakta replikerna i samtal, vem_sa på vem som sa
+  det (Robin, ett barn, träningsrummet). Tvillingens egna repliker blir aldrig fakta.
+- **Sammanvägd hämtning** utan språkmodell (AgentMemRec/Mem0 2026): betydelse, exakta ord, entiteter, hur nyligen,
+  säkerhet och hur ofta minnet har behövts; nästan-dubbletter bort (MMR) och en budget för hur mycket text som skickas.
+- **En inbäddning per mening**: cachen gör att minnen, episoder, skills och exempel delar samma vektor, och att
+  förhämtningen medan någon pratar (twin/app) gör hämtningen gratis när meningen är klar.
 """
+import math
 import re
+import threading
+from collections import OrderedDict
+from datetime import datetime
 
 import numpy as np
 
-from . import config, db
+from . import config, db, entiteter
 
 DUPLICATE_SCORE = 0.93
 CORRECTION_REPLACE = 0.80   # en rättelse som liknar ett minne så här mycket ersätter det
-FIELDS = "id, text, lager, person, skapad, embedding, kategori, sakerhet, kalla, tema"
+MMR_SIM = 0.90              # två minnen som är så här lika: skicka bara det bästa
+FIELDS = ("id, text, lager, person, skapad, embedding, kategori, sakerhet, kalla, tema, uppdaterad, giltig_fran, "
+          "giltig_till, ersatt_av, kalla_fran, kalla_till, vem_sa, atkomster")
+W = {"bm25": 0.15, "entitet": 0.10, "nyligen": 0.04, "sakerhet": 0.05, "anvand": 0.02, "rattelse": 0.05, "gammal": -0.04}
+
+
+def same_names(con, a: str, b: str) -> bool:
+    """Nämner två meningar samma personer/djur/platser? "Robins barn heter Elton" och "Robins barn heter Ellie" har
+    likhet över 0,93 men är olika fakta (mallika meningar med olika namn)."""
+    ea, eb = set(entiteter.mentions(con, a)), set(entiteter.mentions(con, b))
+    return ea == eb
 
 
 def _fts_query(text: str) -> str:
@@ -24,45 +47,117 @@ def _fts_query(text: str) -> str:
     return " OR ".join(f'"{w}"' for w in words[:12])
 
 
+def _key(text: str) -> str:
+    return re.sub(r"[^\wåäö ]+", "", re.sub(r"\s+", " ", text.lower())).strip()
+
+
+class _EmbedCache:
+    def __init__(self, n=512):
+        self.d: OrderedDict = OrderedDict()
+        self.n = n
+        self.lock = threading.Lock()
+
+    def get(self, k):
+        with self.lock:
+            v = self.d.get(k)
+            if v is not None:
+                self.d.move_to_end(k)
+            return v
+
+    def put(self, k, v):
+        with self.lock:
+            self.d[k] = v
+            self.d.move_to_end(k)
+            while len(self.d) > self.n:
+                self.d.popitem(last=False)
+
+
+EMBED_CACHE = _EmbedCache()   # delas av alla tvillingar i processen
+
+
 class Memory:
     def __init__(self, con, client):
         self.con = con
         self.client = client
+        if config.EMBED_URL != config.LMSTUDIO_URL:  # språkmodellen på en annan server än minnesmodellen
+            from openai import OpenAI
+            self.client = OpenAI(base_url=config.EMBED_URL, api_key="lm-studio")
 
+    # ---------------- vektorer ----------------
     def _embed(self, texts: list[str]) -> np.ndarray:
-        r = self.client.embeddings.create(model=config.EMBED_MODEL, input=texts)
-        v = np.array([d.embedding for d in r.data], dtype=np.float32)
-        return v / np.linalg.norm(v, axis=1, keepdims=True)
+        keys = [_key(t) for t in texts]
+        out = [EMBED_CACHE.get(k) for k in keys]
+        todo = [i for i, v in enumerate(out) if v is None]
+        if todo:
+            r = self.client.embeddings.create(model=config.EMBED_MODEL, input=[texts[i] for i in todo])
+            v = np.array([d.embedding for d in r.data], dtype=np.float32)
+            v /= np.linalg.norm(v, axis=1, keepdims=True)
+            for j, i in enumerate(todo):
+                out[i] = v[j]
+                EMBED_CACHE.put(keys[i], v[j])
+        return np.stack(out)
 
+    def embed_one(self, text: str) -> np.ndarray:
+        return self._embed([text])[0]
+
+    # ---------------- skriva ----------------
     def add(self, text: str, lager: str, person: str, kategori: str = "kunskap", sakerhet: float = 0.7,
-            kalla: str = "", tema: str = "") -> int:
+            kalla: str = "", tema: str = "", *, vem_sa: str | None = None, kalla_fran: int | None = None,
+            kalla_till: int | None = None, giltig_fran: str | None = None, om: list[str] | None = None,
+            vec: np.ndarray | None = None) -> int:
+        """Sparar ett faktum. Samma sak igen gör det säkrare (förstärkning). En rättelse stänger det den rättar.
+        Inget språkmodellanrop här (verktyget kom_ihag körs mitt i ett svar); motsägelser löses i bakgrunden."""
         kategori = kategori if kategori in db.KATEGORIER else "kunskap"
-        vec = self._embed([text])[0]
-        rows = self.con.execute("SELECT id, embedding, sakerhet, kategori FROM minnen").fetchall()
-        sims = [(float(np.frombuffer(r["embedding"], dtype=np.float32) @ vec), r) for r in rows]
-        best = max(sims, key=lambda x: x[0], default=(0.0, None))
-        if kategori == "rattelse" and best[1] is not None and best[0] >= CORRECTION_REPLACE:
-            # Rättelsen ersätter det felaktiga minnet (och behåller dess id, så att länkar håller).
-            self.con.execute("UPDATE minnen SET text = ?, embedding = ?, kategori = 'rattelse', sakerhet = ?, "
-                             "kalla = ?, uppdaterad = ? WHERE id = ?",
-                             (text, vec.tobytes(), max(0.95, sakerhet), kalla, db.now(), best[1]["id"]))
-            self.con.commit()
-            return best[1]["id"]
-        if best[1] is not None and best[0] >= DUPLICATE_SCORE:
+        text = text.strip()
+        vec = self.embed_one(text) if vec is None else vec
+        rows = self.con.execute("SELECT id, text, embedding, sakerhet, kategori FROM minnen WHERE giltig_till IS NULL").fetchall()
+        best = (0.0, None)
+        if rows:
+            mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
+            sims = mat @ vec
+            i = int(np.argmax(sims))
+            best = (float(sims[i]), rows[i])
+        now = db.now()
+        if best[1] is not None and best[0] >= DUPLICATE_SCORE and kategori != "rattelse" \
+                and same_names(self.con, text, best[1]["text"]):
             # Samma sak igen: säkrare (DeerMems förstärkning), men aldrig över 0,99.
-            self.con.execute("UPDATE minnen SET sakerhet = MIN(0.99, sakerhet + 0.08), uppdaterad = ? WHERE id = ?",
-                             (db.now(), best[1]["id"]))
+            self.con.execute("UPDATE minnen SET sakerhet = MIN(0.99, sakerhet + 0.08), uppdaterad = ?, "
+                             "kalla_till = COALESCE(?, kalla_till) WHERE id = ?", (now, kalla_till, best[1]["id"]))
+            self._link(best[1]["id"], om)
             self.con.commit()
             return best[1]["id"]
         cur = self.con.execute(
-            "INSERT INTO minnen (text, lager, person, skapad, embedding, kategori, sakerhet, kalla, tema) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (text, lager, person, db.now(), vec.tobytes(), kategori, float(sakerhet), kalla, tema))
+            "INSERT INTO minnen (text, lager, person, skapad, embedding, kategori, sakerhet, kalla, tema, giltig_fran, "
+            "kalla_fran, kalla_till, vem_sa) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (text, lager, person, now, vec.astype(np.float32).tobytes(), kategori,
+             float(max(0.95, sakerhet) if kategori == "rattelse" else sakerhet), kalla, tema, giltig_fran or now[:10],
+             kalla_fran, kalla_till, vem_sa or person))
+        new_id = cur.lastrowid
+        if kategori == "rattelse" and best[1] is not None and best[0] >= CORRECTION_REPLACE:
+            self.close(best[1]["id"], ersatt_av=new_id, commit=False)  # rättelsen ersätter det felaktiga
+        self._link(new_id, (om or []) + [])
         self.con.commit()
-        return cur.lastrowid
+        return new_id
 
-    def _visible(self, listener: str, is_owner: bool, kategori: str | None = None):
+    def _link(self, minne_id: int, om: list[str] | None):
+        ids = [entiteter.resolve(self.con, n) for n in (om or [])]
+        text = self.con.execute("SELECT text FROM minnen WHERE id = ?", (minne_id,)).fetchone()
+        if text:
+            ids += entiteter.mentions(self.con, text[0])  # kända namn i texten kopplas alltid
+        entiteter.link(self.con, minne_id, [i for i in ids if i])
+
+    def close(self, memory_id: int, nar: str | None = None, ersatt_av: int | None = None, commit: bool = True):
+        """Faktumet slutar gälla (raderas inte: historiken finns kvar för frågor om hur det var förut)."""
+        self.con.execute("UPDATE minnen SET giltig_till = ?, ersatt_av = COALESCE(?, ersatt_av), uppdaterad = ? "
+                         "WHERE id = ? AND giltig_till IS NULL", ((nar or db.now())[:10], ersatt_av, db.now(), memory_id))
+        if commit:
+            self.con.commit()
+
+    # ---------------- läsa ----------------
+    def _visible(self, listener: str, is_owner: bool, kategori: str | None = None, include_old: bool = False):
         where, args = [], []
+        if not include_old:
+            where.append("giltig_till IS NULL")
         if not is_owner:
             where.append("(lager = 'familj' OR (lager = 'person' AND person = ?))")
             args.append(listener)
@@ -74,22 +169,27 @@ class Memory:
 
     def _row(self, r, score=None) -> dict:
         d = {"id": r["id"], "text": r["text"], "lager": r["lager"], "person": r["person"],
-             "datum": r["skapad"][:10], "kategori": r["kategori"], "sakerhet": round(float(r["sakerhet"]), 2),
-             "kalla": r["kalla"], "tema": r["tema"]}
+             "datum": (r["giltig_fran"] or r["skapad"])[:10], "kategori": r["kategori"],
+             "sakerhet": round(float(r["sakerhet"]), 2), "kalla": r["kalla"], "tema": r["tema"],
+             "giltig_till": r["giltig_till"], "vem_sa": r["vem_sa"]}
         if score is not None:
             d["score"] = round(float(score), 3)
         return d
 
     def search(self, query: str, listener: str, is_owner: bool, k: int = config.MEMORY_TOP_K,
-               min_score: float = config.MEMORY_MIN_SCORE, kategori: str | None = None) -> list[dict]:
-        rows = self._visible(listener, is_owner, kategori)
+               min_score: float = config.MEMORY_MIN_SCORE, kategori: str | None = None, *,
+               vec: np.ndarray | None = None, ents: list[int] | None = None, include_old: bool = False,
+               budget_chars: int | None = None, track: bool = False) -> list[dict]:
+        rows = self._visible(listener, is_owner, kategori, include_old)
         if not rows:
             return []
-        q = self._embed([query])[0]
+        q = self.embed_one(query) if vec is None else vec
         mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
         cos = mat @ q
-        # Fulltext: BM25 (negativt i SQLite, större belopp = bättre), normaliserat till 0-1 över träffarna.
-        bm = np.zeros(len(rows), dtype=np.float32)
+        n = len(rows)
+        idx = {r["id"]: i for i, r in enumerate(rows)}
+        # exakta ord: BM25 (negativt i SQLite, större belopp = bättre), normaliserat 0-1
+        bm = np.zeros(n, dtype=np.float32)
         fq = _fts_query(query)
         if fq:
             try:
@@ -99,27 +199,66 @@ class Memory:
                 hits = {}
             if hits:
                 top = max(hits.values()) or 1.0
-                idx = {r["id"]: i for i, r in enumerate(rows)}
                 for rid, s in hits.items():
                     if rid in idx:
                         bm[idx[rid]] = s / top
-        conf = np.array([float(r["sakerhet"]) for r in rows], dtype=np.float32)
-        corr = np.array([0.05 if r["kategori"] == "rattelse" else 0.0 for r in rows], dtype=np.float32)
-        score = cos + 0.15 * bm + 0.05 * (conf - 0.7) + corr
-        best = np.argsort(-score)[:k]
-        return [self._row(rows[i], score[i]) for i in best if cos[i] >= min_score or bm[i] >= 0.6]
+        # entiteter som nämns i frågan
+        ent = np.zeros(n, dtype=np.float32)
+        if ents:
+            want = set(ents)
+            for mid, es in entiteter.of_memories(self.con, list(idx)).items():
+                if es & want:
+                    ent[idx[mid]] = len(es & want) / len(want)
+        today = datetime.now()
 
-    def list(self, kategori: str | None = None, limit: int = 200) -> list[dict]:
-        sql = f"SELECT {FIELDS} FROM minnen" + (" WHERE kategori = ?" if kategori else "") + \
+        def age_days(r):
+            try:
+                return max(0.0, (today - datetime.fromisoformat((r["giltig_fran"] or r["skapad"])[:10])).days)
+            except ValueError:
+                return 365.0
+        rec = np.array([math.exp(-age_days(r) / 60) for r in rows], dtype=np.float32)
+        conf = np.array([float(r["sakerhet"]) for r in rows], dtype=np.float32)
+        use = np.array([min(1.0, math.log1p(r["atkomster"] or 0) / 3) for r in rows], dtype=np.float32)
+        corr = np.array([1.0 if r["kategori"] == "rattelse" else 0.0 for r in rows], dtype=np.float32)
+        old = np.array([1.0 if r["giltig_till"] else 0.0 for r in rows], dtype=np.float32)
+        score = (cos + W["bm25"] * bm + W["entitet"] * ent + W["nyligen"] * rec + W["sakerhet"] * (conf - 0.7)
+                 + W["anvand"] * use + W["rattelse"] * corr + W["gammal"] * old)
+        ok = (cos >= min_score) | (bm >= 0.6) | ((ent > 0) & (cos >= min_score - 0.1))
+        chosen, used = [], 0
+        for i in np.argsort(-score):
+            if not ok[i]:
+                continue
+            if any(float(mat[i] @ mat[j]) >= MMR_SIM for j in chosen):
+                continue  # nästan samma sak som redan är med
+            if budget_chars and chosen and used + len(rows[i]["text"]) > budget_chars:
+                break
+            chosen.append(i)
+            used += len(rows[i]["text"])
+            if len(chosen) >= k:
+                break
+        out = [self._row(rows[i], score[i]) for i in chosen]
+        if track and out:
+            self.con.executemany("UPDATE minnen SET atkomster = atkomster + 1, senast_hamtad = ? WHERE id = ?",
+                                 [(db.now(), m["id"]) for m in out])
+            self.con.commit()
+        return out
+
+    def list(self, kategori: str | None = None, limit: int = 200, include_old: bool = False) -> list[dict]:
+        where = [] if include_old else ["giltig_till IS NULL"]
+        args: list = []
+        if kategori:
+            where.append("kategori = ?")
+            args.append(kategori)
+        sql = f"SELECT {FIELDS} FROM minnen" + (" WHERE " + " AND ".join(where) if where else "") + \
             " ORDER BY COALESCE(uppdaterad, skapad) DESC LIMIT ?"
-        args = ([kategori] if kategori else []) + [limit]
-        return [self._row(r) for r in self.con.execute(sql, args).fetchall()]
+        return [self._row(r) for r in self.con.execute(sql, args + [limit]).fetchall()]
 
     def counts(self) -> dict:
         out = {k: 0 for k in db.KATEGORIER}
-        for r in self.con.execute("SELECT kategori, COUNT(*) n FROM minnen GROUP BY kategori"):
+        for r in self.con.execute("SELECT kategori, COUNT(*) n FROM minnen WHERE giltig_till IS NULL GROUP BY kategori"):
             out[r["kategori"]] = r["n"]
         out["alla"] = sum(out.values())
+        out["stangda"] = self.con.execute("SELECT COUNT(*) FROM minnen WHERE giltig_till IS NOT NULL").fetchone()[0]
         return out
 
     def update(self, memory_id: int, text: str | None = None, kategori: str | None = None) -> bool:
@@ -128,12 +267,14 @@ class Memory:
             return False
         text = (text or r["text"]).strip()
         kategori = kategori if kategori in db.KATEGORIER else r["kategori"]
-        vec = self._embed([text])[0] if text != r["text"] else None
+        vec = self.embed_one(text) if text != r["text"] else None
         if vec is not None:
-            # Robin har rättat minnet själv: det är nu det säkraste som finns.
+            # Robin har rättat minnet själv: det är nu det säkraste som finns (ett fel i tolkningen, inte en ändring
+            # i världen, så samma rad skrivs om i stället för att stängas).
             self.con.execute("UPDATE minnen SET text = ?, embedding = ?, kategori = ?, sakerhet = 0.99, kalla = ?, "
                              "uppdaterad = ? WHERE id = ?",
                              (text, vec.tobytes(), kategori, "rättat av Robin", db.now(), memory_id))
+            self._link(memory_id, None)
         else:
             self.con.execute("UPDATE minnen SET kategori = ?, uppdaterad = ? WHERE id = ?", (kategori, db.now(), memory_id))
         self.con.commit()
@@ -141,5 +282,6 @@ class Memory:
 
     def forget(self, memory_id: int) -> bool:
         cur = self.con.execute("DELETE FROM minnen WHERE id = ?", (memory_id,))
+        self.con.execute("DELETE FROM minne_entitet WHERE minne_id = ?", (memory_id,))
         self.con.commit()
         return cur.rowcount > 0

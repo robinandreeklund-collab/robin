@@ -91,6 +91,41 @@ CREATE TABLE IF NOT EXISTS likhet (id INTEGER PRIMARY KEY, tid TEXT NOT NULL, re
 CREATE TABLE IF NOT EXISTS komprimering (person TEXT PRIMARY KEY, sista_id INTEGER NOT NULL);
 """
 
+# Minnet v2 (2026-11-30, research/minne-sota-2026.md): entiteter med smeknamn och hörfel, kopplingar minne-entitet,
+# kärnlagret ("det viktigaste just nu", byggs i sömnen), dagbok per dag, och sömnens logg.
+SCHEMA_MINNE2 = """
+CREATE TABLE IF NOT EXISTS entiteter (
+    id INTEGER PRIMARY KEY,
+    namn TEXT NOT NULL UNIQUE,         -- som det skrivs: "Ellie", "Hjo IF", "Bamse"
+    typ TEXT NOT NULL DEFAULT 'sak',   -- person / djur / plats / organisation / sak / handelse
+    beskrivning TEXT NOT NULL DEFAULT '',
+    alias TEXT NOT NULL DEFAULT '[]',  -- JSON: smeknamn och andra namn ("Robban")
+    horfel TEXT NOT NULL DEFAULT '[]', -- JSON: hur taligenkänningen hör fel ("Cruel" för Crewlo); rättas i texten
+    skapad TEXT NOT NULL,
+    uppdaterad TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS minne_entitet (
+    minne_id INTEGER NOT NULL,
+    entitet_id INTEGER NOT NULL,
+    PRIMARY KEY (minne_id, entitet_id)
+);
+CREATE INDEX IF NOT EXISTS minne_entitet_e ON minne_entitet (entitet_id);
+CREATE TABLE IF NOT EXISTS karna (
+    id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL,
+    lager TEXT NOT NULL DEFAULT 'familj',
+    person TEXT NOT NULL DEFAULT 'robin',
+    uppdaterad TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dagbok (
+    datum TEXT PRIMARY KEY,            -- YYYY-MM-DD
+    text TEXT NOT NULL,
+    embedding BLOB NOT NULL,
+    skapad TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS somn (id INTEGER PRIMARY KEY, tid TEXT NOT NULL, resultat TEXT NOT NULL);
+"""
+
 
 def connect() -> sqlite3.Connection:
     config.DATA.mkdir(parents=True, exist_ok=True)
@@ -104,9 +139,16 @@ def connect() -> sqlite3.Connection:
     cols = {r[1] for r in con.execute("PRAGMA table_info(minnen)")}
     for col, decl in [("kategori", "TEXT NOT NULL DEFAULT 'kunskap'"), ("sakerhet", "REAL NOT NULL DEFAULT 0.7"),
                       ("kalla", "TEXT NOT NULL DEFAULT ''"), ("tema", "TEXT NOT NULL DEFAULT ''"),
-                      ("uppdaterad", "TEXT")]:
+                      ("uppdaterad", "TEXT"),
+                      # minnet v2: när det gällde (fakta stängs i stället för att raderas), varifrån (exakta repliker),
+                      # vem som sa det, och hur ofta det har behövts
+                      ("giltig_fran", "TEXT"), ("giltig_till", "TEXT"), ("ersatt_av", "INTEGER"),
+                      ("kalla_fran", "INTEGER"), ("kalla_till", "INTEGER"), ("vem_sa", "TEXT"),
+                      ("atkomster", "INTEGER NOT NULL DEFAULT 0"), ("senast_hamtad", "TEXT")]:
         if col not in cols:
             con.execute(f"ALTER TABLE minnen ADD COLUMN {col} {decl}")
+    con.execute("CREATE INDEX IF NOT EXISTS minnen_giltig ON minnen (giltig_till)")
+    con.executescript(SCHEMA_MINNE2)
     fresh_fts = not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'minnen_fts'").fetchone()
     con.executescript(SCHEMA_TRANING)
     if fresh_fts:  # minnen som fanns innan fulltextsökningen

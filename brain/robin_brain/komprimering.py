@@ -51,21 +51,10 @@ def save(memory, items: list[dict], kalla: str, tema: str = "") -> list[int]:
                        it["kategori"], it["sakerhet"], kalla, tema) for it in items]
 
 
-def run(con, client, memory, person: str = "robin", min_user_lines: int = 2) -> dict:
-    """Komprimerar det som är nytt i samtalet med `person` sedan förra gången."""
-    if person != "robin":
-        return {"minnen": 0}
-    last = con.execute("SELECT sista_id FROM komprimering WHERE person = ?", (person,)).fetchone()
-    last_id = last["sista_id"] if last else 0
-    rows = con.execute("SELECT id, roll, text FROM samtal WHERE person = ? AND id > ? ORDER BY id",
-                       (person, last_id)).fetchall()
-    user_lines = [r for r in rows if r["roll"] == "user" and not r["text"].startswith("[")]
-    if len(user_lines) < min_user_lines:
-        return {"minnen": 0, "vantar": len(user_lines)}
-    transcript = "\n".join(f"{'Robin' if r['roll'] == 'user' else 'Tvillingen'}: {r['text']}" for r in rows
-                           if r["text"] and not r["text"].startswith("["))
-    items = extract(client, transcript[-6000:])
-    ids = save(memory, items, f"samtal {db.now()[:10]}")
-    con.execute("INSERT OR REPLACE INTO komprimering VALUES (?, ?)", (person, rows[-1]["id"]))
-    con.commit()
-    return {"minnen": len(ids), "items": items}
+def run(con, client, memory, person: str = "robin", min_user_lines: int = 2, quiet_s: int = 45) -> dict:
+    """Samtal blir minnen. Sedan minnet v2 görs det av bakgrund.efter_samtal: ett samtal i taget, alla personer,
+    med datum, entiteter, källa och motsägelser. (v1 här tog allt på en gång, högst 12 fakta, och markerade ändå hela
+    historiken som klar, så det mesta försvann.)"""
+    from . import bakgrund
+    r = bakgrund.efter_samtal(con, client, memory, quiet_s=quiet_s)
+    return {"minnen": r["fakta"], "stangda": r["stangda"], "episoder": r["episoder"]}

@@ -127,6 +127,8 @@ def answer(con, client, memory, item_id: int, svar: str = "", val: str = "") -> 
     larde, saved = "", []
     if ovning in ("intervju", "beratta") and svar.strip():
         items = komprimering.extract(client, f"Tvillingen: {r['fraga']}\nRobin: {svar}", titel, training=True)
+        if not items:  # svaret passade inte frågan (Robin berättade något annat): ta fakta ur svaret ensamt
+            items = komprimering.extract(client, f"Robin: {svar}", titel, training=True)
         saved = komprimering.save(memory, items, f"träning · {titel}", tema)
         larde = "; ".join(i["text"] for i in items[:3])
     elif ovning == "ratta":

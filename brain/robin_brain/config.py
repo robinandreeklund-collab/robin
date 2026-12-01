@@ -7,6 +7,7 @@ DATA = Path(os.environ.get("ROBIN_DATA", ROOT / "data"))  # gitignorerad: minnen
 
 # 127.0.0.1, inte localhost: på Windows provas IPv6 (::1) först och varje anrop väntar då ca 2 s.
 LMSTUDIO_URL = os.environ.get("LMSTUDIO_URL", "http://127.0.0.1:1234/v1")
+EMBED_URL = os.environ.get("ROBIN_EMBED_URL", "http://127.0.0.1:1234/v1")  # minnesmodellen (bge-m3) i LM Studio
 # Identifierarna som setup.ps1 laddar modellerna med i LM Studio.
 CHAT_MODEL = os.environ.get("ROBIN_CHAT_MODEL", "robin-hjarna")
 EMBED_MODEL = os.environ.get("ROBIN_EMBED_MODEL", "robin-minne")
@@ -17,6 +18,13 @@ OWNER = os.environ.get("ROBIN_OWNER", "robin")  # den som har ägarrättigheter
 # inga verktyg alls med "none" men gör det rätt med "low" (ca 0,7 s), uppmätt 2026-11-30.
 REASONING = os.environ.get("ROBIN_REASONING", "low")            # när något ska göras (verktyg)
 REASONING_TALK = os.environ.get("ROBIN_REASONING_TALK", "none")  # vanligt prat: första ordet 0,1 s i stället för 0,7-2 s
+
+# Samtalet: lite högre temperatur för mer fantasi och variation, och straff för upprepade ord.
+TEMPERATURE = float(os.environ.get("ROBIN_TEMPERATURE", "0.85"))
+REPEAT_PENALTY = float(os.environ.get("ROBIN_REPEAT_PENALTY", "1.12"))
+
+# Sömnen (somn.py) kör på natten när grafikkortet är ledigt och får använda en större modell (t.ex. Qwen 27B).
+SOMN_MODEL = os.environ.get("ROBIN_SOMN_MODEL", "") or None   # tom = samma som CHAT_MODEL
 
 MEMORY_TOP_K = 5
 MEMORY_MIN_SCORE = 0.45  # cosinuslikhet med bge-m3; under detta räknas minnet som irrelevant
