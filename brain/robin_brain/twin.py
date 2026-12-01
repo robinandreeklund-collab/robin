@@ -31,6 +31,7 @@ ACTION_WORDS = re.compile(
     r"inköp|handla|köp|listan|lägg till|bocka|stryk|"
     r"påminn|kom ihåg|glöm|spara|anteckna|ändra|rätta|minns fel|stämmer inte|inte rätt|är fel|"
     r"träna|träning|övning|lära dig|lär dig|intervju|"
+    r"tänd|släck|lampa|lampan|ljuset|dammsug|värme|grader|termostat|lås|persienn|musik|volym|hemma|"
     r"titta|kolla (?:åt|till|upp|ner|hit|mot)|nicka|skaka|luta|vänd|huvud|rör på|\ble\b|skratta|blinka|"
     r"ögonbryn|min\b|ledsen|förvånad|sucka|"
     r"röstprov|läs|mening|spela in|inspelning|prov|intervju|nästa fråga|fråga mig|"
@@ -139,6 +140,12 @@ OVNING_NAMN = [(re.compile(p), v) for p, v in [
     (r"rätta mig|rätta-mig|rättaövning|rätta övning", "ratta"), (r"mest du|mest lik", "mestdu"),
     (r"berätta fritt|berättaövning", "beratta"), (r"intervju", "intervju")]]
 OVNING_SLUTA = re.compile(r"^(sluta|avbryt|stopp|inte nu|vi tar det sen|det räcker|jag vill inte|hoppa över)\b")
+SKOLA = re.compile(r"\b(skola|skolan|lektion|lektioner|schema|schemat|idrott|gympa|slöjd|matte|matematik|engelska|"
+                   r"svenska|musik|bild|no|so|teknik|inlämning|läxa|läxor|börjar.{0,20}(skolan|imorgon|idag)|"
+                   r"slutar.{0,20}(skolan|imorgon|idag|på)|vad har (ellie|elton|tula|jag|barnen))\b")
+SKOLA_NAR = [(r"nästa vecka", "nästa vecka"), (r"\bvecka|veckan\b", "veckan"), (r"i ?morgon", "imorgon"),
+             (r"i ?går", "igår"), *[(rf"\b(nästa )?{d}", None) for d in
+                                    ["måndag", "tisdag", "onsdag", "torsdag", "fredag"]], (r"i ?dag", "idag")]
 SSP_START = re.compile(r"sten.{0,6}sax.{0,6}p[åa]se", re.I)
 SSP_IGEN = re.compile(r"\b(igen|en till|en gång till|ny omgång|en omgång|kör|köra|ja)\b", re.I)  # strax efter en omgång
 SSP_VAL = re.compile(r"\b(sten|sax|p[åa]se)\b", re.I)
@@ -424,6 +431,10 @@ class Twin:
             return "Okej, då låter jag det vara som det är."
         if BEKRAFTA_JA.match(t):
             r = self.tools.utfor_andring()
+            if r.get("typ") == "hem":  # hemmet: den sparade åtgärden är gjord, svaret bygger på Home Assistant
+                if on_tool:
+                    on_tool("styr_hemmet", json.dumps({"bekraftat": True}), json.dumps({"svar": r["svar"]}, ensure_ascii=False))
+                return r["svar"]
             if on_tool:
                 on_tool("andra_minne", json.dumps({"bekraftat": True}, ensure_ascii=False),
                         json.dumps({"gammalt": r["gammalt"], "nytt": r["nytt"]}, ensure_ascii=False))
@@ -486,6 +497,26 @@ class Twin:
                                                 max_tokens=300, extra_body={"reasoning_effort": "none", **SAMPLING})
         return (r.choices[0].message.content or "").strip()
 
+    def _skola(self, text: str):
+        """Frågor om skolan ('vad har Elton imorgon?', 'har Ellie idrott i veckan?') -> (argument, schema) eller None."""
+        from . import schema
+        t = text.lower()
+        if not SKOLA.search(t):
+            return None
+        alla = schema.barn()
+        if not alla:
+            return None
+        namn = [b for b in alla if re.search(rf"\b{b}", t)]
+        if not namn and not self.is_owner and self.listener in alla and re.search(r"\b(jag|mig|min|mitt|mina)\b", t):
+            namn = [self.listener]
+        nar = next((n or m.group(0) for p, n in SKOLA_NAR if (m := re.search(p, t))), "idag")
+        vem = namn[0] if len(namn) == 1 else "alla"
+        args = {"barn": vem, "nar": nar}
+        try:
+            return args, schema.schema(vem, nar)
+        except Exception:  # noqa: BLE001 - utan schema svarar modellen som vanligt
+            return None
+
     def reply(self, text: str, on_tool=None, proactive: bool = False) -> Iterator[str]:
         """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop.
         proactive=True: ingen har sagt något, tvillingen tar själv initiativet (intervjuläget)."""
@@ -502,6 +533,15 @@ class Twin:
             return
         u = self._gather(text, proactive)
         ctx = self._context(u.memories, u.skill, u.examples, proactive, u.eps, u.dagbok)
+        skola = None if proactive else self._skola(text)
+        if skola:  # 9B-modellen gissade scheman i stället för att anropa verktyget: koden hämtar det
+            if on_tool:
+                on_tool("barnens_schema", json.dumps(skola[0], ensure_ascii=False), json.dumps(skola[1], ensure_ascii=False))
+            ctx = ctx.replace("</bakgrund>", "Barnens skolschema från Vklass (" + json.dumps(skola[1], ensure_ascii=False)
+                              + "). Svara på frågan utifrån schemat, kort och naturligt: nämn bara det som frågas om "
+                              "(t.ex. första och sista lektionen, eller om det finns idrott), läs inte upp hela listan "
+                              "om ingen bett om det, och hitta inte på något som inte står där. Skriv klockslag med "
+                              "siffror (12:55). Frågar ett barn om sitt eget schema säger du 'du'.\n</bakgrund>")
         look = self._look(text) if not proactive else None
         if look:
             ctx = ctx.replace("</bakgrund>", "Bilden nedan är vad din kamera ser just nu: personen på bilden är den du "
@@ -564,7 +604,7 @@ class Twin:
                 result = self.tools.run(c["name"], c["arguments"])
                 if c["name"] == "rorelse":
                     did.append(c["name"])
-                if c["name"] in ("andra_minne", "starta_ovning"):  # repliken kommer från koden
+                if c["name"] in ("andra_minne", "starta_ovning", "styr_hemmet"):  # repliken kommer från koden
                     forced = json.loads(result).get("svar")
                 if on_tool:
                     on_tool(c["name"], c["arguments"], result)

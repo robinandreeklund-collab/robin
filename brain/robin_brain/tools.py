@@ -48,6 +48,31 @@ ALL_TOOLS = {
          "nytt": {"type": "string", "description": "hela den nya, rätta meningen i tredje person med namn; tom "
                                                    "sträng om minnet ska tas bort"}},
         ["vad", "nytt"]),
+    # --- hemmet (Home Assistant, hemmet.py) ---
+    "hemmet_status": _fn(
+        "hemmet_status",
+        "Kolla läget i hemmet: vilka lampor som är tända, om dörren är låst, temperaturen, vad som spelar. Ange "
+        "gärna vad det gäller ('köket', 'lås', 'värme').",
+        {"vad": {"type": "string", "description": "rum eller sorts enhet, eller tomt för allt"}}),
+    "styr_hemmet": _fn(
+        "styr_hemmet",
+        "Styr något i hemmet när någon ber om det: tänd eller släck lampor, ändra ljusstyrka, starta dammsugaren, "
+        "spela eller pausa musik, öppna eller stäng persienner, låsa, ändra temperaturen. Svara med det verktyget "
+        "säger (det har kollat vad som faktiskt hände).",
+        {"enhet": {"type": "string", "description": "prylen med egna ord, t.ex. 'köket', 'taklampan', 'dammsugaren'"},
+         "handling": {"type": "string", "enum": ["tand", "slack", "vaxla", "las", "oppna", "stang", "starta",
+                                                 "stoppa", "temperatur", "ljusstyrka", "volym", "larma"]},
+         "varde": {"type": "number", "description": "procent för ljusstyrka/volym, grader för temperatur"}},
+        ["enhet", "handling"]),
+    "barnens_schema": _fn(
+        "barnens_schema",
+        "Barnens skolschema från Vklass: vilka lektioner Ellie, Elton eller Tula har en viss dag eller vecka, när "
+        "skolan börjar och slutar, om det är idrott, slöjd, inlämningar. Använd när någon frågar om skolan eller "
+        "vad barnen har idag/imorgon/i veckan. Svara bara med det verktyget ger.",
+        {"barn": {"type": "string", "enum": ["ellie", "elton", "tula", "alla"]},
+         "nar": {"type": "string", "description": "'idag', 'imorgon', en veckodag ('torsdag'), 'veckan', "
+                                                  "'nästa vecka' eller ett datum (2026-12-03)"}},
+        ["barn"]),
     "rorelse": _fn(
         "rorelse",
         "Gör en rörelse eller en min i videon. Använd när någon ber om det (titta åt ett håll, le, blinka), och "
@@ -91,14 +116,18 @@ ALL_TOOLS = {
 OWNER_ONLY = {"glom_minne", "be_om_rostprov", "intervju_amne_klart", "starta_ovning"}
 
 CHILD_TOOLS = ["lagg_till_inkop", "visa_inkopslista", "bocka_av_inkop", "skapa_paminnelse", "visa_paminnelser",
-               "kom_ihag", "andra_minne", "rorelse"]
+               "kom_ihag", "andra_minne", "hemmet_status", "styr_hemmet", "barnens_schema", "rorelse"]
 # sten_sax_pase anropas av koden (twin.py), inte av modellen: 9B-modellen skrev låtsade verktygssvar och räknade fel.
 NOT_FOR_MODEL = {"sten_sax_pase"}
 
 
 def tools_for(is_owner: bool) -> list[dict]:
+    from . import hemmet
     names = ALL_TOOLS if is_owner else CHILD_TOOLS
-    return [ALL_TOOLS[n] for n in names if n not in NOT_FOR_MODEL]
+    from . import schema
+    utan = NOT_FOR_MODEL | (set() if hemmet.tillganglig() else {"hemmet_status", "styr_hemmet"}) | (
+        set() if schema.barn() else {"barnens_schema"})
+    return [ALL_TOOLS[n] for n in names if n not in utan]
 
 
 class ToolRunner:
@@ -190,11 +219,41 @@ class ToolRunner:
             fraga = f"Jag minns att {gammal}. Ska jag glömma det?"
         return {"hittat": h["text"], "nytt": nytt or None, "svar": fraga}
 
+    # --- skolan ---
+    def barnens_schema(self, barn="alla", nar="idag"):
+        from . import schema
+        if not self.is_owner and (barn or "alla") == "alla" and self.listener in schema.barn():
+            barn = self.listener  # "vad har jag idag?" från ett barn
+        return schema.schema(barn, nar or "idag")
+
+    # --- hemmet ---
+    def hemmet_status(self, vad=""):
+        from . import hemmet
+        return hemmet.status(vad or "", self.listener)
+
+    def styr_hemmet(self, enhet, handling, varde=None):
+        """Tolkar och kontrollerar (barnregler, aldrig låsa upp); känsliga saker sparas som förslag och tvillingen
+        frågar först (ja/nej i koden, Twin._bekrafta). Repliken ('svar') kommer från koden och bygger på vad Home
+        Assistant faktiskt svarade."""
+        import time
+        from . import hemmet
+        p = hemmet.planera(enhet, handling, varde, self.listener, self.is_owner)
+        if "fraga" in p:
+            self.vantande = {"typ": "hem", "plan": p["utfor"], "fraga": p["fraga"], "t": time.time()}
+            return {"svar": p["fraga"], "vantar_pa": "ja"}
+        if "utfor" in p:
+            return {"svar": hemmet.utfor(p["utfor"])}
+        return {"svar": p["svar"]}
+
     def utfor_andring(self) -> dict | None:
-        """Steg 2: personen sa ja. Det gamla minnet stängs (historiken finns kvar), det nya sparas och ersätter det."""
+        """Steg 2: personen sa ja. Det gamla minnet stängs (historiken finns kvar), det nya sparas och ersätter det.
+        För hemmet: den sparade åtgärden görs."""
         v, self.vantande = self.vantande, None
         if not v:
             return None
+        if v.get("typ") == "hem":
+            from . import hemmet
+            return {"typ": "hem", "svar": hemmet.utfor(v["plan"])}
         ny_id = None
         if v["nytt"]:
             ny_id = self.memory.add(v["nytt"], v["lager"], v["person"], vem_sa=self.listener, kalla="rättat i samtal",

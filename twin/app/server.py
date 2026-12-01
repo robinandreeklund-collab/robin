@@ -284,7 +284,7 @@ TOOL_LABELS = {
     "lagg_till_inkop": "🛒 La till på inköpslistan", "visa_inkopslista": "🛒 Tittade på inköpslistan",
     "bocka_av_inkop": "✅ Bockade av", "skapa_paminnelse": "⏰ Skapade en påminnelse",
     "visa_paminnelser": "⏰ Tittade på påminnelserna", "kom_ihag": "🧠 Kommer ihåg", "glom_minne": "🗑️ Glömde ett minne",
-    "andra_minne": "✏️ Ändring av minne", "starta_ovning": "🏋️ Startade en övning", "ovning_svar": "🏋️ Lärde mig",
+    "andra_minne": "✏️ Ändring av minne", "hemmet_status": "🏠 Kollade hemmet", "styr_hemmet": "🏠 Styrde hemmet", "barnens_schema": "🏫 Kollade schemat","starta_ovning": "🏋️ Startade en övning", "ovning_svar": "🏋️ Lärde mig",
     "rorelse": "🙂 Rörelse", "sten_sax_pase": "✊ Sten, sax, påse", "be_om_rostprov": "🎙️ Röstprov", "intervju_amne_klart": "📝 Lärde mig om",
 }
 
