@@ -12,6 +12,7 @@ Tomgång: genereras av Ditto själv på tystnad (andning, blinkningar, små rör
 varje bild. Talet börjar i tomgångsbildens tillstånd (inget hopp) och slutar i den tomgångsbild som ligger närmast.
 
   GET  /info, /idle.mp4         POST /stream?sid=&state=&add=&final=&w=&q=   POST /render?state=  (wav -> mp4)
+  POST /react?g=lyssna_nick&from=<tomgångsbild>  lyssnarläget: kort reaktion på tomgången (rorelser.LYSSNA)
 
 Installation (Windows, 5090): git clone https://github.com/antgroup/ditto-talkinghead i twin/ditto/, vikterna från
 Hugging Face (digital-avatar/ditto-talkinghead: ditto_cfg/ och ditto_pytorch/) i ditto-talkinghead/checkpoints/, venv med
@@ -333,7 +334,8 @@ class H(BaseHTTPRequestHandler):
         if p == "/idle.mp4":
             return self._send(200, (PRIV / "ditto_idle.mp4").read_bytes(), "video/mp4")
         if p == "/info":
-            body = {"frames": len(M.idle_kp), "fps": FPS, "gestures": rorelser.GESTER}
+            body = {"frames": len(M.idle_kp), "fps": FPS, "gestures": rorelser.GESTER,
+                    "lyssna": {g: rorelser.langd(g) + 2 for g in rorelser.LYSSNA}}  # bilder per reaktion (/react)
             return self._send(200, json.dumps(body).encode(), "application/json")
         self._send(404, b"", "text/plain")
 
@@ -370,6 +372,28 @@ class H(BaseHTTPRequestHandler):
             data = struct.pack("<I", len(jpgs)) + b"".join(struct.pack("<I", len(j)) + j for j in jpgs)
             return self._send(200, data, "application/octet-stream",
                               {"X-State": json.dumps({"c": resume}), "X-Resume": str(resume), "X-Frames": str(len(jpgs))})
+        if u.path == "/react":  # lyssnarläget: en kort reaktion ovanpå tomgången, från tomgångsbild 'from'
+            g = q.get("g", ["lyssna_nick"])[0]
+            if g not in rorelser.GESTER:
+                return self._send(400, b"okand gest", "text/plain")
+            N = len(M.idle_kp)
+            c = int(q.get("from", ["0"])[0]) % N
+            w = int(q["w"][0]) if q.get("w") else JPEG_W
+            qual = int(q["q"][0]) if q.get("q") else JPEG_Q
+            L = rorelser.langd(g) + 2
+            t0 = time.perf_counter()
+
+            def job():  # samma rörelsetillstånd som tomgången (inget hopp), bara gesten ovanpå
+                kps = M.idle_kp[[(c + i) % N for i in range(L)]]
+                ctrl = rorelser.kurvor(L, [(g, 0)], 0)
+                return M.gpu_batch(kps, [ctrl.get(i, {}) for i in range(L)])
+            imgs = gpu_run(job)
+            frames = list(M.pool.map(M.post, imgs))
+            jpgs = list(M.pool.map(lambda f: jpg(f, w, qual), frames))
+            print(f"reaktion {g}: {len(jpgs)} bilder på {time.perf_counter() - t0:.2f} s", flush=True)
+            data = struct.pack("<I", len(jpgs)) + b"".join(struct.pack("<I", len(j)) + j for j in jpgs)
+            return self._send(200, data, "application/octet-stream",
+                              {"X-Start": str(c), "X-Resume": str((c + L) % N), "X-Frames": str(len(jpgs))})
         if u.path == "/render":  # hela ljudet -> mp4 (provet och reservvägen)
             add = q.get("add", [None])[0]
             wav = Path(tempfile.gettempdir()) / f"ditto-{uuid.uuid4().hex}.wav"

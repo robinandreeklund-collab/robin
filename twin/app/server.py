@@ -293,11 +293,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, code, body: bytes, ctype: str):
+    def _send(self, code, body: bytes, ctype: str, extra: dict | None = None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -329,10 +331,24 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/media/"):
             item = MEDIA.pop(p[7:], None)
             return self._send(200, *item) if item else self._send(404, b"", "text/plain")
+        if p == "/face/info":  # gesterna och lyssnarreaktionernas längd (lyssnarläget i live.html)
+            info = face_info()
+            return self._send(200 if info else 503, json.dumps(info or {}).encode(), "application/json")
         if p == "/face/idle.mp4":  # tomgångsloopen från ansiktsservern
+            # Med stöd för Range (206): utan det är videon inte sökbar i Chrome (seekable 0–0), och varje
+            # idle.currentTime = X (övergången efter tal och lyssnarreaktioner) hamnade på bild 0, ett ryck.
+            import re as _re
             import urllib.request
             with urllib.request.urlopen(FACE_URL + "/idle.mp4", timeout=10) as r:
-                return self._send(200, r.read(), "video/mp4")
+                data = r.read()
+            m = _re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+            if not m:
+                return self._send(200, data, "video/mp4", {"Accept-Ranges": "bytes"})
+            a = int(m.group(1)) if m.group(1) else max(0, len(data) - int(m.group(2) or 0))
+            b = int(m.group(2)) if m.group(1) and m.group(2) else len(data) - 1
+            b = min(b, len(data) - 1)
+            return self._send(206, data[a:b + 1], "video/mp4",
+                              {"Accept-Ranges": "bytes", "Content-Range": f"bytes {a}-{b}/{len(data)}"})
         if p == "/2d":  # gamla 2D-ansiktet
             html = (TWIN / "index.html").read_text(encoding="utf-8")
             overlay = (HERE / "app.html").read_text(encoding="utf-8")
@@ -370,6 +386,15 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n)
+        if url.path == "/face/react":  # lyssnarläget: kort reaktion ovanpå tomgången (Ditto-servern /react)
+            import urllib.request
+            try:
+                req = urllib.request.Request(f"{FACE_URL}/react?{url.query}", data=b"", method="POST")
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return self._send(200, r.read(), "application/octet-stream",
+                                      {k: r.headers[k] for k in ("X-Start", "X-Resume", "X-Frames") if r.headers.get(k)})
+            except Exception:
+                return self._send(503, b"", "text/plain")
         if url.path == "/api/face":  # kamerabild -> känner vi igen Robin?
             CAMERA.update(jpg=body, t=time.time())  # senaste kamerabilden (bara i minnet) för hjärnans syn
             r = identity_call("/identify_face", body) or {"face": False, "name": None, "is_robin": False}

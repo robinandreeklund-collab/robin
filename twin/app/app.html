@@ -370,9 +370,34 @@
     }
     out.push(block); outMs += ms; totalMs += ms;
     silenceMs = speaking ? 0 : silenceMs + ms;
+    listenReact(speaking, ms);
     // Servern avgör slutet. Säkerhet om den inte hinner: lång tystnad eller väldigt långt yttrande.
     const force = !pushToTalk && (silenceMs >= VAD.maxSilenceMs || totalMs >= VAD.maxMs);
     if (outMs >= VAD.chunkMs || force) flushListen(force);
+  }
+
+  // ---- lyssnarläget: tvillingen nickar och ler medan man pratar (som Emma/Nuplex, fast lokalt) ----
+  // En kort paus (~0,3 s) efter minst 1,4 s tal är där människor nickar eller säger "mm"; högst en reaktion per
+  // 2,6 s. Långa berättelser får en fundersam min en gång, skratt i det som hörs ett leende.
+  let voicedSinceReact = 0, pauseMs = 0, lastReact = 0, longDone = false;
+  // nicken är snabbast (cirka 0,5 s från pausen till rörelsen); leenden och miner tar cirka 1,4 s att räkna fram
+  const REAKTIONER = [['lyssna_nick', 60], ['lyssna_mm', 20], ['lyssna_le', 10], ['lyssna_hoja', 10]];
+  function pickReaction() {
+    if (totalMs > 7000 && !longDone) { longDone = true; return 'lyssna_fundera'; }
+    let r = Math.random() * 100;
+    for (const [g, w] of REAKTIONER) { if ((r -= w) < 0) return g; }
+    return 'lyssna_nick';
+  }
+  function tryReact(g, minGap = 2600) {
+    const t = twin(), now = Date.now();
+    if (!t || !t.react || now - lastReact < minGap) return false;
+    if (t.react(g)) { lastReact = now; voicedSinceReact = 0; return true; }
+    return false;
+  }
+  function listenReact(speaking, ms) {
+    if (speaking) { voicedSinceReact += ms; pauseMs = 0; return; }
+    const before = pauseMs; pauseMs += ms;
+    if (before < 280 && pauseMs >= 280 && voicedSinceReact >= 1400) tryReact(pickReaction());
   }
 
   function pcm16(blocks) {
@@ -393,8 +418,11 @@
         r = await (await fetch(`/api/listen?sid=${mySid}&sr=${sr}&final=${final ? 1 : 0}`, { method: 'POST', body })).json();
       } catch (e) { return; }
       if (mySid !== sid) return;
-      if (r.partial && r.state === 'listening') { you.textContent = r.partial; you.classList.add('show'); }
+      if (r.partial && r.state === 'listening') { you.textContent = r.partial; you.classList.add('show');
+        if (/\b(haha|hehe|hihi|ha ha)\b/i.test(r.partial.slice(-30))) tryReact('lyssna_skratt', 1500); }
       if (r.state === 'done') {
+        // snabb första reaktion: en nick direkt när man är klar, medan svaret tänks fram (talet börjar där den slutar)
+        tryReact(Math.random() < 0.6 ? 'lyssna_nick' : 'lyssna_mm', 900);
         resetListen();
         if (r.who === 'robin' && !seen) idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
         send(r.text, r.who || null);
@@ -409,6 +437,7 @@
 
   function resetListen() {
     recState = 'idle'; sid = null; out = []; outMs = 0; voiceMs = 0; silenceMs = 0; totalMs = 0; ending = false;
+    voicedSinceReact = 0; pauseMs = 0; longDone = false;
     mic.classList.remove('rec');
   }
 

@@ -67,7 +67,77 @@
   const b64bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const sources = [];
 
-  function freeze() { idle.pause(); return frame(); }  // tänker: stå still så att talet börjar på samma bildruta
+  // tänker: stå still så att talet börjar på samma bildruta. Pågår en lyssnarreaktion gör den klart först, och
+  // talet börjar där den slutar (tomgångsbilden efter reaktionen).
+  function freeze() {
+    if (reacting) { reacting.freezeAfter = true; return reacting.resume; }
+    idle.pause(); return frame();
+  }
+
+  // ---- lyssnarläget (som Emma/Nuplex): små nickar och leenden medan någon pratar ----
+  // Ditto-servern räknar fram reaktionen från en tomgångsbild en bit fram (LEAD), med samma rörelsetillstånd som
+  // tomgången och gesten ovanpå; den visas på canvasen när tomgången når den bilden och slutar där tomgången
+  // fortsätter (ingen spolning, inget hopp).
+  const LEAD = 8;
+  let LYSSNA = {}, reacting = null;
+  fetch('/face/info').then(r => r.json()).then(i => { LYSSNA = i.lyssna || {}; }).catch(() => {});
+  function react(g) {
+    if (!LYSSNA[g] || reacting || active || idle.paused || talk.classList.contains('on')) return false;
+    // framförhållning efter längd: uppmätt cirka 16 ms per bild + 0,2 s (nick: 0,3 s, leende: cirka 0,8 s)
+    const lead = Math.max(LEAD, Math.ceil((LYSSNA[g] * 16 + 200) / 1000 * FPS));
+    const from = (frame() + lead) % FRAMES;
+    const r = reacting = { g, bmps: null, at: 0, resume: (from + LYSSNA[g]) % FRAMES, freezeAfter: false, done: false };
+    (async () => {
+      try {
+        const res = await fetch(`/face/react?g=${g}&from=${from}`, { method: 'POST' });
+        if (!res.ok) throw 0;
+        const dv = new DataView(await res.arrayBuffer()), n = dv.getUint32(0, true), blobs = []; let o = 4;
+        for (let i = 0; i < n; i++) { const L = dv.getUint32(o, true); o += 4; blobs.push(new Blob([new Uint8Array(dv.buffer, o, L)], { type: 'image/jpeg' })); o += L; }
+        const bmps = await Promise.all(blobs.map(b => createImageBitmap(b)));
+        if (reacting !== r || active) { bmps.forEach(b => b.close()); return; }
+        const ahead = ((from - frame()) % FRAMES + FRAMES) % FRAMES;  // bildrutor kvar tills tomgången når 'from'
+        r.at = performance.now() + (ahead <= lead + 2 ? ahead : 0) * 1000 / FPS;  // för sent: börja direkt
+        r.bmps = bmps;
+      } catch (e) { if (reacting === r) endReact(r); }
+    })();
+    return true;
+  }
+  // Slutet: tomgången spolas till bilden där reaktionen slutar (exakt, oavsett hack under uppspelningen) och
+  // fortsätter, eller står still där om talet väntar (freeze). Canvasen döljs först när den bilden syns.
+  function endReact(r) {
+    if (r.bmps) r.bmps.forEach(b => { try { b.close(); } catch (e) {} });
+    if (reacting === r) reacting = null;
+    const hide = () => { if (!active) { cv.classList.remove('on'); shown = false; } };
+    if (!r.started && !r.freezeAfter) return hide();
+    idle.pause(); idle.currentTime = r.resume / FPS;
+    let once = false;
+    // efter 'seeked' visar den pausade videon rätt bild: dölj canvasen och spela vidare (rVFC efter play dröjde
+    // upp till 0,9 s, och då stod sista reaktionsbilden still så länge)
+    const go = () => { if (once) return; once = true;  // (rAF efter seeked kunde dröja 2 s i provet: en kort timer)
+      setTimeout(() => { hide(); if (!r.freezeAfter) idle.play().catch(() => {}); }, 60); };
+    idle.addEventListener('seeked', go, { once: true }); setTimeout(go, 400);
+  }
+  function reactTick() {
+    const r = reacting;
+    if (!r) return;
+    if (active) { if (r.bmps) r.bmps.forEach(b => { try { b.close(); } catch (e) {} }); reacting = null; return; }
+    if (!r.bmps) {  // svaret dröjer och talet väntar: ge upp efter 1,5 s (talet börjar på resume-bilden ändå)
+      if (r.freezeAfter && !r.waitT) r.waitT = performance.now();
+      if (r.waitT && performance.now() - r.waitT > 1500) endReact(r);
+      return;
+    }
+    const now = performance.now();
+    if (!r.started) {  // tomgången har nått startbilden: stå still under reaktionen (den har samma rörelse)
+      if (now < r.at) return;
+      r.started = now; idle.pause();
+    }
+    const k = Math.floor((now - r.started) * FPS / 1000);
+    if (k >= r.bmps.length) return endReact(r);
+    const b = r.bmps[k];
+    if (cv.width !== b.width) { cv.width = b.width; cv.height = b.height; }
+    g2.drawImage(b, 0, 0);
+    if (!shown) { shown = true; cv.classList.add('on'); }
+  }
   // Uppspelningen startar först när minst BUFFER_S ljud har kommit (eller svaret är slut), så att den inte går
   // tom direkt efter första korta biten. Därefter läggs varje bit direkt efter den förra.
   // Bufferten anpassar sig: blev det uppehåll i ett svar buffras 0,25 s mer inför nästa (högst 1,5 s); efter tre
@@ -121,6 +191,7 @@
     if (doneCb) { const d = doneCb; doneCb = null; d(); }
   }
   (function loop() {
+    reactTick();
     if (active && actx) {
       const now = actx.currentTime;
       let f = null, n = 0; while (frames.length && frames[0].t <= now) { if (f) f.bmp.close(); f = frames.shift(); n++; }
@@ -156,7 +227,7 @@
     requestAnimationFrame(loop);
   })();
 
-  window.__twin = { play, stop() { stop(); rtStop(); }, frame, freeze, ensureCtx() { idle.play().catch(() => {}); actx = actx || new AudioContext(); actx.resume(); },
+  window.__twin = { play, stop() { stop(); rtStop(); }, frame, freeze, react, reacting: () => !!reacting, ensureCtx() { idle.play().catch(() => {}); actx = actx || new AudioContext(); actx.resume(); },
     rt: { push: rtPush, end: rtEnd, done: rtDone, active: () => active } };
   addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
 })();
