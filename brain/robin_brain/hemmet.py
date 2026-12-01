@@ -113,7 +113,7 @@ TYP_ORD = [(r"lamp|ljus|belysning", {"light", "switch"}), (r"dörr|lås", {"lock
            {"cover"}), (r"musik|högtalare|tv|radio", {"media_player"}), (r"fläkt", {"fan"}), (r"larm", {"alarm_control_panel"})]
 HANDLING_TYP = {"las": {"lock"}, "temperatur": {"climate", "water_heater"}, "oppna": {"cover"}, "stang": {"cover"},
                 "volym": {"media_player"}, "ljusstyrka": {"light"}, "larma": {"alarm_control_panel"}}
-FYLLORD = r"\b(lampan|lampa|lamporna|lampor|ljuset|ljusen|i|på|den|det|vid|alla|hela|rummet|en|ett)\b"
+FYLLORD = r"\b(lampan|lampa|lamporna|lampor|ljuset|ljusen|i|på|den|det|vid|alla|allt|hela|rummet|en|ett)\b"
 
 
 def _hitta(namn: str, handling: str = "") -> dict | None:

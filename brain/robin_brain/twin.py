@@ -140,6 +140,19 @@ OVNING_NAMN = [(re.compile(p), v) for p, v in [
     (r"rätta mig|rätta-mig|rättaövning|rätta övning", "ratta"), (r"mest du|mest lik", "mestdu"),
     (r"berätta fritt|berättaövning", "beratta"), (r"intervju", "intervju")]]
 OVNING_SLUTA = re.compile(r"^(sluta|avbryt|stopp|inte nu|vi tar det sen|det räcker|jag vill inte|hoppa över)\b")
+HEM_VERB = {"släck": "slack", "släcka": "slack", "stäng av": "slack", "stänga av": "slack", "slå av": "slack",
+            "slå på": "tand", "sätt på": "tand", "sätta på": "tand", "tänd": "tand", "tända": "tand",
+            "dimra": "ljusstyrka", "dämpa": "ljusstyrka", "sänk": "ljusstyrka", "höj": "ljusstyrka", "sätt": None,
+            "lås": "las", "låsa": "las", "starta": "starta", "stoppa": "stoppa", "pausa": "stoppa",
+            "öppna": "oppna", "stäng": "stang", "stänga": "stang", "lås upp": "lås upp", "låsa upp": "lås upp"}
+# "lås upp" skickas ordagrant: hemmet.planera känner igen det (UPPLAS) och säger nej
+HEM_KOMMANDO = re.compile(
+    r"^(?:hej[,!]?\s+)?(?:\w+[,!]?\s+)??(?:kan du |kan du snälla |snälla |du kan |vill du |skulle du kunna )?"
+    r"(?P<verb>släcka|släck|stänga\s+av|stäng\s+av|slå\s+av|slå\s+på|sätta\s+på|sätt\s+på|tända|tänd|dimra|dämpa|"
+    r"låsa\s+upp|lås\s+upp|låsa|lås|starta|stoppa|pausa|öppna|stänga|stäng|sätt)\s+"
+    r"(?P<rest>(?:i\s+|på\s+)?(?=\w)[^?!.]{0,50}?(?:lampa|lampan|lamporna|ljuset|kontor|kök|hall|sovrum|"
+    r"vardagsrum|badrum|rum|tv|dammsugar|persienn|rullgardin|dörr|port|larm|värme|fläkt|högtalare|musik|garage|"
+    r"altan|tvättstuga|kontoret|köket|hallen|\w+rummet|\w+lampan)\w*(?:[^?!.]{0,25})?)[?!.]*\s*$")
 SKOLA = re.compile(r"\b(skola|skolan|lektion|lektioner|schema|schemat|idrott|gympa|slöjd|matte|matematik|engelska|"
                    r"svenska|musik|bild|no|so|teknik|inlämning|läxa|läxor|börjar.{0,20}(skolan|imorgon|idag)|"
                    r"slutar.{0,20}(skolan|imorgon|idag|på)|vad har (ellie|elton|tula|jag|barnen))\b")
@@ -415,6 +428,34 @@ class Twin:
             tack = "Tack, det sparar jag!"
         return tack + " " + random.choice(["Ska vi ta en till?", "En till?", "Vill du köra en till?"])
 
+    def _hem(self, text: str, on_tool) -> str:
+        """Tydliga hemkommandon ('släck i kontoret', 'tänd taklampan', 'sätt köket på 30 procent') körs av koden:
+        9B-modellen svarade 'Ja, jag släcker kontoret!' utan att anropa styr_hemmet, och inget hände."""
+        from . import hemmet
+        t = text.lower().strip()
+        m = HEM_KOMMANDO.search(t)
+        if not m or not hemmet.tillganglig():
+            return ""
+        verb = re.sub(r"\s+", " ", m.group("verb"))
+        rest = re.sub(r"[?!.,]+", " ", m.group("rest"))
+        varde = re.search(r"(\d+)\s*(%|procent|grader)?", rest)
+        handling = HEM_VERB.get(verb)
+        if varde and varde.group(2) in ("%", "procent") and handling in ("tand", None):
+            handling = "ljusstyrka"
+        elif varde and varde.group(2) == "grader":
+            handling = "temperatur"
+        enhet = re.sub(r"\d+\s*(%|procent|grader)?|\b(på|till|tack|snälla|åt mig|nu|är du snäll|också|igen|"
+                       r"av|upp)\b", " ", rest)
+        enhet = " ".join(enhet.split())
+        if not handling or not enhet:
+            return ""
+        args = {"enhet": enhet, "handling": handling, **({"varde": float(varde.group(1))} if varde and handling in
+                                                          ("ljusstyrka", "temperatur", "volym") else {})}
+        res = self.tools.styr_hemmet(**args)
+        if on_tool:
+            on_tool("styr_hemmet", json.dumps(args, ensure_ascii=False), json.dumps(res, ensure_ascii=False))
+        return res.get("svar", "")
+
     def _bekrafta(self, text: str, on_tool) -> str:
         """Steg 2 av en minnesändring (verktyget andra_minne sparade förslaget): ja -> ändra, nej -> släpp.
         Säger personen något annat släpps förslaget och samtalet fortsätter som vanligt. Gäller i tre minuter."""
@@ -525,7 +566,7 @@ class Twin:
         else:
             text = entiteter.correct(self.con, text)  # kända hörfel ("Cruel" -> "Crewlo")
         game = "" if proactive else (self._ovning(text, on_tool) or self._bekrafta(text, on_tool)
-                                     or self._ssp(text, on_tool))
+                                     or self._hem(text, on_tool) or self._ssp(text, on_tool))
         if game:  # leken och minnesbekräftelsen: koden har replikerna, ingen språkmodell
             self._log("user", text)
             self._log("assistant", game)
