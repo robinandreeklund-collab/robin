@@ -22,10 +22,13 @@ import soundfile as sf
 
 HERE = Path(__file__).resolve().parent
 TTS = None
-# Röstklon: laptop-inspelningen (48 kHz) lät mer som Robin än Pocket-klippet (16 kHz, telefonkvalitet).
-# TWIN_VOICE_REF skriver över.
+# Röstklon: 15 s fritt prat ur videoinspelningen (mobilens inspelningsläge). Mätt 2026-11-30 med en oberoende
+# talarverifierare (twin/eval/rostlikhet.py): likare Robin än laptopklippet på både video- och Pocket-facit
+# (0,96/0,94 mot 0,93/0,93), med fullt frekvensomfång. Pocket-klippen mätte lika högt men klonen blev dov
+# (telefonljud, inget över 6 kHz). Humören har egna videoklipp i ljud/humor/. TWIN_VOICE_REF skriver över.
 REF = os.environ.get("TWIN_VOICE_REF") or str(
-    next((p for p in (HERE / "ljud" / "referens_laptop.wav", HERE / "ljud" / "referens_18s.wav") if p.exists()),
+    next((p for p in (HERE / "ljud" / "referens_video.wav", HERE / "ljud" / "referens_laptop.wav",
+                      HERE / "ljud" / "referens_18s.wav") if p.exists()),
          HERE / "ljud" / "referens_18s.wav"))
 JOBS: "queue.Queue" = queue.Queue()
 STREAMER = None                 # StreamTTS, skapas vid start
@@ -257,6 +260,8 @@ def main():
     STREAMER = StreamTTS(TTS, REF, cfm_steps=5)  # strömmande röst: 5 steg (7 gav RTF 0,85 och hack när ansiktet räknar samtidigt)
     for _ in STREAMER.stream("Hej, nu är jag igång."):
         pass
+    # Alla humörs röstinställningar direkt: första svaret i ett nytt humör låg annars flera sekunder efter.
+    gpu(lambda: [conds_for(h) for h in HUMOR])
     gpu(enroll_from_disk)
     print(f"Röstserver: http://127.0.0.1:{args.port} (referens {Path(REF).name})", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

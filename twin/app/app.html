@@ -278,6 +278,8 @@
     const t = twin();
     if (t.rt) {
       body.frame = t.freeze ? t.freeze() : (t.frame ? t.frame() : null);
+      if (window.__camGrab && !body.proaktiv) body.bild = window.__camGrab();  // vad kameran ser just nu
+      body.skarm = { w: innerWidth, h: innerHeight, dpr: devicePixelRatio };  // bildstorleken anpassas efter skärmen
       const res = await fetch('/api/rt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', started = false;
       for (;;) {
@@ -438,6 +440,12 @@
     const v = document.createElement('video'); v.srcObject = cam; v.muted = true; v.playsInline = true; await v.play();
     $('self').prepend(v); $('self').classList.remove('hidden');  // din egen bild, som i ett videosamtal
     const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+    // Färsk bild till varje fråga: tvillingen tittar på den när frågan handlar om att se ("vad håller jag i?").
+    const g = document.createElement('canvas'); g.width = 640; g.height = 480;
+    window.__camGrab = () => {
+      try { g.getContext('2d').drawImage(v, 0, 0, 640, 480); return g.toDataURL('image/jpeg', 0.85).split(',')[1]; }
+      catch (e) { return null; }
+    };
     setInterval(async () => {
       c.getContext('2d').drawImage(v, 0, 0, 640, 480);
       const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));

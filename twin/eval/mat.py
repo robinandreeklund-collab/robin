@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 EVAL = HERE.parent / "private" / "eval"
 TASK = str(HERE.parent / "gaussian" / "face_landmarker.task")
 SFACE = str(HERE / "modeller" / "sface.onnx")
-MODELLER = ["musetalk", "avtr1"]
+MODELLER = sys.argv[1:] or ["musetalk", "avtr1"]   # mappnamn i twin/private/eval/
 
 INNER = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95]
 STABLE = [33, 133, 362, 263, 1, 4, 168, 6, 197, 195, 5, 234, 454, 10, 152]

@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 
 EVAL = Path(__file__).resolve().parent.parent / "private" / "eval"
-OUT = EVAL / "musetalk"
+OUT = EVAL / (sys.argv[1] if len(sys.argv) > 1 else "musetalk")  # t.ex. musetalk_v4 för en ny bank
 
 
 def main():

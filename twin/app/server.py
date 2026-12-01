@@ -12,11 +12,13 @@ Kräver att twin/private/ har model.json + photo.jpg (+ teeth.png), byggda med t
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -139,6 +141,24 @@ def face_info() -> dict | None:
         return None
 
 
+_HANDER = {"t": 0.0, "v": None}
+
+
+def ssp_hander() -> list[str] | None:
+    """Vilka händer (sten, sax, pase) rörelsebanken har, så att tvillingen bara väljer en hand den kan visa.
+    Frågas ansiktsservern högst en gång per minut; None om den inte svarar (då gäller alla tre)."""
+    if time.time() - _HANDER["t"] < 60:
+        return _HANDER["v"]
+    try:
+        with urllib.request.urlopen(FACE_URL + "/info", timeout=2) as r:
+            g = json.loads(r.read())["gestures"]
+        _HANDER["v"] = [h for h in ("sten", "sax", "pase") if h in g] or None
+    except Exception:
+        _HANDER["v"] = None
+    _HANDER["t"] = time.time()
+    return _HANDER["v"]
+
+
 def _face_post(state, add=None, wav=b""):
     import urllib.parse
     import urllib.request
@@ -246,11 +266,26 @@ def twin_for(who: str, test: bool = False) -> tuple[Twin, threading.Lock]:
         return TWINS[key]
 
 
+def jpeg_for(screen) -> dict:
+    """Bildstorlek i strömmen efter webbläsarens skärm. Mobilen (smal skärm) får 600 px och lite lägre kvalitet:
+    med datorstorleken (832 px, kvalitet 90, ca 350 kB per bild) hoppade den över hälften av bildrutorna och
+    ljudet hackade (diag 2026-11-30: 100-280 MB per svar)."""
+    try:
+        w, h = float(screen["w"]), float(screen["h"])
+    except (TypeError, KeyError, ValueError):
+        return {}
+    return {"w": "600", "q": "82"} if min(w, h) < 700 else {}
+
+
+PREFETCHED: dict = {}  # lyssningssession -> senast förhämtade delresultat (minnets inbäddning)
+CAMERA = {"jpg": None, "t": 0.0}  # senaste kamerabilden från appen; hjärnan tittar på den när frågan gäller att se
+
 TOOL_LABELS = {
     "lagg_till_inkop": "🛒 La till på inköpslistan", "visa_inkopslista": "🛒 Tittade på inköpslistan",
     "bocka_av_inkop": "✅ Bockade av", "skapa_paminnelse": "⏰ Skapade en påminnelse",
     "visa_paminnelser": "⏰ Tittade på påminnelserna", "kom_ihag": "🧠 Kommer ihåg", "glom_minne": "🗑️ Glömde ett minne",
-    "rorelse": "🙂 Rörelse", "be_om_rostprov": "🎙️ Röstprov", "intervju_amne_klart": "📝 Lärde mig om",
+    "andra_minne": "✏️ Ändring av minne", "starta_ovning": "🏋️ Startade en övning", "ovning_svar": "🏋️ Lärde mig",
+    "rorelse": "🙂 Rörelse", "sten_sax_pase": "✊ Sten, sax, påse", "be_om_rostprov": "🎙️ Röstprov", "intervju_amne_klart": "📝 Lärde mig om",
 }
 
 
@@ -336,6 +371,7 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n)
         if url.path == "/api/face":  # kamerabild -> känner vi igen Robin?
+            CAMERA.update(jpg=body, t=time.time())  # senaste kamerabilden (bara i minnet) för hjärnans syn
             r = identity_call("/identify_face", body) or {"face": False, "name": None, "is_robin": False}
             if r.get("name"):
                 PRESENCE["name"], PRESENCE["t"] = r["name"], time.time()
@@ -358,12 +394,21 @@ class Handler(BaseHTTPRequestHandler):
             sid = q.get("sid", [""])[0]
             sess = LISTEN.get(sid, int(q.get("sr", ["48000"])[0]))
             st = sess.add(body, q.get("final", ["0"])[0] == "1")
+            # Förhämtning: minnets inbäddning av delresultatet medan personen fortfarande pratar (memory.py cachar
+            # den), så att hämtningen före svaret är gratis när meningen är klar.
+            part = st.get("partial") or ""
+            if st["state"] == "listening" and len(part.split()) >= 3 and PREFETCHED.get(sid) != part:
+                PREFETCHED[sid] = part
+                who_now = PRESENCE.get("name") if time.time() - PRESENCE.get("t", 0) < 30 else None
+                threading.Thread(target=lambda p=part, w=who_now: twin_for(w or "robin")[0].prefetch(p),
+                                 daemon=True).start()
             if st["state"] == "done" and q.get("test", ["0"])[0] != "1":  # test: inget sparas för röstträning
                 st.update(identify_speaker(sess.wav(), st["text"]))
                 print(f"lyssna: {st['text']!r} ({st.get('speech_s')} s tal, text klar efter "
                       f"{sess.marks.get('first_text', 0):.2f} s)", flush=True)
             if st["state"] in ("done", "noise"):
                 LISTEN.drop(sid)
+                PREFETCHED.pop(sid, None)
             return self._send(200, json.dumps(st, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/stt":
             t0 = time.perf_counter()
@@ -378,8 +423,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(ev, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/rt":  # realtidsvägen: strömmande hjärna -> röst -> ansikte -> webbläsare
             req = json.loads(body or b"{}")
+            if req.get("bild"):  # kamerabilden just när frågan ställdes (bara i minnet, sparas aldrig)
+                import base64
+                try:
+                    CAMERA.update(jpg=base64.b64decode(req["bild"]), t=time.time())
+                except ValueError:
+                    pass
             return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
-                            test=bool(req.get("test")))
+                            test=bool(req.get("test")), screen=req.get("skarm"))
         if url.path == "/api/chat":
             req = json.loads(body or b"{}")
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
@@ -402,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._train(TRAIN.post, url.path, parse_qs(url.query), body)
         self._send(404, b"", "text/plain")
 
-    def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False):
+    def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -427,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
         sid = uuid.uuid4().hex
         state = {"c": int(frame or 0)}
         gestures: list[str] = []
+        after: list[str] = []  # gester som ska komma direkt när talet är slut (sten, sax, påse: handen efter "påse!")
         text_q: "queue.Queue[str | None]" = queue.Queue()
         pcm_q: "queue.Queue[tuple[bytes, str | None] | None]" = queue.Queue()
 
@@ -460,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def face_call(pcm: bytes, final: bool):
             fu = urllib.parse.urlparse(FACE_URL)
-            q = {"sid": sid, "state": json.dumps(state), "final": "1" if final else "0"}
+            q = {"sid": sid, "state": json.dumps(state), "final": "1" if final else "0", **jpeg}
             if gestures:
                 q["add"] = gestures.pop(0)
             conn = http.client.HTTPConnection(fu.hostname, fu.port, timeout=60)
@@ -477,16 +529,31 @@ class Handler(BaseHTTPRequestHandler):
             return frames, resume
 
         def face_worker():  # ljudbit -> bildrutor -> webbläsaren
-            resume = None
+            # Varje paket får exakt så mycket ljud som dess bildrutor täcker (960 prov per bild vid 24 kHz/25 fps).
+            # Webbläsaren sprider ett pakets bilder över paketets ljud: kom bilderna för en bit först med nästa (Dittos
+            # framförhållning) pressades de ihop och huvudet såg ut att snabba upp.
+            resume, pend, text_pend = None, b"", None
+            BPF = 960 * 2  # byte ljud per bildruta
             while (item := pcm_q.get()) is not None:
                 pcm, piece = item
+                pend += pcm
+                text_pend = text_pend or piece
                 frames, resume = face_call(pcm, False)
+                if not frames:
+                    continue
                 marks.setdefault("first_av", time.perf_counter() - t0)
-                emit({"type": "av", "audio": base64.b64encode(pcm).decode(), "sr": 24000, "frames": frames,
-                      **({"text": piece} if piece else {})})
+                take = min(len(pend), len(frames) * BPF)
+                audio, pend = pend[:take], pend[take:]
+                emit({"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames,
+                      **({"text": text_pend} if text_pend else {})})
+                text_pend = None
+            gestures[:0] = ["!" + g for g in after]  # direkt efter sista ordet, utan att vänta på en startpunkt
             frames, resume = face_call(b"", True)  # sista bildrutorna och eventuell gest som ska bli klar
-            if frames:
-                emit({"type": "av", "audio": "", "sr": 24000, "frames": frames})
+            if frames or pend:
+                need = len(frames) * BPF
+                audio = pend[:need] + b"\0" * max(0, need - len(pend)) if frames else pend  # tystnad under gesten
+                emit({"type": "av", "audio": base64.b64encode(audio).decode() if audio else "", "sr": 24000,
+                      "frames": frames, **({"text": text_pend} if text_pend else {})})
             emit({"type": "end", "resume": int(resume or 0)})
 
         workers = [threading.Thread(target=voice_worker, daemon=True), threading.Thread(target=face_worker, daemon=True)]
@@ -496,6 +563,9 @@ class Handler(BaseHTTPRequestHandler):
         # Hjärnan: dela svaret i fraser. Första frasen så tidigt som möjligt (efter 2-3 ord eller ett skiljetecken),
         # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
         twin, lock = twin_for(who, test)
+        twin.camera = dict(CAMERA)
+        twin.ssp_hander = ssp_hander()
+        jpeg = jpeg_for(screen)
         buf, sent_first, full, short = "", False, [], ""
 
         def say(phrase: str):
@@ -510,7 +580,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with lock:
                 for part in twin.reply(text, on_tool=lambda n, a, r: (
-                        gestures.append(json.loads(a or "{}").get("namn")) if n == "rorelse" else None,
+                        gestures.append(json.loads(a or "{}").get("namn")) if n == "rorelse" else
+                        after.append(json.loads(r or "{}").get("gest")) if n == "sten_sax_pase" else None,
                         PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())
                         if n == "be_om_rostprov" else None,
                         emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
@@ -546,7 +617,7 @@ class Handler(BaseHTTPRequestHandler):
                 w.join()
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()}})
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
             text_q.put(None)
         except Exception as e:
             text_q.put(None)
@@ -642,16 +713,20 @@ class Handler(BaseHTTPRequestHandler):
                 pending[0] = ""
                 sent[0] += 1
 
-        def tool_event(n, a):
+        def tool_event(n, a, r=None):
             args = json.loads(a or "{}")
             if n == "rorelse":
                 gestures.append(args.get("namn"))
+            if n == "sten_sax_pase":  # visa handen som verktyget slumpade fram
+                gestures.append(json.loads(r or "{}").get("gest"))
             if n == "be_om_rostprov":  # Robins nästa yttranden märks med röstläget (för röstträningen)
                 PRESENCE["kategori"], PRESENCE["kategori_t"] = args.get("kategori"), time.time()
             emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": args})
 
         tools = []
         twin, lock = twin_for(who)
+        twin.camera = dict(CAMERA)
+        twin.ssp_hander = ssp_hander()
         t0 = time.perf_counter()
         buf = ""
         full = []  # hela svaret, för reserven som gissar röstläget
@@ -660,7 +735,7 @@ class Handler(BaseHTTPRequestHandler):
                 for part in twin.reply(text, on_tool=lambda n, a, r: tools.append((n, a, r)), proactive=proactive):
                     while tools:
                         n, a, r = tools.pop(0)
-                        tool_event(n, a)
+                        tool_event(n, a, r)
                     emit({"type": "text", "delta": part})
                     full.append(part)
                     buf += part
@@ -685,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
                 for w in workers:
                     w.join()
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2)})
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
             pass
         except Exception as e:  # visa felet i appen i stället för att tystna
             emit({"type": "error", "message": f"{type(e).__name__}: {e}"})

@@ -4,8 +4,12 @@
   rum_169.png    bara väggen: varje rad är en övergång mellan vänster- och högerkantens färg, utan Robin
                  (bakgrunden bakom matteringen; Robins eget rum utan dubbelkonturer när huvudet rör sig)
 
-  brain\\.venv\\Scripts\\python.exe twin\\eval\\avtr1_portratt.py
+  brain\\.venv\\Scripts\\python.exe twin\\eval\\avtr1_portratt.py [--bakgrund portratt]
+
+--bakgrund portratt: bakgrunden blir porträttet självt (för rum som inte är en slät vägg; huvudet rör sig så lite
+att den gamla konturen nästan aldrig syns).
 """
+import sys
 from pathlib import Path
 
 import cv2
@@ -25,7 +29,7 @@ def main():
     img[:, 1500:] = right[:, None, :]
     img[:, 420:1500] = sq
     cv2.imwrite(str(EVAL / "robin_169.png"), img)
-    cv2.imwrite(str(EVAL / "rum_169.png"), rum)
+    cv2.imwrite(str(EVAL / "rum_169.png"), img if "portratt" in sys.argv else rum)
     print("klart:", EVAL / "robin_169.png", EVAL / "rum_169.png")
 
 

@@ -86,8 +86,10 @@ class Timeline:
         return bool(self.g or self.p)
 
     def next(self) -> int:
-        if self.g is None and self.p and self.c in self.bounds:
-            self.g, self.o = self.p.pop(0), 0
+        # "!gest" börjar direkt, utan att vänta på en startpunkt (sten, sax, påse: handen precis efter "påse!").
+        # Gesterna börjar alltid i startbilden, och tomgången ligger nära den, så hoppet syns knappt.
+        if self.g is None and self.p and (self.c in self.bounds or self.p[0].startswith("!")):
+            self.g, self.o = self.p.pop(0).lstrip("!"), 0
         if self.g:
             start, n = self.m["gestures"][self.g]
             idx = start + self.o
@@ -103,10 +105,35 @@ class Timeline:
         return [self.next() for _ in range(n)]
 
 
+class Skarpa:
+    """Personlig munskärpning (mun_skarpa.py): MuseTalks 256-ruta -> 512 med Robins riktiga detaljer, innan den
+    skalas till ansiktsrutans storlek. På med TWIN_MUNSKARPA=1 (av tills provet visat att den är bättre)."""
+
+    def __init__(self):
+        import torch
+        from mun_skarpa import VIKTER, MunNet
+        self.on = os.environ.get("TWIN_MUNSKARPA", "0") == "1" and VIKTER.exists()
+        if self.on:
+            self.net = MunNet().to("cuda").eval()
+            self.net.load_state_dict(torch.load(VIKTER, map_location="cuda"))
+            self.net = self.net.half()
+            print("Munskärpning: på", flush=True)
+
+    def __call__(self, recon):
+        if not self.on:
+            return recon
+        import torch
+        with torch.no_grad():
+            x = torch.from_numpy(np.ascontiguousarray(np.stack(recon))).to("cuda").permute(0, 3, 1, 2).half() / 127.5 - 1
+            y = ((self.net(x).clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
+        return list(y)
+
+
 class Face:
     def __init__(self, video: str, name: str, idle_silent: bool = False):
         self.manifest = json.loads(Path(video).with_suffix(".json").read_text(encoding="utf-8"))
         self.g, self.avatar = load(video, name)
+        self.skarpa = Skarpa()
         self.jobs = queue.Queue()
         threading.Thread(target=self._worker, daemon=True).start()
         a = self.avatar
@@ -114,12 +141,33 @@ class Face:
         self.h, self.w = a.frame_list_cycle[0].shape[:2]
         self.h -= self.h % 2
         self.w -= self.w % 2
+        self._use_teeth_ref()
         self.idle_path = Path(a.avatar_path).resolve() / "idle.mp4"
         self.idle_silent = idle_silent
         if not self.idle_path.exists() and not idle_silent:
             self._encode((a.frame_list_cycle[i] for i in range(self.manifest["idle"][1])), None, self.idle_path)
         print(f"Ansiktet klart: {self.n} bilder i banken (tomgång {self.manifest['idle'][1]}, "
               f"gester: {', '.join(self.manifest['gestures'])}), {self.w}x{self.h}", flush=True)
+
+    def _use_teeth_ref(self):
+        """Banker med "ref" (bygg_bank.py): tomgången är riktig video med stängd mun, så tomgångsbildernas
+        referenshalva (latentens kanaler 4-7, den omaskade bilden som MuseTalk läser munnens insida från) byts mot
+        en pratbild med synliga tänder. Den maskade halvan (kanalerna 0-3) är kvar, så pose och ansikte stämmer.
+        AV som standard (TWIN_TANDREF=1 slår på): mätt 2026-11-30 gav det suddigare mun och mustasch och sämre
+        synk/tänder (twin/eval/mat.py: synk 0,38 mot 0,39, tänder 75 % mot 81 %) än tomgångens egna referenser."""
+        ref = self.manifest.get("ref")
+        if ref is None or os.environ.get("TWIN_TANDREF", "0") != "1":
+            return
+        lat = self.avatar.input_latent_list_cycle
+        total = len(lat)
+        r = lat[ref][:, 4:].clone()
+        n_idle = self.manifest["idle"][1]
+        for i in range(n_idle):
+            for j in (i, total - 1 - i):  # MuseTalk lägger banken baklänges efter sig själv
+                t = lat[j].clone()
+                t[:, 4:] = r
+                lat[j] = t
+        print(f"Tandreferens: bild {ref} används som referens för {n_idle} tomgångsbilder", flush=True)
 
     # ---- allt GPU-arbete i en tråd: cuDNN provar ut kärnor per tråd, en ny tråd per anrop gav 40 s per klipp ----
     def _worker(self):
@@ -149,7 +197,9 @@ class Face:
                "-r", str(FPS), "-i", "pipe:0"]
         if wav:
             cmd += ["-i", str(wav), "-c:a", "aac", "-b:a", "128k", "-shortest"]
-        cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-pix_fmt", "yuv420p",
+        # nyckelbild var 5:e bild: webbläsaren hoppar i tomgångsloopen (slutet av varje svar) och ska hamna exakt
+        # och snabbt på rätt bild; med långa GOP hann fel bild synas
+        cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", "-g", "5", "-pix_fmt", "yuv420p",
                 "-movflags", "+faststart", str(out)]
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         for f in frames:
@@ -231,7 +281,7 @@ class Face:
                         feat = g["pe"](wb.to(g["device"]))
                         lb = lb.to(device=g["device"], dtype=g["unet"].model.dtype)
                         pred = g["unet"].model(lb, g["timesteps"], encoder_hidden_states=feat).sample
-                        recon = g["vae"].decode_latents(pred.to(dtype=g["vae"].vae.dtype))[:bs]
+                        recon = self.skarpa(g["vae"].decode_latents(pred.to(dtype=g["vae"].vae.dtype))[:bs])
                         for res in recon:
                             idx = order[k]
                             x1, y1, x2, y2 = a.coord_list_cycle[idx]
@@ -256,7 +306,8 @@ SESSIONS: dict[str, dict] = {}
 from concurrent.futures import ThreadPoolExecutor
 POOL = ThreadPoolExecutor(max_workers=8)
 CTX_FRAMES = 25          # ljudkontext bakåt (1 s) vid beräkning av whisper-funktioner för en bit
-JPEG_WIDTH = 832         # bildbredd i strömmen: 640 gav för lite detalj i munnen och tänderna; webbläsaren skalar upp
+MUN_TONING = 5          # bildrutor i början av ett svar där munnen tonas från originalet till MuseTalks (inget ryck)
+JPEG_WIDTH = 832        # bildbredd i strömmen: 640 gav för lite detalj i munnen och tänderna; webbläsaren skalar upp
 
 
 def _stream_chunk(face: "Face", sess: dict, final: bool) -> list[bytes]:
@@ -287,24 +338,28 @@ def _stream_chunk(face: "Face", sess: dict, final: bool) -> list[bytes]:
                 feat = g["pe"](wb.to(g["device"]))
                 pred = g["unet"].model(lb.to(device=g["device"], dtype=g["unet"].model.dtype), g["timesteps"],
                                        encoder_hidden_states=feat).sample
-                recon = g["vae"].decode_latents(pred.to(dtype=g["vae"].vae.dtype))[:bs]
+                recon = face.skarpa(g["vae"].decode_latents(pred.to(dtype=g["vae"].vae.dtype))[:bs])
                 for k, res in enumerate(recon):
-                    frames.append((order[b + k], res))
+                    frames.append((order[b + k], res, f0 + b + k))
         sess["frames_out"] += due
     if final:  # gör klart en gest som inte hann bli färdig medan tvillingen pratade (utan munrörelse)
         while tl.busy():
-            frames.append((tl.next(), None))
+            frames.append((tl.next(), None, None))
 
     def finish(item):  # sammanfogning med originalbilden + JPEG, på processorn (parallellt, cv2 släpper GIL)
-        idx, res = item
+        idx, res, n = item
         f = a.frame_list_cycle[idx]
         if res is not None:
             x1, y1, x2, y2 = a.coord_list_cycle[idx]
             res = cv2.resize(res.astype(np.uint8), (x2 - x1, y2 - y1))
+            if n is not None and n < MUN_TONING:  # mjuk övergång från den riktiga munnen till MuseTalks i början
+                t = (n + 1) / (MUN_TONING + 1)
+                res = cv2.addWeighted(f[y1:y2, x1:x2], 1 - t, res, t, 0)
             f = g["get_image_blending"](f.copy(), res, [x1, y1, x2, y2], a.mask_list_cycle[idx], a.mask_coords_list_cycle[idx])
         h, w = f.shape[:2]
-        small = cv2.resize(f, (JPEG_WIDTH, int(h * JPEG_WIDTH / w) // 2 * 2), interpolation=cv2.INTER_AREA)
-        return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+        jw = sess.get("w") or JPEG_WIDTH
+        small = cv2.resize(f, (jw, int(h * jw / w) // 2 * 2), interpolation=cv2.INTER_AREA)
+        return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, sess.get("q") or 90])[1].tobytes()
     return list(POOL.map(finish, frames))
 
 
@@ -337,8 +392,11 @@ class Handler(BaseHTTPRequestHandler):
             raw = q.get("state", ["0"])[0]
             state = json.loads(raw) if raw.startswith("{") else {"c": int(raw)}
             sess = SESSIONS[sid] = {"tl": Timeline(FACE.manifest, state), "buf16": np.zeros(0, np.float32),
-                                    "samples24": 0, "frames_out": 0, "t": time.time()}
-        if (add := q.get("add", [None])[0]) and add in FACE.manifest["gestures"]:
+                                    "samples24": 0, "frames_out": 0, "t": time.time(),
+                                    # bildstorlek efter skärmen (w=bredd, q=JPEG-kvalitet): mobilen hann inte avkoda
+                                    # 350 kB-bilder i 25 bilder/s, och då hackade även ljudet
+                                    "w": int(q["w"][0]) if q.get("w") else None, "q": int(q["q"][0]) if q.get("q") else None}
+        if (add := q.get("add", [None])[0]) and add.lstrip("!") in FACE.manifest["gestures"]:
             sess["tl"].p.append(add)
         if body:
             pcm = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768

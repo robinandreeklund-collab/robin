@@ -13,11 +13,19 @@
   #rt { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; object-position: 50% 30%; }
   #rt.on { opacity: 1; }
   #talk.on { opacity: 1; }
+  /* Liggande skärm: visa hela bilden (banken är 3:4) i stället för att klippa bort halva höjden, med en suddig
+     kopia av tomgången bakom, som i ett videosamtal. Stående skärm (mobil): fyll skärmen som förut. */
+  #bg { display: none; }
+  @media (min-aspect-ratio: 4/5) {
+    video, #rt { object-fit: contain; object-position: 50% 50%; background: transparent; }
+    #bg { display: block; object-fit: cover; filter: blur(36px) brightness(.8); transform: scale(1.15); }
+  }
   #tag { position: fixed; padding: 4px 10px; border-radius: 999px; background: var(--pill); color: #fff; opacity: .75; }
 </style>
 </head>
 <body>
 <!-- Tomgångsloopen (LivePortrait: lugna huvudrörelser + blinkningar) och talklippen (MuseTalk) på samma bildrutor. -->
+<video id="bg" src="/face/idle.mp4" muted loop playsinline autoplay aria-hidden="true"></video>
 <video id="idle" src="/face/idle.mp4" muted loop playsinline autoplay></video>
 <video id="talk" playsinline></video>
 <div id="tag">AI-version av mig</div>
@@ -124,7 +132,16 @@
         if (!shown) { shown = true; cv.classList.add('on'); idle.pause(); }
       }
       if (endResume !== null && !frames.length && now >= tNext) {  // klart: tillbaka till tomgången på rätt bildruta
-        idle.currentTime = (endResume % FRAMES) / FPS; idle.play().catch(() => {});
+        // Pratbilden ligger kvar tills tomgångsvideon verkligen visar rätt bild (seeked + en ritad bildruta);
+        // annars syntes en kort stund en annan bild, ett ryck i övergången.
+        const target = (endResume % FRAMES) / FPS;
+        idle.pause(); idle.currentTime = target;
+        const reveal = () => { idle.play().catch(() => {});
+          const hide = () => { cv.classList.remove('on'); shown = false; if (doneCb) { const d = doneCb; doneCb = null; d(); } };
+          if (idle.requestVideoFrameCallback) idle.requestVideoFrameCallback(() => requestAnimationFrame(hide));
+          else requestAnimationFrame(() => requestAnimationFrame(hide)); };
+        let revealed = false; const once = () => { if (!revealed) { revealed = true; reveal(); } };
+        idle.addEventListener('seeked', once, { once: true }); setTimeout(once, 400);
         active = false;
         if (stat) {  // mätningen till servern, och bufferten inför nästa svar
           stat.avkodning_ms = Math.round(stat.avkodning_ms / Math.max(1, stat.bitar)); if (stat.minsta_marginal_ms === 1e9) stat.minsta_marginal_ms = null;
@@ -134,8 +151,6 @@
           localStorage.setItem('twinBuffer', BUFFER_S.toFixed(2)); stat.ny_buffert_s = BUFFER_S;
           fetch('/api/diag', { method: 'POST', body: JSON.stringify(stat) }).catch(() => {}); stat = null;
         }
-        requestAnimationFrame(() => requestAnimationFrame(() => { cv.classList.remove('on'); shown = false;
-          if (doneCb) { const d = doneCb; doneCb = null; d(); } }));
       }
     }
     requestAnimationFrame(loop);

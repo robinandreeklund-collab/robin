@@ -1,0 +1,5 @@
+ditto-talkinghead/
+.venv/
+checkpoints/
+private/
+

@@ -68,7 +68,13 @@ def get_landmark_and_bbox(img_list, upperbondrange=0):
         coords_list.append((max(0, x1), y1, min(w, x2), min(h, y2)))
     missing = sum(c == coord_placeholder for c in coords_list)
     if missing:
-        print(f"Varning: inget ansikte i {missing} av {len(frames)} bilder")
+        # bilder utan ansikte (profil, hand framför ansiktet): närmaste bilds ruta, så att masker och latenter går
+        # att räkna (MuseTalk kraschar på tomma rutor). Munnen blir ändå bara synlig där ansiktet syns.
+        ok = [i for i, c in enumerate(coords_list) if c != coord_placeholder]
+        for i, c in enumerate(coords_list):
+            if c == coord_placeholder and ok:
+                coords_list[i] = coords_list[min(ok, key=lambda j: abs(j - i))]
+        print(f"Varning: inget ansikte i {missing} av {len(frames)} bilder (närmaste ruta används)")
     return coords_list, frames
 
 
