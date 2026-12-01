@@ -1,0 +1,174 @@
+"""Ansiktsserver med Avatar Forcing (af_motor.py) och v4-bilden. Samma gränssnitt som Ditto-servern
+(twin/ditto/ditto_server.py), så att appen byter med TWIN_FACE_URL=http://127.0.0.1:8794.
+
+  .venv\\Scripts\\python.exe af_server.py [--port 8794] [--bild private\\robin_v4.jpg] [--nfe 10]
+
+  GET  /info, /idle.mp4
+  POST /stream?sid=&state=&final=&w=&q=     talet: PCM16 24 kHz i bitar -> JPEG-bilder (block om 10)
+  POST /lyssna?sid=&state=&final=&w=&q=     lyssnarläget: användarens ljud (PCM16 24 kHz); kamerabilder med
+                                            Content-Type image/jpeg -> användarens rörelse
+Svaren: [antal][längd][jpeg]... med X-State/X-Resume (tomgångsbilden att fortsätta på efter final).
+"""
+import argparse
+import json
+import queue
+import struct
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import cv2
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import af_motor as am  # noqa: E402
+
+JPEG_W, JPEG_Q = 696, 88
+M: "am.Motor | None" = None
+SESS: dict[str, "am.Session"] = {}
+IDLE_MP4 = HERE / "private" / "af_idle.mp4"
+
+# Allt grafikkortsarbete i en tråd (cuDNN/minne per tråd; samma lärdom som Ditto- och MuseTalk-servrarna)
+_JOBS: queue.Queue = queue.Queue()
+
+
+def _gpu_worker():
+    while True:
+        fn, done, box = _JOBS.get()
+        try:
+            box["r"] = fn()
+        except Exception as e:  # noqa: BLE001
+            box["e"] = e
+        done.set()
+
+
+def gpu_run(fn):
+    done, box = threading.Event(), {}
+    _JOBS.put((fn, done, box))
+    done.wait()
+    if "e" in box:
+        raise box["e"]
+    return box["r"]
+
+
+def jpg(f, w, q):
+    h0, w0 = f.shape[:2]
+    if w and w < w0:
+        f = cv2.resize(f, (w, int(h0 * w / w0) // 2 * 2), interpolation=cv2.INTER_AREA)
+    return cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, q])[1].tobytes()
+
+
+def koda_tomgang(frames):
+    import subprocess
+    h, w = frames[0].shape[:2]
+    p = subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
+                          "-r", "25", "-i", "pipe:0", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-g", "5",
+                          "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(IDLE_MP4)], stdin=subprocess.PIPE)
+    for f in frames:
+        p.stdin.write(np.ascontiguousarray(f).tobytes())
+    p.stdin.close()
+    p.wait()
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        p = urlparse(self.path).path
+        if p == "/idle.mp4":
+            return self._send(200, IDLE_MP4.read_bytes(), "video/mp4")
+        if p == "/info":
+            body = {"frames": len(M.idle_frames), "fps": am.FPS, "gestures": [], "lyssna": {}, "motor": "avatarforcing",
+                    "lyssnarstrom": True}
+            return self._send(200, json.dumps(body).encode(), "application/json")
+        self._send(404, b"", "text/plain")
+
+    def _state(self, q):
+        raw = q.get("state", ["0"])[0]
+        return json.loads(raw).get("c", 0) if raw.startswith("{") else int(raw)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if u.path not in ("/stream", "/lyssna"):
+            return self._send(404, b"", "text/plain")
+        lyssna = u.path == "/lyssna"
+        sid, final = q["sid"][0], q.get("final", ["0"])[0] == "1"
+        w = int(q["w"][0]) if q.get("w") else JPEG_W
+        qual = int(q["q"][0]) if q.get("q") else JPEG_Q
+        bild = self.headers.get("Content-Type", "").startswith("image/")
+        t0 = time.perf_counter()
+
+        def job():
+            s = SESS.get(sid)
+            if s is None:
+                s = SESS[sid] = am.Session(M, self._state(q))
+            if bild:  # kamerabild: användarens ansikte -> rörelsen för bildrutorna som kommer
+                s.lagg_kamera(body)
+                return s, [], None
+            s.lagg_ljud(body, "user" if lyssna else "avatar")
+            frames = s.step(final, lyssna=lyssna)
+            resume = None
+            if final:
+                tail, resume = s.avsluta()
+                frames += tail
+            return s, frames, resume
+        try:
+            s, frames, resume = gpu_run(job)
+        except Exception as ex:  # t.ex. minnet: svara tomt i stället för att hänga, och logga
+            print(f"fel i {u.path}: {type(ex).__name__}: {ex}", flush=True)
+            SESS.pop(sid, None)
+            return self._send(500, b"", "text/plain")
+        if final:
+            SESS.pop(sid, None)
+        for k in [k for k, v in SESS.items() if time.time() - v.t > 300]:
+            SESS.pop(k, None)
+        jpgs = [jpg(f, w, qual) for f in frames]
+        if jpgs:
+            print(f"{'lyssna' if lyssna else 'ström'} {sid[:6]}: {len(jpgs)} bilder på {time.perf_counter() - t0:.2f} s",
+                  flush=True)
+        data = struct.pack("<I", len(jpgs)) + b"".join(struct.pack("<I", len(j)) + j for j in jpgs)
+        r = resume if resume is not None else 0
+        return self._send(200, data, "application/octet-stream",
+                          {"X-State": json.dumps({"c": r}), "X-Resume": str(r), "X-Frames": str(len(jpgs))})
+
+
+def main():
+    global M
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8794)
+    ap.add_argument("--bild", default=str(HERE / "private" / "robin_v4.jpg"))
+    ap.add_argument("--nfe", type=int, default=10)
+    ap.add_argument("--minne", type=float, default=4.5, help="tak för grafikminnet i GB")
+    a = ap.parse_args()
+    threading.Thread(target=_gpu_worker, daemon=True).start()
+    # Grafikkortet delas med språkmodellen (LM Studio), rösten och hörseln: utan tak höll PyTorch 13,7 GB i reserv
+    # och allt blev långsamt (minnet fullt). Med tak frigör den reserven själv.
+    import torch
+    torch.cuda.set_per_process_memory_fraction(a.minne / (torch.cuda.get_device_properties(0).total_memory / 2**30))
+    M = gpu_run(lambda: am.Motor(str(Path(a.bild).resolve()), nfe=a.nfe))
+    print(f"grafikminne: {torch.cuda.max_memory_allocated() / 2**30:.1f} GB som mest, "
+          f"{torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
+    koda_tomgang(M.idle_frames)
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), H)
+    print(f"Avatar Forcing-ansiktsserver: http://127.0.0.1:{a.port}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

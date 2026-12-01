@@ -386,10 +386,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n)
-        if url.path == "/face/react":  # lyssnarläget: kort reaktion ovanpå tomgången (Ditto-servern /react)
+        if url.path in ("/face/react", "/face/lyssna"):  # lyssnarläget: Ditto /react, Avatar Forcing /lyssna
             import urllib.request
             try:
-                req = urllib.request.Request(f"{FACE_URL}/react?{url.query}", data=b"", method="POST")
+                req = urllib.request.Request(f"{FACE_URL}{url.path[5:]}?{url.query}", data=body, method="POST",
+                                             headers={"Content-Type": self.headers.get("Content-Type",
+                                                                                       "application/octet-stream")})
                 with urllib.request.urlopen(req, timeout=5) as r:
                     return self._send(200, r.read(), "application/octet-stream",
                                       {k: r.headers[k] for k in ("X-Start", "X-Resume", "X-Frames") if r.headers.get(k)})

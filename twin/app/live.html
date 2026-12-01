@@ -71,8 +71,11 @@
   // talet börjar där den slutar (tomgångsbilden efter reaktionen).
   function freeze() {
     if (reacting) { reacting.freezeAfter = true; return reacting.resume; }
+    // lyssnarströmmen (Avatar Forcing) spelas fortfarande: talet börjar där den slutar, tomgången står still där
+    if (active && endResume !== null) { freezeRt = true; return endResume; }
     idle.pause(); return frame();
   }
+  let freezeRt = false;
 
   // ---- lyssnarläget (som Emma/Nuplex): små nickar och leenden medan någon pratar ----
   // Ditto-servern räknar fram reaktionen från en tomgångsbild en bit fram (LEAD), med samma rörelsetillstånd som
@@ -166,16 +169,18 @@
     chain = chain.then(async () => {
       actx = actx || new AudioContext(); if (actx.state !== 'running') await actx.resume();
       if (!active) { active = true; endResume = null; frames = []; shown = false; started = false; pend = []; pendDur = 0; tNext = 0; stat = newStat(); }
-      stat.bitar++; stat.bytes += (ev.audio || '').length + ev.frames.reduce((a, f) => a + f.length, 0);
+      stat.bitar++; stat.bytes += (ev.audio || '').length + (ev.frames || []).reduce((a, f) => a + f.length, 0);
+      const nBilder = ev.blobs ? ev.blobs.length : ev.frames.length;
       const td = performance.now();
-      let dur = ev.frames.length / FPS, buf = null;
+      let dur = nBilder / FPS, buf = null;
       if (ev.audio) {
         const b = b64bytes(ev.audio), n = b.length / 2, dv = new DataView(b.buffer);
         buf = actx.createBuffer(1, n, ev.sr);
         const ch = buf.getChannelData(0); for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
         dur = n / ev.sr;
       }
-      const bmps = await Promise.all(ev.frames.map(f => createImageBitmap(new Blob([b64bytes(f)], { type: 'image/jpeg' }))));
+      const blobs = ev.blobs || ev.frames.map(f => new Blob([b64bytes(f)], { type: 'image/jpeg' }));
+      const bmps = await Promise.all(blobs.map(b => createImageBitmap(b)));
       stat.avkodning_ms += performance.now() - td;
       const item = { buf, dur, bmps };
       if (started) schedule(item);
@@ -183,7 +188,7 @@
     });
     return chain;
   }
-  function rtEnd(resume) { chain = chain.then(() => { if (!started) flush(); endResume = resume; }); }
+  function rtEnd(resume) { chain = chain.then(() => { if (!started) flush(); endResume = resume; }); return chain; }
   function rtDone() { return new Promise(r => { doneCb = r; if (!active) { doneCb = null; r(); } }); }
   function rtStop() {
     sources.splice(0).forEach(s => { try { s.stop(); } catch (e) {} });
@@ -207,7 +212,8 @@
         // annars syntes en kort stund en annan bild, ett ryck i övergången.
         const target = (endResume % FRAMES) / FPS;
         idle.pause(); idle.currentTime = target;
-        const reveal = () => { idle.play().catch(() => {});
+        const stay = freezeRt; freezeRt = false;
+        const reveal = () => { if (!stay) idle.play().catch(() => {});
           const hide = () => { cv.classList.remove('on'); shown = false; if (doneCb) { const d = doneCb; doneCb = null; d(); } };
           if (idle.requestVideoFrameCallback) idle.requestVideoFrameCallback(() => requestAnimationFrame(hide));
           else requestAnimationFrame(() => requestAnimationFrame(hide)); };

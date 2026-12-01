@@ -1,0 +1,4 @@
+AvatarForcing/
+.venv/
+private/
+*.log

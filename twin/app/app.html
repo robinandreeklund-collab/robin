@@ -364,7 +364,7 @@
       if (voiceMs >= VAD.startMs) {  // någon börjar prata: öppna en lyssnarsession och skicka det som hörts
         recState = 'speech'; sid = Math.random().toString(36).slice(2); ending = false;
         out = preroll.slice(); outMs = out.length * ms; totalMs = outMs; preroll = []; silenceMs = 0;
-        setStatus('listening', 'Hör dig'); mic.classList.add('rec'); you.textContent = ''; flushListen(false);
+        setStatus('listening', 'Hör dig'); mic.classList.add('rec'); you.textContent = ''; lyssnaStart(); flushListen(false);
       }
       return;
     }
@@ -400,6 +400,50 @@
     if (before < 280 && pauseMs >= 280 && voicedSinceReact >= 1400) tryReact(pickReaction());
   }
 
+  // ---- lyssnarströmmen (Avatar Forcing, /info.lyssnarstrom): medan man pratar räknar motorn fram tvillingens
+  // ansikte ur ens röst och kameran (nickar, leenden, blick) och bilderna visas som talet; när man är klar fortsätter
+  // svaret från samma rörelse. Ljudet skickas som 24 kHz (varannan 48 kHz-prov, medelvärde).
+  let lyssnarStrom = false, lsid = null, lchain = Promise.resolve(), lstate = 0;
+  fetch('/face/info').then(r => r.json()).then(i => { lyssnarStrom = !!i.lyssnarstrom; }).catch(() => {});
+  const LYSSNA_LEAD = 30;  // bilder fram: ungefär när de första lyssnarbilderna hinner visas
+  function till24(buf48) {
+    const a = new Int16Array(buf48), o = new Int16Array(a.length >> 1);
+    for (let i = 0; i < o.length; i++) o[i] = (a[2 * i] + a[2 * i + 1]) >> 1;
+    return o.buffer;
+  }
+  function packa(buf) {  // [antal][längd][jpeg]... -> Blob-lista
+    const dv = new DataView(buf), n = dv.getUint32(0, true), out = []; let o = 4;
+    for (let i = 0; i < n; i++) { const L = dv.getUint32(o, true); o += 4; out.push(new Blob([new Uint8Array(buf, o, L)], { type: 'image/jpeg' })); o += L; }
+    return out;
+  }
+  function lyssnaStart() {
+    const t = twin();
+    if (!lyssnarStrom || !t || !t.rt || lsid) return;
+    lsid = 'l' + Math.random().toString(36).slice(2);
+    lstate = ((t.frame ? t.frame() : 0) + LYSSNA_LEAD) % 100000;
+  }
+  function lyssnaSkicka(pcm48, final) {
+    if (!lsid) return Promise.resolve(null);
+    const mySid = lsid, bild = window.__camGrab && !final ? window.__camGrab() : null;
+    lchain = lchain.then(async () => {
+      const q = `sid=${mySid}&state=${encodeURIComponent(JSON.stringify({ c: lstate }))}`;
+      if (bild) await fetch(`/face/lyssna?${q}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' },
+        body: Uint8Array.from(atob(bild), c => c.charCodeAt(0)) }).catch(() => {});
+      const r = await fetch(`/face/lyssna?${q}&final=${final ? 1 : 0}`, { method: 'POST', body: pcm48 ? till24(pcm48) : new ArrayBuffer(0) });
+      if (!r.ok) return null;
+      const blobs = packa(await r.arrayBuffer());
+      if (blobs.length && !playing && !busy) twin().rt.push({ blobs, audio: null });
+      return final ? parseInt(r.headers.get('X-Resume') || '0') : null;
+    }).catch(() => null);
+    return lchain;
+  }
+  async function lyssnaSlut() {  // sista biten + vägen tillbaka; talet fortsätter sedan där lyssnandet slutade
+    if (!lsid) return;
+    const resume = await lyssnaSkicka(null, true);
+    lsid = null;
+    if (resume !== null && twin().rt.active()) await twin().rt.end(resume);
+  }
+
   function pcm16(blocks) {
     const n = blocks.reduce((a, b) => a + b.length, 0), o = new Int16Array(n); let k = 0;
     for (const b of blocks) for (let i = 0; i < b.length; i++) o[k++] = Math.max(-1, Math.min(1, b[i])) * 32767;
@@ -411,6 +455,7 @@
     if (!sid) return;
     const body = pcm16(out), mySid = sid; out = []; outMs = 0;
     if (final) ending = true;
+    if (body.byteLength) lyssnaSkicka(body, false);
     chain = chain.then(async () => {
       if (mySid !== sid) return;
       let r;
@@ -422,12 +467,13 @@
         if (/\b(haha|hehe|hihi|ha ha)\b/i.test(r.partial.slice(-30))) tryReact('lyssna_skratt', 1500); }
       if (r.state === 'done') {
         // snabb första reaktion: en nick direkt när man är klar, medan svaret tänks fram (talet börjar där den slutar)
-        tryReact(Math.random() < 0.6 ? 'lyssna_nick' : 'lyssna_mm', 900);
+        if (lsid) await lyssnaSlut();  // Avatar Forcing: lyssnarströmmen avslutas, talet fortsätter därifrån
+        else tryReact(Math.random() < 0.6 ? 'lyssna_nick' : 'lyssna_mm', 900);
         resetListen();
         if (r.who === 'robin' && !seen) idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
         send(r.text, r.who || null);
       } else if (r.state === 'noise') {
-        resetListen(); you.classList.remove('show'); idleStatus();
+        lyssnaSlut(); resetListen(); you.classList.remove('show'); idleStatus();
       } else if (final) {  // klar från vår sida (släppt mellanslag): fråga igen tills sista tolkningen är klar
         setStatus('thinking', 'Lyssnar klart …');
         setTimeout(() => { if (mySid === sid) flushListen(true); }, 120);
