@@ -17,7 +17,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     src = config.DATA / "tvilling.db"
     bak = config.DATA / f"tvilling.fore_minne_v2_{time.strftime('%Y%m%d_%H%M')}.db"
-    shutil.copy2(src, bak)
+    db.kopiera(bak)
     print("säkerhetskopia:", bak.name)
     con = db.connect()
     client = OpenAI(base_url=config.LMSTUDIO_URL, api_key="lm-studio")

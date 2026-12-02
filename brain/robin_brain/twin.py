@@ -6,7 +6,10 @@ Thinking (reasoning_effort): Qwen 9B tänker 0,4-2 s innan första ordet med "lo
 repliken låter som att något ska göras (wants_action) eller när tvillingen själv tar initiativet (intervjuläget).
 """
 import json
+import random
 import re
+import sqlite3
+import threading
 from pathlib import Path
 from datetime import datetime
 from typing import Iterator
@@ -255,6 +258,19 @@ FAKTA_PAMINNELSE = ("Gäller frågan något verkligt (familjen, vad som hänt, n
 
 def wants_action(text: str) -> bool:
     return bool(ACTION_WORDS.search(text))
+
+
+_TRAD = threading.local()
+
+
+def _tradens_con():
+    """En lätt, skrivskyddad databasanslutning per tråd (för förhämtningen)."""
+    c = getattr(_TRAD, "con", None)
+    if c is None:
+        c = sqlite3.connect(config.DATA / "tvilling.db", timeout=5, check_same_thread=True)
+        c.row_factory = sqlite3.Row
+        _TRAD.con = c
+    return c
 
 
 # Vad den som pratar kallar personerna ("mamma" är Evelina för barnen men Petra för Robin), så att rätt profil hämtas.
@@ -763,9 +779,30 @@ class Twin:
         så att hämtningen är gratis när meningen är klar."""
         if partial and len(partial.split()) >= 3:
             try:
-                self.memory.embed_one(entiteter.correct(self.con, partial))
+                # Egen anslutning per tråd: förhämtningen körs i en annan tråd än svaret, och en sqlite-anslutning får
+                # inte användas av två trådar samtidigt (gav sporadiska fel när någon pratade medan tvillingen svarade).
+                self.memory.embed_one(entiteter.correct(_tradens_con(), partial))
             except Exception:
                 pass
+
+    def forvarm(self) -> bool:
+        """Förbearbeta systemprompten i LM Studio (prefix-cachen) så att första svaret inte väntar ~2 s på ~6 000 token.
+        Görs bara när prompten har ändrats sedan förra gången. True om den värmdes."""
+        import hashlib
+        sp = self._system_prompt()
+        h = hashlib.sha1(sp.encode("utf-8")).hexdigest()
+        if getattr(self, "_varm", None) == h:
+            return False
+        try:
+            self.client.chat.completions.create(
+                model=config.CHAT_MODEL, messages=[{"role": "system", "content": sp}] + self._history()
+                + [{"role": "user", "content": "."}], tools=tools_for(self.is_owner), max_tokens=1, temperature=0,
+                extra_body={"reasoning_effort": "none", **SAMPLING})
+            self._varm = h
+            return True
+        except Exception as e:
+            print("förvärmning:", e, flush=True)
+            return False
 
     def answer_once(self, text: str, temperature: float = 0.7) -> str:
         """Ett svar som tvillingen skulle ge, utan historik, verktyg eller sparande (träningsrummet)."""
@@ -914,20 +951,29 @@ class Twin:
                 break
         if not answer.strip():  # inget sagt (efter verktyg, eller allt filtrerat/tomt): be om ett kort svar
             # Qwen 9B slutar ibland efter ett verktygsanrop utan att säga något. Be om ett kort svar, utan verktyg.
-            messages.append({"role": "system", "content": "Svara nu kort med ord, som Robin. Inga verktyg."})
-            stream = self.client.chat.completions.create(
-                model=config.CHAT_MODEL, messages=messages, temperature=config.TEMPERATURE, stream=True,
-                extra_body={"reasoning_effort": "none", **SAMPLING})
-            for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta.content and (d := rep.feed(chunk.choices[0].delta.content)):
-                    answer += d
-                    round_text += d
-                    yield d
+            # Som användarrad: Qwen-mallen kastar fel på ett systemmeddelande som inte står först.
+            messages.append({"role": "user", "content": "(Svara nu kort med ord, som Robin. Inga verktyg.)"})
+            try:
+                stream = self.client.chat.completions.create(
+                    model=config.CHAT_MODEL, messages=messages, temperature=config.TEMPERATURE, stream=True,
+                    max_tokens=300, extra_body={"reasoning_effort": "none", **SAMPLING})
+                for chunk in stream:
+                    if chunk.choices and chunk.choices[0].delta.content and (d := rep.feed(chunk.choices[0].delta.content)):
+                        answer += d
+                        round_text += d
+                        yield d
+            except Exception as ex:  # noqa: BLE001 - ett svar ska alltid komma
+                print(f"reservsvar misslyckades: {ex}", flush=True)
             if (d := rep.flush()):
                 answer += d
                 round_text += d
                 yield d
-            messages.pop()  # systemknuffen sparas inte i historiken
+            messages.pop()  # knuffen sparas inte i historiken
+            if not answer.strip():
+                d = random.choice(["Hm, vad sa du?", "Förlåt, jag tappade tråden. Säg igen?"])
+                answer += d
+                round_text += d
+                yield d
         if not did and not proactive:  # bad tydligt om en rörelse men modellen glömde verktyget: gör den ändå
             for pat, name in GEST_BEGARAN:
                 if pat.search(text):

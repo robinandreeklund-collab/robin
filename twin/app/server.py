@@ -447,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
             elif what == "bit":
                 r = inspelning.bit(q["id"][0], int(q["n"][0]), q.get("typ", [""])[0], body)
             elif what == "klar":
-                r = inspelning.klar(q["id"][0], json.loads(body or b"{}"))
+                r = inspelning.klar(q["id"][0], json.loads((body or b"{}").decode("utf-8", "replace")))
             else:
                 return self._send(404, b"", "text/plain")
             return self._send(200, json.dumps(r, ensure_ascii=False).encode("utf-8"), "application/json")
@@ -461,6 +461,8 @@ class Handler(BaseHTTPRequestHandler):
             part = st.get("partial") or ""
             if st["state"] == "listening" and len(part.split()) >= 3 and PREFETCHED.get(sid) != part:
                 PREFETCHED[sid] = part
+                for k in [k for k in list(PREFETCHED) if k not in LISTEN.items]:  # avbrutna sessioner
+                    PREFETCHED.pop(k, None)
                 who_now = PRESENCE.get("name") if time.time() - PRESENCE.get("t", 0) < 30 else None
                 threading.Thread(target=lambda p=part, w=who_now: twin_for(w or "robin")[0].prefetch(p),
                                  daemon=True).start()
@@ -479,12 +481,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"text": text, "s": round(time.perf_counter() - t0, 2), **who},
                                               ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/say":  # fast fras (hälsningen), utan att gå via hjärnan
-            req = json.loads(body or b"{}")
+            req = json.loads((body or b"{}").decode("utf-8", "replace"))
             frame = req.get("frame")
             ev, _ = speak_media(req.get("text", ""), None if frame is None else {"c": frame})
             return self._send(200, json.dumps(ev, ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/rt":  # realtidsvägen: strömmande hjärna -> röst -> ansikte -> webbläsare
-            req = json.loads(body or b"{}")
+            req = json.loads((body or b"{}").decode("utf-8", "replace"))
             if req.get("bild"):  # kamerabilden just när frågan ställdes (bara i minnet, sparas aldrig)
                 import base64
                 try:
@@ -494,12 +496,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
                             test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"))
         if url.path == "/api/chat":
-            req = json.loads(body or b"{}")
+            req = json.loads((body or b"{}").decode("utf-8", "replace"))
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
                               req.get("frame"), bool(req.get("proaktiv")))
         if url.path == "/api/diag":  # mätning från webbläsaren efter varje svar (live.html): uppehåll, hoppade bilder
             try:
-                d = json.loads(body or b"{}")
+                d = json.loads((body or b"{}").decode("utf-8", "replace"))
                 d["tid"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 d["fran"] = self.client_address[0]
                 (REPO / "brain" / "data").mkdir(parents=True, exist_ok=True)
@@ -887,10 +889,30 @@ class DualServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
 
+def _forvarm_loop():
+    """Håller LM Studios prefix-cache varm: systemprompten för Robin förbearbetas vid start, och var tionde minut för
+    de tvillingar vars prompt har ändrats (profilen skrivs om på natten, nya minnen i kärnan). Första svaret på morgonen
+    väntade annars ~2 s. Hoppar över en tvilling som just svarar (låset)."""
+    import time as _t
+    twin_for("robin")
+    while True:
+        with TWINS_LOCK:
+            par = list(TWINS.items())
+        for key, (twin, lock) in par:
+            if lock.acquire(blocking=False):
+                try:
+                    if twin.forvarm():
+                        print(f"förvärmd: {key}", flush=True)
+                finally:
+                    lock.release()
+        _t.sleep(600)
+
+
 def main():
     global TRAIN
     sys.stdout.reconfigure(encoding="utf-8")
     threading.Thread(target=EARS.warm, daemon=True).start()  # ladda Whisper medan sidan öppnas
+    threading.Thread(target=_forvarm_loop, daemon=True, name="forvarm").start()
     import traning_api
     TRAIN = traning_api.TrainingAPI(EARS, VOICE_URL, identity_call, lambda: Twin("robin", save=False))
     # TWIN_HOST=0.0.0.0 gör appen nåbar från hemnätverket (laptopen, twin/laptop/tvilling.py). Kräver att

@@ -28,6 +28,15 @@ VET_INTE = ["vet inte", "minns inte", "ingen aning", "har inte", "kommer inte ih
             "har ingen", "inte säker", "inget minne", "berättat", "kan inte"]
 
 
+def _kopiera_db(mal: Path):
+    """Kopia via SQLites backup-API (databasen kör WAL: en filkopia kan missa det senaste)."""
+    import sqlite3
+    src, dst = sqlite3.connect(REAL / "tvilling.db", timeout=30), sqlite3.connect(str(mal))
+    src.backup(dst)
+    dst.close()
+    src.close()
+
+
 def setup(box: Path, copy_db: bool):
     if box.exists():
         shutil.rmtree(box)
@@ -36,7 +45,7 @@ def setup(box: Path, copy_db: bool):
         if (REAL / f).exists():
             shutil.copy2(REAL / f, box / f)
     if copy_db:
-        shutil.copy2(REAL / "tvilling.db", box / "tvilling.db")
+        _kopiera_db(box / "tvilling.db")
     os.environ["ROBIN_DATA"] = str(box)
 
 
@@ -154,7 +163,7 @@ def main():
         if BOX_REAL.exists():
             shutil.rmtree(BOX_REAL)
         BOX_REAL.mkdir(parents=True)
-        shutil.copy2(REAL / "tvilling.db", BOX_REAL / "tvilling.db")
+        _kopiera_db(BOX_REAL / "tvilling.db")
         shutil.copy2(REAL / "persona.md", BOX_REAL / "persona.md")
         importlib.reload(cfg)
         cfg.DATA = BOX_REAL

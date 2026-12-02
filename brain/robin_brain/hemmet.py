@@ -276,12 +276,17 @@ def utfor(plan: dict) -> str:
                 _anrop("POST", "/api/services/google_assistant_sdk/send_text_command", {"command": plan["google"]}, 15)
                 return f"Okej, jag har bett Google om det ({plan['namn']})."
             return google_svar(text, plan)
-        _anrop("POST", f"/api/services/{plan['doman']}/{plan['tjanst']}", plan["data"], 10)
+        andrade = _anrop("POST", f"/api/services/{plan['doman']}/{plan['tjanst']}", plan["data"], 10)
     except (urllib.error.URLError, OSError) as ex:
         return f"Det gick inte, hemmet svarade inte ({getattr(ex, 'code', '') or 'fel'})."
-    time.sleep(0.6)
+    _CACHE["t"] = 0  # tillstånden har ändrats
+    eid = plan["data"]["entity_id"]
+    # HA svarar med de tillstånd som ändrades under anropet; finns enheten där behövs ingen väntan
+    s = next((x for x in andrade or [] if isinstance(x, dict) and x.get("entity_id") == eid), None)
     try:
-        s = _anrop("GET", f"/api/states/{plan['data']['entity_id']}")
+        if s is None:
+            time.sleep(0.4)
+            s = _anrop("GET", f"/api/states/{eid}")
         e = {"namn": plan["namn"], "doman": plan["doman"], "tillstand": s["state"], "attr": s.get("attributes", {})}
         return f"Klart. {_beskriv(e)}."
     except (urllib.error.URLError, OSError, KeyError):

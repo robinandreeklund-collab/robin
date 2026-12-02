@@ -144,6 +144,10 @@ def connect() -> sqlite3.Connection:
     # Webbservern hanterar varje anrop i en egen tråd; anropen per tvilling serialiseras där med ett lås.
     con = sqlite3.connect(config.DATA / "tvilling.db", check_same_thread=False, timeout=15)
     con.row_factory = sqlite3.Row
+    # WAL (2026-12-03): läsare och skrivare stör inte varandra (appen, bakgrundsjobben och träffräknaren kör samtidigt)
+    # och en commit skriver bara loggen: ~4 ms -> under 1 ms. Kopiera databasen med kopiera(), inte filkopiering.
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(SCHEMA)
     # Verktygsanropen i en replik sparas som JSON, så att historiken visar modellen vad som faktiskt gjordes.
     if "meddelanden" not in {r[1] for r in con.execute("PRAGMA table_info(samtal)")}:
@@ -167,3 +171,14 @@ def connect() -> sqlite3.Connection:
         con.execute("INSERT INTO minnen_fts(minnen_fts) VALUES ('rebuild')")
     con.commit()
     return con
+
+
+def kopiera(mal) -> None:
+    """Säker kopia av databasen (SQLites backup-API: tar med det som ligger i WAL-loggen, till skillnad från filkopia)."""
+    src = sqlite3.connect(config.DATA / "tvilling.db", timeout=30)
+    dst = sqlite3.connect(str(mal))
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()

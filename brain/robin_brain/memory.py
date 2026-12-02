@@ -18,7 +18,9 @@ v2 (2026-11-30, research/minne-sota-2026.md):
   förhämtningen medan någon pratar (twin/app) gör hämtningen gratis när meningen är klar.
 """
 import math
+import queue
 import re
+import sqlite3
 import threading
 from collections import OrderedDict
 from datetime import datetime
@@ -76,6 +78,35 @@ class _EmbedCache:
 
 
 EMBED_CACHE = _EmbedCache()   # delas av alla tvillingar i processen
+_TRACK_Q: "queue.Queue[list[int]]" = queue.Queue()
+_TRACK_THREAD = None
+
+
+def _track_loop():
+    con = sqlite3.connect(config.DATA / "tvilling.db", timeout=30)
+    con.execute("PRAGMA synchronous=NORMAL")
+    while True:
+        ids = _TRACK_Q.get()
+        while not _TRACK_Q.empty():  # samla ihop det som hunnit komma
+            ids += _TRACK_Q.get_nowait()
+        try:
+            con.executemany("UPDATE minnen SET atkomster = atkomster + 1, senast_hamtad = ? WHERE id = ?",
+                            [(db.now(), i) for i in ids])
+            con.commit()
+        except Exception as e:  # räknaren får aldrig störa något
+            print("minne: räknaren:", e, flush=True)
+
+
+def _track_async(ids: list[int]):
+    global _TRACK_THREAD
+    if _TRACK_THREAD is None or not _TRACK_THREAD.is_alive():
+        _TRACK_THREAD = threading.Thread(target=_track_loop, daemon=True, name="minnesraknare")
+        _TRACK_THREAD.start()
+    _TRACK_Q.put(list(ids))
+
+
+_MAT_CACHE: dict = {}         # (vem, ägare, kategori, gamla) -> (signatur, rader, matris)
+_MAT_LOCK = threading.Lock()
 
 
 class Memory:
@@ -179,6 +210,24 @@ class Memory:
         sql = f"SELECT {FIELDS} FROM minnen" + (" WHERE " + " AND ".join(where) if where else "")
         return self.con.execute(sql, args).fetchall()
 
+    def _visible_mat(self, listener: str, is_owner: bool, kategori: str | None = None, include_old: bool = False):
+        """Raderna + inbäddningsmatrisen, cachade. Att läsa alla minnen och stapla vektorerna tog 10-13 ms per sökning;
+        nu bara när tabellen ändrats (signaturen: antal, högsta id, senaste ändring, antal gällande). Att en träff
+        räknas upp (atkomster/senast_hamtad) ändrar inte signaturen."""
+        sig = tuple(self.con.execute("SELECT COUNT(*), MAX(id), MAX(COALESCE(uppdaterad, skapad)), "
+                                     "SUM(giltig_till IS NULL) FROM minnen").fetchone())
+        key = (listener if not is_owner else "*", is_owner, kategori, include_old)
+        hit = _MAT_CACHE.get(key)
+        if hit and hit[0] == sig:
+            return hit[1], hit[2]
+        rows = self._visible(listener, is_owner, kategori, include_old)
+        mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) if rows else None
+        with _MAT_LOCK:
+            _MAT_CACHE[key] = (sig, rows, mat)
+            if len(_MAT_CACHE) > 32:
+                _MAT_CACHE.pop(next(iter(_MAT_CACHE)))
+        return rows, mat
+
     def _row(self, r, score=None) -> dict:
         d = {"id": r["id"], "text": r["text"], "lager": r["lager"], "person": r["person"],
              "datum": (r["giltig_fran"] or r["skapad"])[:10], "kategori": r["kategori"],
@@ -192,11 +241,10 @@ class Memory:
                min_score: float = config.MEMORY_MIN_SCORE, kategori: str | None = None, *,
                vec: np.ndarray | None = None, ents: list[int] | None = None, include_old: bool = False,
                budget_chars: int | None = None, track: bool = False) -> list[dict]:
-        rows = self._visible(listener, is_owner, kategori, include_old)
+        rows, mat = self._visible_mat(listener, is_owner, kategori, include_old)
         if not rows:
             return []
         q = self.embed_one(query) if vec is None else vec
-        mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
         cos = mat @ q
         n = len(rows)
         idx = {r["id"]: i for i, r in enumerate(rows)}
@@ -249,10 +297,8 @@ class Memory:
             if len(chosen) >= k:
                 break
         out = [self._row(rows[i], score[i]) for i in chosen]
-        if track and out:
-            self.con.executemany("UPDATE minnen SET atkomster = atkomster + 1, senast_hamtad = ? WHERE id = ?",
-                                 [(db.now(), m["id"]) for m in out])
-            self.con.commit()
+        if track and out:  # räknas i bakgrunden: en commit (diskskrivning) mitt i ett svar tog ~4 ms och låste tabellen
+            _track_async([m["id"] for m in out])
         return out
 
     def list(self, kategori: str | None = None, limit: int = 200, include_old: bool = False) -> list[dict]:

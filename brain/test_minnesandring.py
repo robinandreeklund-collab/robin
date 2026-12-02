@@ -8,13 +8,15 @@ minne om någon annan. Kontrollerar att inget ändras före ett ja, och att det 
 import os
 import shutil
 import sys
+import sqlite3
 import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 tmp = Path(tempfile.mkdtemp(prefix="minnesprov_"))
 for f in (HERE / "data").glob("*.db"):
-    shutil.copy(f, tmp / f.name)
+    _s, _d = sqlite3.connect(f, timeout=30), sqlite3.connect(tmp / f.name)  # backup-API: tar med WAL-innehållet
+    _s.backup(_d); _d.close(); _s.close()
 os.environ["ROBIN_DATA"] = str(tmp)
 sys.path.insert(0, str(HERE))
 
