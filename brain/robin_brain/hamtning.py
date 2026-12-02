@@ -31,6 +31,7 @@ class Underlag:
     memories: list = field(default_factory=list)
     eps: list = field(default_factory=list)
     dagbok: list = field(default_factory=list)
+    livslogg: list = field(default_factory=list)
     skill: dict | None = None
     examples: list = field(default_factory=list)
     ents: list = field(default_factory=list)
@@ -83,8 +84,10 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
                                    with_persons=entiteter.names(con, u.ents),
                                    semantic_max_age_days=None if u.gate == "forr" else 21)
         t = lap("episoder", t)
-        if u.gate == "forr":
-            u.dagbok = _dagbok(con, vec)
+        u.livslogg = livslogg(con, vec, text, twin.is_owner, u.gate)
+        t = lap("livslogg", t)
+        if u.gate == "forr":  # tvillingens egen dagbok: en dag räcker när livsloggen redan har veckan
+            u.dagbok = _dagbok(con, vec, k=1 if u.livslogg else 2)
             t = lap("dagbok", t)
         try:
             u.skill = skills.choose(mem, text, twin.listener, twin.is_owner)
@@ -97,6 +100,66 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
         lap("episoder", t)
     u.ms["totalt"] = round((time.perf_counter() - t0) * 1000, 1)
     return u
+
+
+MANADER = ["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september", "oktober",
+           "november", "december"]
+MANAD = re.compile(r"\b(" + "|".join(MANADER) + r")\b(?:\s+(20\d\d))?", re.I)
+ARSTID = {"i somras": (6, 8), "i våras": (3, 5), "i höstas": (9, 11), "i vintras": (12, 2), "i julas": (12, 12),
+          "på sportlovet": (2, 3), "på höstlovet": (10, 11), "på påsklovet": (3, 4)}
+
+
+def livslogg(con, vec, text: str, is_owner: bool, gate: str) -> list[dict]:
+    """Livsloggen (veckor ur Robins chattar): vid frågor om förr, när en månad eller årstid nämns, eller när en vecka
+    är mycket lik frågan. Barnen och andra får bara familjedelen; Robin även den privata."""
+    try:
+        rows = con.execute("SELECT fran, till, text, privat, embedding, emb_privat FROM livslogg").fetchall()
+    except Exception:
+        return []
+    if not rows or gate == "ingen":
+        return []
+    from datetime import date
+    idag = date.today()
+    period = None
+    tl = text.lower()
+    bak = 1 if re.search(r"förra året|i fjol|ifjol|året innan", tl) else (2 if "för två år sedan" in tl else 0)
+    if (m := MANAD.search(text)):
+        mån = MANADER.index(m.group(1).lower()) + 1
+        år = int(m.group(2)) if m.group(2) else (idag.year - bak if bak else
+                                                  (idag.year if mån <= idag.month else idag.year - 1))
+        period = [(år, mån)]
+    else:
+        for fras, (a, b) in ARSTID.items():
+            if fras in tl:
+                år = (idag.year if (a <= idag.month or a > b) else idag.year - 1) - bak
+                mån = list(range(a, b + 1)) if a <= b else [12, 1, 2]
+                period = [((år - 1) if (x == 12 and a > b) else år, x) for x in mån]
+                break
+    def i_period(r):
+        f, t = r["fran"], r["till"]
+        return any(f[:7] <= f"{y}-{mo:02d}" <= t[:7] for y, mo in period)
+    kand = [r for r in rows if i_period(r)] if period else rows
+    if not kand:
+        return []
+    mat = np.stack([np.frombuffer(r["emb_privat" if is_owner else "embedding"], dtype=np.float32) for r in kand])
+    sims = mat @ vec
+    order = np.argsort(-sims)
+    if period:
+        valda = [i for i in order[:2]]
+    elif gate == "forr":
+        valda = [i for i in order[:2] if sims[i] > 0.45]
+    else:
+        valda = [i for i in order[:1] if sims[i] > 0.62]
+    out = []
+    for i in valda:
+        r = kand[i]
+        def kort(s, n):  # kontexten är 12k token: en vecka får ta högst några hundra tecken
+            return s if len(s) <= n else s[:n].rsplit(" ", 1)[0] + " …"
+        txt = kort(r["text"], 400) + ((" (Privat, bara för Robin: " + kort(r["privat"], 260) + ")")
+                                      if is_owner and r["privat"] else "")
+        if txt.strip():
+            out.append({"fran": r["fran"], "till": r["till"], "text": txt})
+    return out
 
 
 def _dagbok(con, vec, k: int = 2) -> list[dict]:

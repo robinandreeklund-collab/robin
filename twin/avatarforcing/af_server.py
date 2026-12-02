@@ -27,13 +27,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import af_motor as am  # noqa: E402
 
-JPEG_W, JPEG_Q = 696, 88
+JPEG_W, JPEG_Q = am.HEL_STORLEK, 88  # samma bredd som motorn ritar (AF_STORLEK)
 M: "am.Motor | None" = None
 SESS: dict[str, "am.Session"] = {}
 IDLE_MP4 = HERE / "private" / "af_idle.mp4"
 
 # Allt grafikkortsarbete i en tråd (cuDNN/minne per tråd; samma lärdom som Ditto- och MuseTalk-servrarna)
 _JOBS: queue.Queue = queue.Queue()
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+_JPEG = ThreadPoolExecutor(8)  # cv2 släpper GIL under kodningen
 
 
 def _gpu_worker():
@@ -92,7 +94,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/idle.mp4":
             return self._send(200, IDLE_MP4.read_bytes(), "video/mp4")
         if p == "/info":
-            body = {"frames": len(M.idle_frames), "fps": am.FPS, "gestures": [], "lyssna": {}, "motor": "avatarforcing",
+            body = {"frames": len(M.idle_frames), "fps": am.FPS, "gestures": sorted(am.GESTER_AF) if M.rk is not None else [], "lyssna": {}, "motor": "avatarforcing",
                     "lyssnarstrom": True}
             return self._send(200, json.dumps(body).encode(), "application/json")
         self._send(404, b"", "text/plain")
@@ -114,45 +116,67 @@ class H(BaseHTTPRequestHandler):
         bild = self.headers.get("Content-Type", "").startswith("image/")
         t0 = time.perf_counter()
 
+        lev = q.get("lev", ["0"])[0] == "1"  # levande session: samma ström för lyssnande, tänkande och tal
+
         def job():
             s = SESS.get(sid)
             if s is None:
                 s = SESS[sid] = am.Session(M, self._state(q))
+            s.t = time.time()
             if bild:  # kamerabild: användarens ansikte -> rörelsen för bildrutorna som kommer
                 s.lagg_kamera(body)
-                return s, [], None
-            s.lagg_ljud(body, "user" if lyssna else "avatar")
-            frames = s.step(final, lyssna=lyssna)
+                return s, [], None, s.k
+            if lyssna and s.lage == "tal" and not final:  # talet pågår i samma ström: lyssnandet ritar inget
+                return s, [], None, s.k
+            k0 = s.k
+            if not lyssna and lev and s.lage != "tal":  # första talbitarna: samlas tills första blocket kan ritas
+                if not s.vanta_tal(body, final, q.get("add", [])):
+                    return s, [], None, s.k
+                body_ = b""
+            else:
+                body_ = body
+            for g in ([] if body_ is not body else q.get("add", [])):  # gest från hjärnan (verktyget rorelse): läggs på rörelsen, inget klippbyte
+                if not s.lagg_gest(g):
+                    print("okänd gest:", g, flush=True)
+                else:
+                    print(f"gest {sid[:6]}: {g} vid bild {s.k}", flush=True)
+            s.lagg_ljud(body_, "user" if lyssna else "avatar")
+            hel = lev and not lyssna
+            frames = s.step(final, lyssna=lyssna, hel=hel)
             resume = None
-            if final:
+            if final and hel:  # svaret är slut men samtalet fortsätter: tillbaka till lyssnande, direkt
+                s.till_lyssna(lead_s=0.6)
+                frames += s.step(False, lyssna=True)
+            elif final:
                 tail, resume = s.avsluta()
                 frames += tail
-            return s, frames, resume
+            return s, frames, resume, k0
         try:
-            s, frames, resume = gpu_run(job)
+            s, frames, resume, k0 = gpu_run(job)
         except Exception as ex:  # t.ex. minnet: svara tomt i stället för att hänga, och logga
             print(f"fel i {u.path}: {type(ex).__name__}: {ex}", flush=True)
             SESS.pop(sid, None)
             return self._send(500, b"", "text/plain")
-        if final:
+        if final and not (lev and not lyssna):
             SESS.pop(sid, None)
         for k in [k for k, v in SESS.items() if time.time() - v.t > 300]:
             SESS.pop(k, None)
-        jpgs = [jpg(f, w, qual) for f in frames]
+        jpgs = list(_JPEG.map(lambda f: jpg(f, w, qual), frames))  # parallellt: 22 ms -> 3 ms per block
         if jpgs:
             print(f"{'lyssna' if lyssna else 'ström'} {sid[:6]}: {len(jpgs)} bilder på {time.perf_counter() - t0:.2f} s",
                   flush=True)
         data = struct.pack("<I", len(jpgs)) + b"".join(struct.pack("<I", len(j)) + j for j in jpgs)
         r = resume if resume is not None else 0
         return self._send(200, data, "application/octet-stream",
-                          {"X-State": json.dumps({"c": r}), "X-Resume": str(r), "X-Frames": str(len(jpgs))})
+                          {"X-State": json.dumps({"c": r}), "X-Resume": str(r), "X-Frames": str(len(jpgs)),
+                           "X-K": str(k0), "X-Lage": s.lage or ""})
 
 
 def main():
     global M
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8794)
-    ap.add_argument("--bild", default=str(HERE / "private" / "robin_v4.jpg"))
+    ap.add_argument("--bild", default=str(HERE / "private" / ("robin_v5.jpg" if (HERE / "private" / "robin_v5.jpg").exists() else "robin_v4.jpg")))  # v5: samma bild i 1500x2000
     ap.add_argument("--nfe", type=int, default=10)
     ap.add_argument("--minne", type=float, default=4.5, help="tak för grafikminnet i GB")
     a = ap.parse_args()
@@ -162,6 +186,8 @@ def main():
     import torch
     torch.cuda.set_per_process_memory_fraction(a.minne / (torch.cuda.get_device_properties(0).total_memory / 2**30))
     M = gpu_run(lambda: am.Motor(str(Path(a.bild).resolve()), nfe=a.nfe))
+    if am.GRAF:
+        gpu_run(M.forvarm)
     print(f"grafikminne: {torch.cuda.max_memory_allocated() / 2**30:.1f} GB som mest, "
           f"{torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
     koda_tomgang(M.idle_frames)

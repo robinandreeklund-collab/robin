@@ -33,8 +33,10 @@ def prompt_section(con) -> str:
 
 def update(con, client) -> dict:
     """Skriver om fälten från minnet. Ger {fält: ny text} för de fält som ändrades."""
-    facts = con.execute("SELECT text, kategori, sakerhet FROM minnen WHERE lager != 'person' OR person = 'robin' "
-                        "ORDER BY (kategori = 'rattelse') DESC, sakerhet DESC LIMIT 300").fetchall()
+    # Bara gällande minnen i familjelagret: profilen står i systemprompten även när barnen pratar, så inget privat
+    # (och inget stängt/inaktuellt) får komma med. Högst 220 rader så att prompten ryms i kontexten.
+    facts = con.execute("SELECT text, kategori, sakerhet FROM minnen WHERE giltig_till IS NULL AND lager = 'familj' "
+                        "ORDER BY (kategori = 'rattelse') DESC, sakerhet DESC, id DESC LIMIT 220").fetchall()
     if not facts:
         return {}
     current = get(con)
@@ -49,7 +51,8 @@ def update(con, client) -> dict:
         f"Fälten:\n{fields}\n\nNuvarande profil:\n{cur}\n\nMinnen:\n{lines}\n\n"
         'Svara som {"falt": {"<namn>": {"uppdatera": true/false, "text": "..."}}}.')
     changed = {}
-    for k, v in ((out or {}).get("falt") or {}).items():
+    out = out or {}
+    for k, v in (out.get("falt") or out).items():  # modellen hoppar ibland över "falt"-nivån
         if k in FALT and isinstance(v, dict) and v.get("uppdatera") and (v.get("text") or "").strip():
             con.execute("INSERT OR REPLACE INTO profil VALUES (?, ?, ?)", (k, v["text"].strip(), db.now()))
             changed[k] = v["text"].strip()

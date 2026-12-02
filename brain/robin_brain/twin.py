@@ -7,12 +7,14 @@ repliken låter som att något ska göras (wants_action) eller när tvillingen s
 """
 import json
 import re
+from pathlib import Path
 from datetime import datetime
 from typing import Iterator
 
 from openai import OpenAI
 
-from . import config, db, entiteter, episoder, intervju, ordbok, profil, skills, tid
+from . import llm
+from . import config, db, entiteter, episoder, intervju, ordbok, profil, skills, stamning, tid
 from .memory import Memory
 from .tools import ToolRunner, tools_for
 
@@ -27,15 +29,15 @@ def swedish_now() -> str:
 
 
 # Ord som tyder på att något ska göras med ett verktyg: inköp, påminnelser, minne, rörelser, röstprov, intervju.
-ACTION_WORDS = re.compile(
-    r"inköp|handla|köp|listan|lägg till|bocka|stryk|"
+ACTION_WORDS = re.compile(  # orden måste börja vid en ordgräns ("rätta" träffade "berätta": 25 s tänkande)
+    r"(?<![a-zåäöé])(?:inköp|handla|köp|listan|lägg till|bocka|stryk|"
     r"påminn|kom ihåg|glöm|spara|anteckna|ändra|rätta|minns fel|stämmer inte|inte rätt|är fel|"
     r"träna|träning|övning|lära dig|lär dig|intervju|"
     r"tänd|släck|lampa|lampan|ljuset|dammsug|värme|grader|termostat|lås|persienn|musik|volym|hemma|"
     r"titta|kolla (?:åt|till|upp|ner|hit|mot)|nicka|skaka|luta|vänd|huvud|rör på|\ble\b|skratta|blinka|"
     r"ögonbryn|min\b|ledsen|förvånad|sucka|"
     r"röstprov|läs|mening|spela in|inspelning|prov|intervju|nästa fråga|fråga mig|"
-    r"sten|sax|påse",
+    r"sten|sax|påse)",
     re.IGNORECASE)
 
 
@@ -88,6 +90,8 @@ class Repeats:
         while (m := SENTENCE.match(ready)) and m.group(2):  # hel mening: skiljetecken följt av mellanslag
             s = m.group(1)
             ready, self.buf = ready[m.end():], self.buf[m.end():]
+            if _engelska(s):  # tvillingen pratar bara svenska (blindtestet: ett helt svar på engelska)
+                continue
             s = self._lead(s)
             if s and not self._repeat(s):
                 self._add(s)
@@ -101,6 +105,10 @@ class Repeats:
             return s
         if self.drop_lead and FYLL_FORST.match(s):
             return ""  # nästa mening blir den första
+        if getattr(self, "no_greet", False):  # samtalet pågår redan: ingen ny hälsning ("Hej!" mitt i)
+            s = HALSNING.sub("", s).strip()
+            if not s:
+                return ""  # nästa mening blir den första
         self.first = False
         s = HEHE.sub("", s).strip()
         return s[:1].upper() + s[1:] if s else s
@@ -124,15 +132,50 @@ class Repeats:
 # Interna block som 9B-modellen ibland skriver som text i stället för att anropa verktyget: läses aldrig upp.
 FYLL_FORST = re.compile(r"^\s*(så här|så där|såhär|sådär)\s*[?!.]?\s*$", re.I)
 HEHE = re.compile(r"^\s*(hehe+|hihi+)\s*[,!.]?\s*", re.I)
-LEAK = re.compile(r"<(tool_response|tool_call|tool_code|bakgrund|think)>.*?</\1>|<function=[^>]*>.*?</function>", re.S)
-LEAK_OPEN = re.compile(r"<(tool_response|tool_call|tool_code|bakgrund|think)>|<function=|"
+HALSNING = re.compile(r"^\s*(hej\s*hej|hejsan|hej|hallå|tjena|tjenare|god\s+(morgon|kväll|eftermiddag|dag))"
+                      r"(\s+[A-ZÅÄÖ][a-zåäö]+)?\s*[!.,]+\s*", re.I)
+# [anropade verktyget ...] och andra hakparenteser (blindtestet 2026-12-02) läses aldrig upp
+LEAK = re.compile(r"<(tool_response|tool_call|tool_code|bakgrund|think)>.*?</\1>|<function=[^>]*>.*?</function>"
+                  r"|\[[^\]\n]{0,400}\]|\{\s*\"[^{}]{0,400}\}"  # även råa verktygsargument {"varor": ...}
+                  r"|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?", re.S)  # och råa tidsstämplar
+ENG = re.compile(r"\b(the|and|is|are|have|has|don't|do|not|you|he|she|it|that|this|for|with|was|what|I|my|in|of|"
+                 r"to|be|right|now|know|usually|specific|regular|there|anything|if)\b")
+
+
+def _engelska(s: str) -> bool:
+    """En mening där minst hälften av orden (och minst fyra) är vanliga engelska ord."""
+    ord_ = re.findall(r"[A-Za-zÅÄÖåäö']+", s)
+    eng = len(ENG.findall(s))
+    return len(ord_) >= 5 and eng >= 4 and eng / len(ord_) >= 0.4
+LEAK_OPEN = re.compile(r"<(tool_response|tool_call|tool_code|bakgrund|think)>|<function=|\[(?![^\]\n]*\])|"
+                       r"\{\s*\"(?![^{}]*\})|"
                        r"<\s*rorelse\b(?![^<]*(?:</\s*rorelse\s*>|/?>))")
 
 # Sten, sax, påse sköts i koden: modellen valde efter att ha hört barnets val och räknade fel på vem som vann.
 # Svar på "Ska jag ändra ... till ...?" (minnesändringar görs först efter ett tydligt ja)
-BEKRAFTA_JA = re.compile(r"^(ja|japp|jo|jajamän|jadå|absolut|gärna|gör det|kör|okej|ok|okej då|stämmer|precis|"
-                         r"visst|yes|det ska du|ändra|ändra det)\b")
-BEKRAFTA_NEJ = re.compile(r"^(nej|nä|nää|nej tack|vänta|stopp|låt bli|låt det vara|ändra inte|inte)\b")
+BEKRAFTA_JA = re.compile(r"^(ja+|japp|jepp|jo|jajamän|jadå|absolut|gärna|gör det|gör så|kör|kör på|okej|ok|okej då|"
+                         r"stämmer|precis|visst|självklart|yes|yep|sure|det ska du|det får du|ändra|ändra det|glöm det|"
+                         r"m+h?m+|aa+)\b")
+BEKRAFTA_NEJ = re.compile(r"^(nej+|nä+|nej tack|nope|no|vänta|stopp|låt bli|låt det vara|ändra inte|glöm inte|inte)\b")
+# "Ändra det", "det stämmer inte", "glöm det": vilket minne "det" är avgör koden (det som bäst passar tvillingens
+# förra svar), inte språkmodellen: den gissade fel minne (havsbadet i stället för tv) och glömde sedan att ändra.
+ANDRA_PEK = re.compile(
+    r"(?<![a-zåäöé])(?:(?:ändra|rätta|uppdatera|korrigera) (?:det|det där|det minnet|den|det du sa|det du minns)\b|"
+    r"(?:glöm|ta bort|stryk|radera) (?:det|det där|det minnet|det du sa|det du minns)\b|"
+    r"(?:det|du|den) (?:stämmer inte|är fel|minns fel|har fel|är inte rätt)|det är inte (?:sant|rätt)|"
+    r"minns fel|det där stämmer inte)", re.I)
+def _dagens() -> str:
+    from datetime import date
+    d = date.today()
+    dag = ["måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag", "söndag"][d.weekday()]
+    man = ["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september", "oktober",
+           "november", "december"][d.month - 1]
+    return f"{dag} {d.day} {man} {d.year}"
+
+
+ANDRA_GLOM = re.compile(r"(?<![a-zåäöé])(?:glöm|ta bort|stryk|radera)\b", re.I)
+# Röstläget: Whisper skriver ofta fyllnadsljud först ("Eh, ja.", "Öh nej"); de tas bort innan ja/nej tolkas
+FYLLNAD = re.compile(r"^(?:(?:eh+|öh+|äh+|hm+|ah+|oj|alltså|men)[\s,.!]+)+", re.I)
 # Träning i samtalet: fortsätta med en till, eller sluta
 OVNING_IGEN = re.compile(r"^(ja|japp|jo|gärna|en till|kör|okej|ok|absolut|visst|yes|vi kör|kör en till)\b")
 OVNING_START = re.compile(r"\b(kör|starta|ska vi|kan vi|vill|ta en|gör en|börja|kan du)\b")
@@ -190,8 +233,41 @@ GEST_BEGARAN = [(re.compile(p, re.I), g) for p, g in [
     (r"(se|var|bli) (ledsen|sur)", "ledsen"), (r"(se|var|bli) förvånad", "forvanad"), (r"\bsucka\b", "sucka")]]
 
 
+MINNE_ORD = re.compile(r"(?<![a-zåäöé])(?:kom ihåg|glöm|spara|anteckna|ändra|rätta|minns fel|stämmer inte|inte rätt|är fel)",
+                       re.IGNORECASE)
+
+
+# Frågor om tvillingen själv (hur han är byggd, hur minnet fungerar): då läggs om_mig.md i underlaget, med
+# aktuella siffror ur minnet, så att han svarar exakt i stället för att gissa eller hitta på.
+SJALV_ORD = re.compile(
+    r"(?<![a-zåäöé])(?:hur (?:fungerar|funkar|är|blev|har) (?:du|ni)|hur (?:minns|kommer|lär|ser|hör|pratar|rör|"
+    r"vet|tänker|glömmer) du|(?:ditt|dina|hans) minne|dina minnen|hur (?:mycket|många) (?:minns|minnen|kommer)|"
+    r"vilken (?:modell|ai|språkmodell|röst)|vad är du|är du (?:en )?(?:ai|robot|människa|riktig|på riktigt)|"
+    r"vem (?:har )?(?:byggt|gjort|skapat|programmerat) dig|byggd|uppbyggd|grafikkort|dator|kan du glömma|"
+    r"hur ändrar|hur raderar|sover du|drömmer du|vad kan du|how do you work|how are you built|your memory|"
+    r"are you (?:an? )?(?:ai|real|robot)|what are you)", re.I)
+OM_MIG = Path(__file__).with_name("om_mig.md")
+
+FAKTA_PAMINNELSE = ("Gäller frågan något verkligt (familjen, vad som hänt, namn, datum, platser): svara bara med det som "
+                    "står ovan. Står det inte där, säg ärligt att du inte vet eller inte minns, och gissa aldrig. Är ett "
+                    "minne märkt osäkert, säg att du inte är helt säker. Lek, sagor och åsikter får du hitta på fritt.\n")
+
+
 def wants_action(text: str) -> bool:
     return bool(ACTION_WORDS.search(text))
+
+
+# Vad den som pratar kallar personerna ("mamma" är Evelina för barnen men Petra för Robin), så att rätt profil hämtas.
+BARNEN = {"elton", "ellie", "tula"}
+# Vuxna i familjen: pratar med tvillingen som vuxna (inte barnläget), men ser aldrig Robins privata minnen.
+VUXNA = {"evelina": "din fru Evelina", "petra": "din mamma Petra", "göran": "din pappa Göran",
+         "teresa": "din syster Teresa", "penelope": "din syster Penelope", "pernilla": "din syster Pernilla",
+         "rasmus": "din tvillingbror Rasmus", "carina": "din svärmor Carina", "micke": "din svärfar Micke"}
+RELATIV = {
+    "_barn": {"Evelina": ["mamma", "mamman", "morsan"], "Robin": ["pappa", "farsan"]},
+    "robin": {"Evelina": ["frugan", "min fru", "hustru"], "Elton": ["sonen", "min son", "grabben"], "Tula": ["minstingen", "yngsta"]},
+    "evelina": {"Robin": ["min man", "maken", "gubben"], "Elton": ["sonen", "grabben"], "Tula": ["minstingen", "yngsta"]},
+}
 
 
 class Twin:
@@ -221,8 +297,21 @@ class Twin:
                "kan göra, eller vill han att du lär dig mer om honom: föreslå en övning (intervju, rätta mig, mest du, "
                "berätta fritt) och starta den med verktyget starta_ovning när han vill. Frågan och resten sköts åt dig."
                if self.is_owner else
+               (f"Du pratar med {VUXNA[self.listener.lower()]}, en vuxen. Prata som Robin pratar med hen: vardagligt, "
+                "rakt och varmt, med er vanliga ton och era vanliga ämnen. Säg aldrig 'fråga riktiga pappa' eller "
+                "'riktiga mamma'. Privata saker om Robin (hälsa, relationen, ekonomi, konflikter) delar du inte: säg "
+                "att Robin får berätta det själv. Vet du inte något, säg det."
+                if self.listener.lower() in VUXNA else
+                f"Du pratar med {self.listener.capitalize()}, någon Robin känner men som du inte vet så mycket om. "
+                "Var vänlig och vuxen, dela inget privat om familjen, och hitta inte på något."
+                if self.listener.lower() not in BARNEN else
                f"Du pratar med {self.listener.capitalize()}, ett av Robins barn. Var en trygg och närvarande "
-               "förälder, anpassa språket efter barnet, och uppmuntra barnet att berätta saker för riktiga pappa också.")
+               "förälder, anpassa språket efter barnet, och uppmuntra barnet att berätta saker för riktiga pappa också. "
+               "Frågar barnet om något om pappa eller familjen som du inte vet (till exempel hälsa, vanor eller vuxensaker): "
+               "hitta inte på, säg vänligt att det kan barnet fråga riktiga pappa om. "
+               "Ber barnet om lov (sova över, åka någonstans, köpa något, mer skärmtid): säg inte nej på reflex och "
+               "hitta inte på planer. Fråga nyfiket vad det gäller (vem, när, hur) och säg att du och mamma bestämmer "
+               "det tillsammans, eller att barnet kan fråga riktiga pappa eller mamma."))
         return (
             f"{self.persona}\n\n"
             + profil.prompt_section(self.con) + "\n"   # "vem jag är", byggd av minnet (profil.py)
@@ -251,13 +340,20 @@ class Twin:
             "har pratat om, fakta om familjen) hittar du aldrig på: vet du inte, säg det.\n"
             "- Ber någon om en saga eller en berättelse: berätta den direkt, med början, äventyr och ett fint slut "
             "(6-10 meningar), hitta på fritt och använd gärna barnets idéer. Fråga inte först hur den ska vara.\n"
+            "- Vad som händer just nu (var du är, vad barnen gör, vad ni ska äta, om någon sover) vet du bara om det "
+            "står i <bakgrund>. Gissa aldrig läget: säg att du inte vet, eller fråga.\n"
+            "- Du är Robin. Prata aldrig om Robin i tredje person som om han vore någon annan ('jag pratade med "
+            "Robin'), och prata inte om att du är en video eller skärm om ingen frågar.\n"
+            "- Hälsa (hej, god morgon) bara i första repliken i ett samtal. Pratar ni redan: svara direkt.\n"
             "- Du vet vilken dag och tid det är (står i <bakgrund>). Använd det naturligt: hälsa rätt för tiden på "
             "dygnet, vet vad imorgon är, hur länge det är kvar till jul eller någons födelsedag, och räkna inte "
             "själv om det redan står uträknat.\n"
             "- Ibland pratar ett barn fast det står att du pratar med Robin. Säger någon vem den är, prata med den.\n"
             "- Säger någon att du minns fel, eller ber dig ändra eller glömma något du minns: anropa andra_minne och "
             "ställ sedan frågan som verktyget ger tillbaka, ordagrant. Säg aldrig att det är ändrat förrän personen "
-            "har svarat ja (det sköts åt dig).\n"
+            "har svarat ja (det sköts åt dig). 'Ändra det', 'det minnet' eller 'det där' syftar på det du nyss sa: "
+            "skriv det minnet med egna ord i vad. Säger personen att något ska ändras men inte till vad, fråga först "
+            "vad som är rätt (anropa inte andra_minne förrän du vet). Ska något glömmas: nytt = tom sträng.\n"
             "- Använd verktygen när någon vill ändra listor eller påminnelser, och kom_ihag när du får veta något "
             "nytt som är värt att minnas länge (inte det som redan står i <bakgrund>). Du kan anropa flera "
             "verktyg i följd. Prata inte om verktygen, säg bara vad som är gjort. Säg aldrig att du har gjort något "
@@ -280,10 +376,28 @@ class Twin:
         def fmt(m):
             if m.get("giltig_till"):  # stängt faktum (bara med i frågor om förr)
                 return f"- (gällde {m['datum']} till {m['giltig_till']}, gäller INTE längre) {m['text']}"
-            return f"- {m['text']}" + (f" (sedan {m['datum']})" if m.get("kategori") == "mal" else "")
+            # Säkerhet, ålder och källa, så att han kan säga "jag är inte säker" eller "det sa du i mars"
+            extra = []
+            if m.get("kategori") == "mal":
+                extra.append(f"sedan {m['datum']}")
+            try:
+                dagar = (datetime.now() - datetime.fromisoformat(m["datum"])).days
+            except (TypeError, ValueError):
+                dagar = 0
+            if dagar > 45 and m.get("kategori") != "mal":
+                extra.append(f"sagt för {round(dagar / 30)} månader sedan")
+            if (m.get("sakerhet") or 1) < 0.7:
+                extra.append("osäkert")
+            vem = (m.get("vem_sa") or "").lower()
+            if vem and vem not in ("robin", self.listener, "träningsrummet"):
+                extra.append(f"enligt {vem.capitalize()}")
+            return f"- {m['text']}" + (f" ({', '.join(extra)})" if extra else "")
         mem = "\n".join(fmt(m) for m in memories)
         core = self._core()
         dag = "\n".join(f"- {d['datum']}: {d['text']}" for d in dagbok or [])
+        ll = getattr(getattr(self, "last_underlag", None), "livslogg", None) or []
+        dag += ("\n" if dag and ll else "") + "\n".join(
+            f"- veckan {d['fran']} till {d['till']} (ur din livslogg, dina egna chattar): {d['text']}" for d in ll)
         return (
             f"<bakgrund>\n{tid.block(self.con, extra=[self.persona])}\n"
             + (f"Det viktigaste just nu:\n{core}\n" if core else "")
@@ -296,6 +410,11 @@ class Twin:
             + (skills.prompt_block(skill) if skill else "")
             + ("Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
                + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else "")
+            + (FAKTA_PAMINNELSE if "?" in (getattr(self, "_senaste_fraga", "") or "") else "")
+            + self._sjalv_rad()
+            + self._profil_rad()
+            + self._stamning_rad()
+            + self._krock_fraga()
             + "</bakgrund>\n\n"
         )
 
@@ -319,6 +438,7 @@ class Twin:
         return out
 
     def _log(self, role: str, text: str, messages: list[dict] | None = None):
+        self._senast = {**getattr(self, "_senast", {}), role: text}  # förra repliken (för "ändra det")
         if not self.save:
             return
         self.con.execute("INSERT INTO samtal (person, roll, text, tid, meddelanden) VALUES (?, ?, ?, ?, ?)",
@@ -328,6 +448,68 @@ class Twin:
 
     PROACTIVE = ("(Robin sitter vid datorn och är tyst just nu. Ta initiativet enligt intervjuläget: ställ nästa "
                  "fråga eller be om ett röstprov, kort. Hälsa inte igen om ni redan har pratat en stund.)")
+
+    def _profil_rad(self) -> str:
+        """Personprofiler (entiteter.beskrivning, byggda ur chattarna): för den som nämns i repliken och för den man
+        pratar med. Korta och utan känsliga saker (det känsliga ligger i privata minnen)."""
+        try:
+            fraga = (getattr(self, "_senaste_fraga", "") or "").lower()
+            rel = RELATIV.get(self.listener.lower(), RELATIV["_barn"] if self.listener.lower() in BARNEN else {})
+            rader = []
+            for r in self.con.execute("SELECT namn, alias, beskrivning FROM entiteter WHERE typ = 'person' AND beskrivning != ''"):
+                namn = [r["namn"]] + json.loads(r["alias"] or "[]") + rel.get(r["namn"], [])
+                if r["namn"].lower() == self.listener.lower() or any(
+                        re.search(rf"(?<![a-zåäö]){re.escape(n.lower())}", fraga) for n in namn if len(n) > 2):
+                    rader.append(f"Om {r['namn']}: {r['beskrivning'].strip()}")
+            return ("\n".join(rader[:3]) + "\n") if rader else ""
+        except Exception:
+            return ""
+
+    def _sjalv_rad(self) -> str:
+        """om_mig.md när frågan gäller tvillingen själv, med siffrorna just nu."""
+        if not SJALV_ORD.search(getattr(self, "_senaste_fraga", "") or ""):
+            return ""
+        try:
+            q = lambda sql: self.con.execute(sql).fetchone()[0]
+            siffror = (f"Just nu: {q('SELECT COUNT(*) FROM minnen WHERE giltig_till IS NULL')} minnen som gäller, "
+                       f"{q('SELECT COUNT(*) FROM minnen WHERE giltig_till IS NOT NULL')} som har slutat gälla (sparade "
+                       f"med slutdatum), {q('SELECT COUNT(*) FROM episoder')} samtal sammanfattade, "
+                       f"{q('SELECT COUNT(*) FROM entiteter')} personer, djur och platser, "
+                       f"{q('SELECT COUNT(*) FROM dagbok')} dagboksdagar.\n")
+        except Exception:
+            siffror = ""
+        return OM_MIG.read_text(encoding="utf-8") + siffror
+
+    def _stamning_rad(self) -> str:
+        try:
+            return stamning.beskrivning(self.con)
+        except Exception:
+            return ""
+
+    def _krock_fraga(self) -> str:
+        """Högst en olöst motsägelse per samtal, bara till Robin: tvillingen frågar vad som gäller."""
+        if not self.is_owner:
+            return ""
+        rad = getattr(self, "_krock_rad", None)
+        if rad is not None:  # hälsningen får vara ifred; frågan kommer i nästa svar, en gång
+            self._krock_kvar -= 1
+            return rad if self._krock_kvar == 0 else ""
+        try:
+            r = self.con.execute(
+                "SELECT a.id, g.text AS gammalt, n.text AS nytt FROM att_fraga a JOIN minnen g ON g.id = a.gammalt_id "
+                "JOIN minnen n ON n.id = a.nytt_id WHERE a.fragad IS NULL ORDER BY a.id DESC LIMIT 1").fetchone()
+        except Exception:
+            return ""
+        if not r:
+            return ""
+        self.con.execute("UPDATE att_fraga SET fragad = ? WHERE id = ?", (db.now(), r["id"]))
+        self.con.commit()
+        self._krock_rad = (f"Du har märkt en ändring och vill vara säker: förut '{r['gammalt']}', nu '{r['nytt']}'. I det "
+                           "här svaret: svara först kort på det Robin sa, och fråga sedan vad som gäller nu, till exempel "
+                           "'En sak förresten: förut sa du att ..., men nu att ... Vad gäller?'. Säger han att det gamla "
+                           "gäller, ändra med andra_minne.\n")
+        self._krock_kvar = 1
+        return ""
 
     def _core(self) -> str:
         """Kärnlagret: det viktigaste just nu (byggs i sömnen, somn.py), filtrerat på vem som lyssnar."""
@@ -340,6 +522,7 @@ class Twin:
 
     def _gather(self, text: str, proactive: bool = False):
         """Minnets underlag (hamtning.py): grind, en inbäddning, sammanvägd sökning. Tidsmätt i last_prep_ms."""
+        self._senaste_fraga = text  # för påminnelsen om "vet inte" vid faktafrågor (_context)
         from . import hamtning
         try:
             u = hamtning.prepare(self, text, proactive)
@@ -349,6 +532,10 @@ class Twin:
         if proactive:
             u.memories = self.memory.search("intervju om Robin", self.listener, self.is_owner, k=4, min_score=0.4)
         self.last_skill = u.skill
+        try:
+            stamning.uppdatera(self.con, text, (u.skill or {}).get("humor"))
+        except Exception as e:
+            print("stämning:", e, flush=True)
         self.last_prep_ms = u.ms.get("totalt")
         self.last_underlag = u
         return u
@@ -456,6 +643,55 @@ class Twin:
             on_tool("styr_hemmet", json.dumps(args, ensure_ascii=False), json.dumps(res, ensure_ascii=False))
         return res.get("svar", "")
 
+    def _andra_pek(self, text: str, on_tool) -> str:
+        """'Ändra det minnet' / 'det stämmer inte' / 'glöm det': koden hittar minnet som tvillingens förra svar
+        byggde på. Säger personen vad som är rätt (nu eller i nästa replik) skrivs det om till en minnesmening och
+        andra_minne föreslår ändringen; själva ändringen görs först efter ett ja (_bekrafta)."""
+        import time as _t
+        vantar = getattr(self, "_andra_vantar", None)
+        if vantar and _t.time() - vantar["t"] > 120:
+            vantar = self._andra_vantar = None
+        t = text.strip()
+        pek = ANDRA_PEK.search(t)
+        if not pek and not vantar:
+            return ""
+        if pek:
+            senast = getattr(self, "_senast", {})
+            fraga = " ".join(x for x in (senast.get("user", ""), senast.get("assistant", "")) if x)
+            if not fraga:
+                return ""
+            hits = self.memory.search(fraga, self.listener, self.is_owner, k=3, min_score=0.3)
+            if not hits:
+                return ""
+            vantar = {"vad": hits[0]["text"], "t": _t.time()}
+            # resten av repliken: står det nya redan där ("det stämmer inte, jag tycker ...")?
+            rest = re.sub(r"[,.!?]", " ", ANDRA_PEK.sub(" ", t))
+            rest = re.sub(r"(?<![a-zåäöé])(?:nej|men|riktigt|alltså|helt|eh|öh|okej|du|det|minnet)(?![a-zåäöé])", " ",
+                          rest, flags=re.I)
+            if ANDRA_GLOM.search(t) and len(rest.split()) < 3:
+                return self._andra_foresla(vantar["vad"], "", on_tool)
+            if len(rest.split()) < 4:
+                self._andra_vantar = vantar
+                return f"Okej. Jag minns att {vantar['vad'].rstrip('.')}. Vad är rätt?"
+        if ANDRA_GLOM.search(t) and len(t.split()) <= 4:
+            return self._andra_foresla(vantar["vad"], "", on_tool)
+        self._andra_vantar = None
+        nytt = llm.chat(self.client,
+                        "Skriv om det personen säger till EN kort minnesmening i tredje person, med namn (personen är "
+                        f"{self.listener.capitalize()}), som ersätter det gamla minnet. Behåll det som fortfarande "
+                        "stämmer från det gamla (plats, vem, sammanhang) och skriv dagar som datum (\"söndag 6 "
+                        "december\"). Bara meningen, inget annat.",
+                        f"Idag är {_dagens()}.\nGammalt minne: {vantar['vad']}\nPersonen säger nu: {t}",
+                        temperature=0.1, max_tokens=80)
+        nytt = nytt.strip().strip('"').split("\n")[0]
+        return self._andra_foresla(vantar["vad"], nytt, on_tool) if nytt else ""
+
+    def _andra_foresla(self, vad: str, nytt: str, on_tool) -> str:
+        r = self.tools.andra_minne(vad=vad, nytt=nytt)
+        if on_tool:
+            on_tool("andra_minne", json.dumps({"vad": vad, "nytt": nytt}, ensure_ascii=False), json.dumps(r, ensure_ascii=False))
+        return r["svar"]
+
     def _bekrafta(self, text: str, on_tool) -> str:
         """Steg 2 av en minnesändring (verktyget andra_minne sparade förslaget): ja -> ändra, nej -> släpp.
         Säger personen något annat släpps förslaget och samtalet fortsätter som vanligt. Gäller i tre minuter."""
@@ -466,11 +702,14 @@ class Twin:
         if _t.time() - v["t"] > 180:
             self.tools.vantande = None
             return ""
-        t = text.strip().lower()
+        t = FYLLNAD.sub("", text.strip().lower()).strip()
+        if t.startswith("jamen"):
+            t = t[5:].strip(" ,.")
         if BEKRAFTA_NEJ.match(t):
             self.tools.vantande = None
             return "Okej, då låter jag det vara som det är."
-        if BEKRAFTA_JA.match(t):
+        # "Ja, men det ska vara ..." är inte ett ja till förslaget: släpp det, så föreslår modellen en ny ändring
+        if BEKRAFTA_JA.match(t) and not (re.search(r"\bmen\b", t) and len(t.split()) > 3):
             r = self.tools.utfor_andring()
             if r.get("typ") == "hem":  # hemmet: den sparade åtgärden är gjord, svaret bygger på Home Assistant
                 if on_tool:
@@ -566,6 +805,7 @@ class Twin:
         else:
             text = entiteter.correct(self.con, text)  # kända hörfel ("Cruel" -> "Crewlo")
         game = "" if proactive else (self._ovning(text, on_tool) or self._bekrafta(text, on_tool)
+                                     or self._andra_pek(text, on_tool)
                                      or self._hem(text, on_tool) or self._ssp(text, on_tool))
         if game:  # leken och minnesbekräftelsen: koden har replikerna, ingen språkmodell
             self._log("user", text)
@@ -606,13 +846,23 @@ class Twin:
                 on_tool("rorelse", json.dumps({"namn": name}), json.dumps({"gors": name}))
         bad_om_rorelse = any(p.search(text) for p, _ in GEST_BEGARAN) or bool(re.search(r"\b(visa|gör)\b.*\b(min|ansikte|rörelse)", text, re.I))
         rep = Repeats(messages[1:-1], gesture, drop_lead=not bad_om_rorelse)
+        try:  # pratade vi för mindre än 20 minuter sedan? Då hälsar tvillingen inte igen.
+            sist = self.con.execute("SELECT tid FROM samtal WHERE person = ? AND roll = 'assistant' ORDER BY id DESC "
+                                    "LIMIT 1", (self.listener,)).fetchone()
+            rep.no_greet = bool(sist) and (datetime.now() - datetime.fromisoformat(sist[0][:19])).total_seconds() < 1200
+        except Exception:
+            rep.no_greet = False
         # "titta på det här" är syn, inte en rörelse: inget tänkande (verktygen behövs inte)
-        effort = config.REASONING if (proactive or wants_action(text)) and not look else config.REASONING_TALK
+        # 27B tänkte 2-10 s innan verktygen (rörelser, listor, påminnelser) men anropade dem lika bra utan; bara
+        # minnesändringar ("kom ihåg", "glöm", "ändra") missades utan tänkande. Så: tänk bara för dem.
+        effort = (config.REASONING if (proactive or MINNE_ORD.search(text)) else "none")             if wants_action(text) and not look else config.REASONING_TALK
         tools = tools_for(self.is_owner)
         for rnd in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, tools=tools,
                 temperature=config.TEMPERATURE, stream=True,
+                max_tokens=900 if effort not in (None, "none") and rnd == 0 else 600,  # ett svar som fastnar i en
+                # upprepning fyllde annars hela kontexten (12k) och gav "Context size has been exceeded"
                 # efter ett verktygsanrop är det mest att svara med ord: inget tänkande
                 extra_body={"reasoning_effort": effort if rnd == 0 else config.REASONING_TALK, **SAMPLING})
             calls: dict[int, dict] = {}
@@ -657,7 +907,12 @@ class Twin:
                 yield d
                 messages.append({"role": "assistant", "content": forced})
                 break
-        if not round_text.strip() and messages[-1]["role"] == "tool":
+            # Bara rörelser och svaret är redan sagt: klart. Förut frågades modellen igen efter rörelsen, och den
+            # svarade en gång till (samma sak med andra ord, två svar i rad).
+            if round_text.strip() and all(c["name"] == "rorelse" for c in calls.values()):
+                messages.append({"role": "assistant", "content": round_text})
+                break
+        if not answer.strip():  # inget sagt (efter verktyg, eller allt filtrerat/tomt): be om ett kort svar
             # Qwen 9B slutar ibland efter ett verktygsanrop utan att säga något. Be om ett kort svar, utan verktyg.
             messages.append({"role": "system", "content": "Svara nu kort med ord, som Robin. Inga verktyg."})
             stream = self.client.chat.completions.create(

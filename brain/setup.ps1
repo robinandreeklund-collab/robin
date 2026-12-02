@@ -15,17 +15,19 @@ if (-not (Test-Path $py)) { py -3.12 -m venv .venv }
 # lms skriver vanliga meddelanden på stderr, som Windows PowerShell annars ser som fel.
 $ErrorActionPreference = 'Continue'
 
-# Modellerna. VRAM-budget på 32 GB: Qwen ~17 GB + kontext, bge-m3 ~1 GB, MuseTalk ~3,5 GB, resten över till STT/TTS.
-# Qwen 9B (6 GB) i stället för 27B (17 GB): röst, ansikte och Whisper får plats på samma kort. Svenskan är lite
-# sämre; byt tillbaka till 'qwen/qwen3.8-27b' och ROBIN_REASONING=none om kvaliteten är viktigare än farten.
-$chat  = 'qwen3.5-9b'
+# Modellerna. VRAM-budget på 32 GB (uppmätt 2026-12-02 med allt igång samtidigt: hjärna, röst, Avatar Forcing och
+# Whisper): topp 26,0 GB, inget spill till delat minne. Qwen 27B i IQ4_XS (unsloth, 14,2 GB) ryms; Q4_K_M (17 GB)
+# gjorde det inte (spill, 9 s till första svaret). 9B: 'qwen3.5-9b' med lmstudio-community/Qwen3.5-9B-GGUF.
+$chat  = 'unsloth/qwen3.8-27b'
+$chatUrl = 'https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/main/Qwen3.8-27B-UD-IQ4_XS.gguf'
 $embed = 'text-embedding-bge-m3'
 $have = & $lms ls 2>&1 | Out-String
-if ($have -notmatch [regex]::Escape($chat))  { & $lms get 'https://huggingface.co/lmstudio-community/Qwen3.5-9B-GGUF' --gguf -y }
+if ($have -notmatch [regex]::Escape($chat))  { & $lms get $chatUrl --gguf -y }  # bildförståelsen: mmproj-Qwen3.8-27B-BF16.gguf i samma mapp
 if ($have -notmatch [regex]::Escape($embed)) { & $lms get 'https://huggingface.co/gpustack/bge-m3-GGUF' --gguf -y }
 
 & $lms server start 2>&1 | Out-Null
 $loaded = & $lms ps 2>&1 | Out-String
-if ($loaded -notmatch 'robin-hjarna') { & $lms load $chat  --gpu max --context-length 8192 --parallel 1 --identifier robin-hjarna -y }
-if ($loaded -notmatch 'robin-minne')  { & $lms load $embed --gpu max --identifier robin-minne -y }
+# MTP (spekulativ avkodning, på som standard) gav 206 tecken/s mot 280 utan för unsloth-filen: av.
+if ($loaded -notmatch 'robin-hjarna') { & $lms load $chat  --gpu max --context-length 12288 --parallel 2 --no-speculative-draft-mtp --identifier robin-hjarna -y }
+if ($loaded -notmatch 'robin-minne')  { & $lms load $embed --gpu off --identifier robin-minne -y }  # på processorn: 12 ms per mening, sparar grafikminne
 & $lms ps

@@ -12,6 +12,7 @@ för just de bildrutorna: avatarens ljud, användarens ljud och användarens rö
   - Lyssnarläget: samma block med användarens ljud (mikrofonen) och rörelse (kameran), avatarens ljud tyst.
   - Ansiktsrutan (512 px) klistras in i v4-helbilden med mjuk kant.
 """
+import hashlib
 import math
 import os
 import sys
@@ -22,6 +23,14 @@ import cv2
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+PAD = 256  # px kant runt helbilden (se Motor.__init__)
+UPP = 0.10  # rutans mitt så här mycket (av sidan) ovanför ansiktets mitt: plats för håret
+HEL = True  # hela bilden ritas av modellen (inget inklistrat i stillbilden: då stod delar av tröjan still)
+HEL_INSET = 0.04  # så mycket av rutan skärs bort runt om (döljer kanterna när stabiliseringen flyttar bilden)
+UPPSKALA = os.environ.get("AF_UPPSKALA", "1") == "1"  # sr.py
+DETALJ = float(os.environ.get("AF_DETALJ", "1.0"))  # finstruktur från källfotot (0 = av; då sr.py/bilinjär)
+DETALJ_TOL = 0.10  # hur olika fotot och modellens bild får vara innan fotots detaljer tonas bort
+HEL_STORLEK = int(os.environ.get("AF_STORLEK", "1280" if (UPPSKALA or DETALJ > 0) else "768"))  # px, kvadratisk bild
 REPO = HERE / "AvatarForcing"
 PRIV = HERE / "private"
 sys.path.insert(0, str(REPO))
@@ -33,6 +42,13 @@ import torch.nn.functional as F  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 
 import inference as af  # noqa: E402
+import sr  # noqa: E402
+import lora  # noqa: E402
+import graf  # noqa: E402
+
+# CUDA-grafer för brusborttagningen (graf.py): hela blocket i ett paket, så att ansiktet hinner med realtid även när
+# språkmodellen skriver samtidigt. AF_GRAF=0 kör den gamla vägen.
+GRAF = os.environ.get("AF_GRAF", "1") == "1"
 
 os.chdir(_cwd)
 
@@ -44,6 +60,93 @@ CLIP = 50                # första blocket / kontextlängd
 CTX_F = 38               # bildrutor bakåt i ljudfönstret
 LA_F = 5                 # bildrutor framåt (framförhållning)
 TOMGANG = 600
+TOMGANG_DAMP = 0.55      # tomgångens rörelse mot neutralläget (latent 0 = v4-bilden)
+GLID = 10                # bilder som glider från tomgången in i talet
+
+# Gester och blinkspärr (riktningar.py mäter vilka rörelseriktningar som styr vad). Måtten: huvudets vinklar i grader
+# (MediaPipe; pitch + = ner, yaw + = Robins vänster) och ansiktets blendshapes 0..1.
+STYR = ["pitch", "yaw", "roll", "blink_v", "blink_h", "le", "bryn_upp", "bryn_ner", "titta_upp", "kak", "lapp", "blick_h",
+        "blick_v"]
+BLINK_STANGD = 0.45      # blendshape över det: ögat räknas som slutet
+BLINK_MAX = 6            # så många bilder i rad (240 ms) får ögonen vara slutna; längre öppnas de
+BLINK_OPPEN = 0.30       # dit ögonen öppnas när spärren slår till
+GEST_VIKT = 4.0          # gestens mål ska nås ...
+GEST_HALL = 0.7          # ... medan övriga mått bara hålls ungefär still
+DRIFT_TAU = 2.0          # s: rörelsens långsamma del (driften)
+DRIFT_K = 0.6            # så mycket av driften som dras tillbaka per bild
+LUGN = float(os.environ.get("AF_LUGN", "0.35"))  # så mycket av huvudets egna rörelse som behålls (1 = som modellen; 0,45 gav 9,3° vridning mot Robins 8,1°, modellen själv 17,6°)
+KAK_STANGD = 0.02        # hakan (jawOpen) i tystnad
+LAPP_STANGD = 0.0        # läppöppningen (inre läppar / ansiktshöjd) i tystnad (sikta på stängd; 0,008 landade på 0,022)
+TYST_NIVA = 0.012        # ljudets RMS (-1..1) under det: tyst
+TYST_FORE, TYST_EFTER = 2, 2  # munnen öppnas 2 bilder före ljudet och stängs 2 bilder efter
+AV_SKIFT = 2             # bilder: modellen lägger munnen 120 ms före ljudet (uppmätt); ljudet förskjuts 2 bilder -> ca 40 ms
+KONTAKT = 0.7            # ögonkontakt: så mycket av blicken som dras mot kameran (resten: modellens egna blickar)
+BLICK_K_YAW = -0.0914    # Robins ögon mot huvudets vridning (blick per grad, uppmätt i hans video, r = -0,73)
+BLICK_K_PITCH = 0.0545   # och mot nickningen (r = +0,68)
+BLINK_SENAST = 125       # bilder (5 s) utan blinkning: då blinkar han
+BLINK_KURVA = [0.35, 0.75, 0.85, 0.6, 0.25]
+LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.7"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
+STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (trana.py) i tal: 0 = av
+JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
+JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
+STAB_G = 1.0             # stabiliseringens utjämning per bild: 1 = ingen (den måste följa huvudet direkt)
+SKARV = 5               # bilder som ett hopp vid blockskarven tonas bort över
+# Darrfilter: modellen darrar i sidled i tre-fyra alfa-riktningar (yaw-kopplade 4, 15, 16 och inre brynen 13):
+# 1,5-2,6x så ryckigt och 1,6-3,5x så snabbt som Robins riktiga video i samma kodning, medan mun, ögon och nickar
+# låg på riktig nivå (analysera_ryck.py riktningar). Ett kausalt lågpass (en pol, DARR_TAU bilder) på just dem tog
+# stela ansiktspunkters ryck från 0,118 till 0,08 (riktig video 0,075), utan fördröjning i munnen.
+DARR = [4, 13, 15, 16]
+DARR_TAU = float(os.environ.get("AF_DARR_TAU", "2.5"))
+GEST_TAK = 3.2           # största ändring, i riktningarnas spridningar (en blick 18° åt sidan är ca 2,8)
+
+
+def _kuvert(upp, topp, ner):
+    a, b, c = int(upp * FPS), int(topp * FPS), int(ner * FPS)
+    s = lambda k: 0.5 - 0.5 * np.cos(np.linspace(0, np.pi, max(k, 1)))  # noqa: E731
+    return np.concatenate([s(a), np.ones(b), s(c)[::-1]])
+
+
+def _svang(sek, cykler, amp):
+    t = np.linspace(0, 1, int(sek * FPS))
+    return amp * np.sin(np.pi * t) ** 0.7 * np.sin(2 * np.pi * cykler * t)
+
+
+def _skratt_kak():
+    e = _kuvert(0.25, 1.6, 0.8)
+    t = np.arange(len(e)) / FPS
+    return e * (0.15 + 0.1 * np.sin(2 * np.pi * 4.0 * t))  # "ha-ha-ha", ca 4 per sekund
+
+
+def _h(kuv, **kan):
+    e = _kuvert(*kuv)
+    return {k: v * e for k, v in kan.items()}
+
+
+GESTER_AF = {
+    "nicka": lambda: {"pitch": _svang(1.6, 2, 6.0)},
+    "skaka_huvudet": lambda: {"yaw": _svang(1.8, 2, 10.0)},
+    "titta_hoger": lambda: _h((0.45, 1.0, 0.55), yaw=-18.0),
+    "titta_vanster": lambda: _h((0.45, 1.0, 0.55), yaw=18.0),
+    "titta_upp": lambda: _h((0.4, 1.0, 0.5), pitch=-9.0, titta_upp=0.25),
+    "luta_huvudet": lambda: _h((0.5, 1.4, 0.6), roll=8.0),
+    "le": lambda: _h((0.35, 1.8, 0.7), le=0.45),
+    "skratta": lambda: {**_h((0.25, 1.6, 0.8), le=0.6, pitch=-3.0), "kak": _skratt_kak()},
+    "fundera": lambda: _h((0.5, 1.6, 0.6), bryn_ner=0.25, titta_upp=0.2, yaw=6.0, roll=4.0),
+    "forvanad": lambda: _h((0.2, 1.0, 0.6), bryn_upp=0.07, bryn_ner=-0.15, blink_v=-0.08, blink_h=-0.08, kak=0.15),
+    "chockad": lambda: _h((0.15, 1.0, 0.7), bryn_upp=0.09, bryn_ner=-0.2, blink_v=-0.1, blink_h=-0.1, kak=0.4, pitch=-3.0),
+    "ledsen": lambda: _h((0.6, 1.8, 0.8), pitch=6.0, blink_v=0.12, blink_h=0.12, le=-0.1),
+    "skeptisk": lambda: _h((0.4, 1.4, 0.6), bryn_ner=0.2, roll=5.0, yaw=-6.0, le=0.1),
+    "hoja_ogonbrynen": lambda: _h((0.25, 0.9, 0.5), bryn_upp=0.08, bryn_ner=-0.15),
+    "blinka": lambda: _h((0.12, 0.25, 0.2), blink_h=0.7),
+    "sucka": lambda: _h((0.5, 1.0, 0.8), pitch=5.0, blink_v=0.25, blink_h=0.25),
+    "missnojd": lambda: _h((0.5, 1.4, 0.6), bryn_ner=0.25, le=-0.1, pitch=3.0),
+    # små gester (appen lägger in dem av sig själv efter vad han säger; samma namn som Dittos)
+    "nick_liten": lambda: {"pitch": 3.5 * np.sin(np.pi * np.linspace(0, 1, int(0.6 * FPS))) ** 1.5},
+    "le_liten": lambda: _h((0.3, 0.8, 0.5), le=0.25),
+    "hoja_liten": lambda: _h((0.2, 0.5, 0.35), bryn_upp=0.05, bryn_ner=-0.1),
+    "luta_liten": lambda: _h((0.4, 0.8, 0.5), roll=4.0),
+    "fundera_liten": lambda: _h((0.4, 0.9, 0.5), bryn_ner=0.12, titta_upp=0.12, yaw=3.0),
+}
 MAXPOS = 1000
 
 
@@ -61,19 +164,52 @@ class Motor:
         # Mindre grafikminne (kortet delas med språkmodellen): ansiktsdetektorns landmärkesmodell används aldrig (bara
         # rutan behövs), och vikterna kan ligga i bf16 (allt körs ändå under bf16-autocast).
         self.dp.fa.face_alignment_net = None
-        if halv:
-            self.G.to(torch.bfloat16)
+        if halv:  # bara bildavkodaren: hela modellen i bf16 gjorde om transformerns RoPE-tabell (komplexa tal) till
+            # reella tal, och munrörelsen sjönk till hälften (mätt: 0,027 mot 0,056)
+            self.G.motion_autoencoder.to(torch.bfloat16)
             self.G.motion_autoencoder.dec.direction.float()  # QR-uppdelningen finns inte i bf16
+        # Robins egen rörelsestil (trana.py): LoRA på rörelsetransformern, används när han pratar (STIL), aldrig när
+        # han lyssnar eller i tomgången
+        self.stil = False
+        lf = PRIV / "trana" / "lora.pt"
+        if STIL > 0 and lf.exists():
+            ck = torch.load(lf, map_location="cpu", weights_only=False)
+            lora.ladda(self.G.flow_transformer, ck["sd"], r=ck["r"], alpha=ck["r"])
+            self.stil = True
+            print(f"rörelsestil: {lf.name} (steg {ck['steg']}, kontroll {ck['kontroll']:.4f} mot {ck['fore']:.4f})", flush=True)
+        lora.SKALA[0] = 0.0
         torch.cuda.empty_cache()
         self.nfe, self.a_cfg, self.u_cfg = nfe, a_cfg, u_cfg
         torch.manual_seed(seed)
-        self.G.denoising_step_list = torch.tensor(np.linspace(opt.num_train_timestep, 0, nfe - 1).tolist())
+        # lyssnarbilderna med färre steg (räcker för nickar och blick, och lyssnarströmmen måste hinna med realtid
+        # bredvid hörseln och språkmodellen); talet med fulla steg (läpparna)
+        self.steg_tal = torch.tensor(np.linspace(opt.num_train_timestep, 0, nfe - 1).tolist())
+        self.steg_lyssna = torch.tensor(np.linspace(opt.num_train_timestep, 0, max(3, nfe // 2) - 1).tolist())
+        self.G.denoising_step_list = self.steg_tal
+        self._brus: dict = {}
+        self._graf_pool = torch.cuda.graph_pool_handle() if GRAF else None
+        if GRAF:
+            graf.installera(self.G)
+        graf.lappa_avkodare()  # koordinatnätet på kortet (snabbare även utan grafer)
 
         # helbilden och ansiktsrutan (samma utsnitt som repots preprocess_face, men vi sparar var den sitter)
         self.full = cv2.imread(bild)
-        self.box = self._ruta(self.full)
+        # Bilden förlängs med kanten (enfärgad bakgrund) så att ansiktsrutan får sin fulla storlek även när håret går
+        # nästan upp till bildkanten. Annars klipptes rutan där, och hårtoppen kom från stillbilden och stod still.
+        self.fullp = cv2.copyMakeBorder(self.full, PAD, PAD, PAD, PAD, cv2.BORDER_REPLICATE)
+        # Rutan: lika stor som repots utsnitt (då ritar modellen ansiktet i stillbildens storlek), men flyttad
+        # uppåt i den förlängda bilden så att hela håret ryms med marginal.
+        if HEL:  # repots utsnitt, centrerat på ansiktet (som modellen är tränad på); hela rutan blir bilden
+            self.box = self._ruta(self.fullp)
+        else:
+            bx0, by0, bx1, by1 = self._ruta(self.full)
+            side = bx1 - bx0
+            fx0, fy0, fx1, fy1 = self._ruta(self.fullp, ansikte=True)
+            cx, cy = (fx0 + fx1) // 2, (fy0 + fy1) // 2 - int(UPP * side)
+            self.box = (cx - side // 2, cy - side // 2, cx - side // 2 + side, cy - side // 2 + side)
         x0, y0, x1, y1 = self.box
-        crop = cv2.cvtColor(self.full[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)
+        print(f"ansiktsruta {self.box} (med {PAD} px kant), bild {self.full.shape[1]}x{self.full.shape[0]}", flush=True)
+        crop = cv2.cvtColor(self.fullp[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)
         ref = self.dp.transform(image=cv2.resize(crop, (512, 512), interpolation=cv2.INTER_AREA))["image"][None]
         with torch.no_grad(), self._ac():
             s_r, r_s_lambda, feats = self.G.encode_image_into_latent(ref.cuda())
@@ -81,10 +217,22 @@ class Motor:
         self.s_r = s_r.unsqueeze(1)
         self.feats10 = [f.repeat_interleave(BLOCK, dim=0) for f in feats]
         side = x1 - x0
+        # Stillbildens ansikte i rutan (mitt, bredd, haka): stabiliseringen siktar hit, och masken byggs runt det.
+        self.still_geo = self._geo(crop)
         m = np.zeros((side, side), np.float32)
         k = max(8, side // 14)  # mjuk kant så att ansiktsrutan smälter in i bilden runt om
-        m[k:-k, k:-k] = 1
-        self.mask = cv2.GaussianBlur(m, (0, 0), k / 2)[..., None]
+        top = 0 if y0 < PAD else k  # överkanten ligger i den förlängda bakgrunden: ingen kant där (håret ska med)
+        m[top:-k, k:-k] = 1
+        mask = cv2.GaussianBlur(m, (0, 0), k / 2)
+        # Huvud och hals rör sig, axlarna tonar över till stillbilden: modellen ritar kroppen i en annan storlek
+        # än stillbilden, och utan det blev det en suddig skarv över tröjan.
+        chin = self.still_geo[3]
+        yy = np.arange(side, dtype=np.float32)
+        b = min(chin + 0.25 * side, side - 1.5 * k)
+        a = min(chin + 0.08 * side, b - 0.08 * side)
+        ramp = np.clip((b - yy) / (b - a), 0, 1)
+        ramp = 0.5 - 0.5 * np.cos(np.pi * ramp)
+        self.mask = (mask * ramp[:, None])[..., None]
 
         # tysta villkor (användaren tyst och stilla i ett svar; avataren tyst i lyssnarläget)
         self.still_frame = self._user_tensor(crop)  # stillastående "användare": neutralt ansikte (Robins eget)
@@ -94,26 +242,70 @@ class Motor:
             # samma bild varje gång: koda en gång och upprepa (50 bilder på en gång tog 1,5 GB i kodaren)
             self.still_row = self.G.encode_user_motion([self.still_frame])  # (1,1,D)
             self.still_motion = self.still_row.expand(1, BLOCK + 2, -1)
+        self.stabil = None
+        self.gest_av = False
+        self._sluten = 0  # hur många bilder i rad ögonen har varit slutna (blinkspärren)
+        rf = PRIV / f"riktningar_{hashlib.md5(open(bild, 'rb').read()).hexdigest()[:10]}.npz"
+        self.rk = dict(np.load(rf)) if rf.exists() else None  # riktningar.py: alfa -> huvudets vinklar och miner
+        if self.rk is not None and not set(STYR) <= set(self.rk["namn"]):
+            print("riktningar: gammal mätning (saknar", sorted(set(STYR) - set(self.rk["namn"])), "), kör riktningar.py", flush=True)
+            self.rk = None
+        if self.rk is not None:
+            self.rk_i = {n: i for i, n in enumerate(self.rk["namn"])}
+            A = self.rk["B"][:20, [self.rk_i[n] for n in STYR]]           # (20, |STYR|): alfa -> mått
+            self._sd_a = self.rk["alfa_std"].astype(np.float64)                  # riktningarnas naturliga spridning
+            self._sd_m = self.rk["std"][[self.rk_i[n] for n in STYR]].astype(np.float64)
+            self._An = A * self._sd_a[:, None] / self._sd_m[None, :]           # i spridningar på båda sidor
         self.idle_lat, self.idle_frames = self._tomgang()
+        fil = PRIV / f"stabil_{hashlib.md5(open(bild, 'rb').read()).hexdigest()[:10]}_p{PAD}u{UPP}{'h2' if HEL else ''}.npy"
+        if fil.exists():
+            self.stabil = np.load(fil)
+        else:
+            self.stabil = self.stabil_fit(self.idle_frames, self.idle_lat)
+            np.save(fil, self.stabil)
+        with torch.no_grad(), self._ac():  # tomgången igen, nu stabiliserad
+            self.idle_frames = [f for i in range(0, TOMGANG, BLOCK)
+                                for f in self.decode(self.idle_lat[:, i:i + BLOCK], tyst=np.ones(BLOCK))]
 
     # ---------- delar ----------
     @staticmethod
     def _ac():
         return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
 
-    def _ruta(self, img):
+    def _ruta(self, img, ansikte=False):
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
         mult = 360. / h
         small = cv2.resize(rgb, (0, 0), fx=mult, fy=mult, interpolation=cv2.INTER_AREA)
         b = [x for x in self.dp.fa.face_detector.detect_from_image(small) if x[4] > 0.95][0]
         x1, y1, x2, y2 = [int(v / mult) for v in b[:4]]
+        if ansikte:
+            return x1, y1, x2, y2
         bs = int(max((y2 - y1) / 2, (x2 - x1) / 2) * 2.0)
         mx, my = (x1 + x2) // 2, (y1 + y2) // 2
         X0, Y0, X1, Y1 = max(mx - bs, 0), max(my - bs, 0), min(mx + bs, w), min(my + bs, h)
         mx, my = (X0 + X1) // 2, (Y0 + Y1) // 2
         bs = min(X1 - X0, Y1 - Y0) // 2
         return mx - bs, my - bs, mx + bs, my + bs
+
+    def _snitt(self):
+        """Bildutsnittet (x, y, bredd, höjd) i rutan när hela bilden ritas: stående 3:4, centrerat på ansiktet."""
+        side = self.box[2] - self.box[0]
+        i = int(side * HEL_INSET)
+        n = (side - 2 * i) // 2 * 2
+        return i, i, n, n
+
+    def _geo(self, rgb_crop):
+        """Ansiktets mitt (x, y), bredd och haka (y) i rutans pixlar, med samma mått som stabil_fit."""
+        import mediapipe as mp
+        from mediapipe.tasks import python as mpt
+        from mediapipe.tasks.python import vision
+        lm = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+            base_options=mpt.BaseOptions(model_asset_path=str(HERE.parent / "gaussian" / "face_landmarker.task")),
+            num_faces=1))
+        p, s = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_crop))).face_landmarks[0],             rgb_crop.shape[0]
+        return np.array([(p[234].x + p[454].x) / 2 * s, (p[33].y + p[263].y + p[152].y) / 3 * s,
+                         (p[454].x - p[234].x) * s, p[152].y * s], np.float32)
 
     def _user_tensor(self, rgb_face):
         return self.dp.transform(image=rgb_face)["image"][None]
@@ -127,8 +319,8 @@ class Motor:
 
     def fonster(self, buf: np.ndarray, k: int, final: bool) -> np.ndarray | None:
         """Ljudfönstret för blocket som börjar på bild k (rader k-2 .. k+10). None om ljudet inte räcker än."""
-        s = (k - 2 - CTX_F) * HOP
-        e = (k + BLOCK + LA_F) * HOP
+        s = (k - 2 - CTX_F - AV_SKIFT) * HOP
+        e = (k + BLOCK + LA_F - AV_SKIFT) * HOP
         if e > len(buf) and not final:
             return None
         seg = buf[max(0, s):e]
@@ -141,10 +333,58 @@ class Motor:
         a = self.tyst12 if avatar_win is None else self._wa(avatar_win, n)[:, CTX_F:CTX_F + BLOCK + 2]
         u = self.tyst12 if user_win is None else self._wa(user_win, n)[:, CTX_F:CTX_F + BLOCK + 2]
         mo = self.still_motion if user_motion is None else user_motion
+        if GRAF:
+            return ("graf", self._brus_for().villkor(a, u, mo))
         return self.G.prepare_cfg_condition(a, u, mo, self.r_s, seq_len=BLOCK, context_len=2)
+
+    # ---- flera strömmar samtidigt (t.ex. laptop och mobil): varje session har sitt eget modellminne (KV) ----
+    def _kv_lista(self) -> list[torch.Tensor]:
+        return [d[k] for s_, c in self.G.kv_cache for d in (s_, c) for k in ("k", "v")]
+
+    def byt_till(self, sess):
+        """Lägger sessionens eget KV-minne i modellen (kopior på plats: graferna pekar på samma minne). Förut delade
+        alla sessioner modellens enda minne, och två samtidiga strömmar blandade ihop varandras rörelser."""
+        akt = getattr(self, "_aktiv", None)
+        if akt is sess or getattr(self.G, "kv_cache", None) is None:
+            self._aktiv = sess
+            return
+        kv = self._kv_lista()
+        if akt is not None:
+            if getattr(akt, "_kv", None) is None:
+                akt._kv = [t.clone() for t in kv]
+            else:
+                for d, t in zip(akt._kv, kv):
+                    d.copy_(t)
+        if sess is not None and getattr(sess, "_kv", None) is not None:
+            for t, src in zip(kv, sess._kv):
+                t.copy_(src)
+        self._aktiv = sess
+
+    def forvarm(self):
+        """Spelar in graferna för lyssnande och tal direkt vid start (annars fick första svaret vänta på inspelningen)."""
+        t = time.perf_counter()
+        x = (np.random.default_rng(0).standard_normal(16000 * 2) * 1000).astype("<i2")
+        for lyssna in (True, False):
+            s = Session(self, 0)
+            pcm = np.repeat(x, 3)[::2].tobytes()  # ~2 s, 24 kHz
+            s.lagg_ljud(pcm, "user" if lyssna else "avatar")
+            s.step(False, lyssna=lyssna)
+        lora.SKALA[0] = 0.0
+        print(f"förvärmning (grafer för lyssnande och tal): {time.perf_counter() - t:.1f} s", flush=True)
+
+    def _brus_for(self, dim: int | None = None) -> "graf.Brus":
+        """Grafen för läget som gäller nu (stegen och LoRA-skalan är inbakade)."""
+        key = (tuple(round(float(t), 3) for t in self.G.denoising_step_list), lora.SKALA[0])
+        b = self._brus.get(key)
+        if b is None:
+            b = self._brus[key] = graf.Brus(self.G, self.G.denoising_step_list, self.r_s, self.a_cfg, self.u_cfg, BLOCK,
+                                            2, dim or self.r_s.shape[-1], pool=self._graf_pool)
+        return b
 
     def denoise(self, x_prev2, cond, start_pos):
         """Ett block: brus -> 10 nya latenter (med 2 kontextlatenter först)."""
+        if isinstance(cond, tuple) and len(cond) == 2 and cond[0] == "graf":
+            return self._brus_for(x_prev2.shape[-1]).kor(x_prev2, cond[1], start_pos)
         G = self.G
         x_t = torch.cat([x_prev2, torch.randn(1, BLOCK, x_prev2.shape[-1], device="cuda")], dim=1)
         pc, pw, pa = cond
@@ -166,20 +406,339 @@ class Motor:
         pc, pw, pa = G.prepare_cfg_condition(a, a, mo, self.r_s, seq_len=CLIP, context_len=0)
         G.update_kv_cache(final_latents=lat50, precomputed_c=pc, precomputed_wr=pw, precomputed_adaLN=pa, start_pos=0)
 
-    def decode(self, lat10: torch.Tensor) -> list[np.ndarray]:
-        """10 latenter -> 10 helbilder (BGR, v4-bildens storlek)."""
-        img = self.G.decode_block(lat10, self.s_r, self.feats10, BLOCK, 1)  # (10,3,512,512) i [-1,1]
+    # ---- gester och blinkspärr i rörelsens riktningar (riktningar.py) ----
+    def _alfa_mal(self, mal: np.ndarray) -> np.ndarray:
+        """Önskade ändringar i måtten (n, |STYR|) -> ändring i alfa (n, 20). Måtten med ett mål ska nås (vikt
+        GEST_VIKT), de andra hålls ungefär still (vikt GEST_HALL), och ändringen hålls liten i riktningarnas naturliga
+        spridning (ridge) med ett tak (GEST_TAK). Att hålla allt exakt still krävde 3-4 spridningar för att öppna ögonen,
+        och då blev ansiktet suddigt och förvrängt."""
+        An, out = self._An, np.zeros((len(mal), 20))
+        for j, t in enumerate(mal):
+            if not t.any():
+                continue
+            w2 = np.where(np.abs(t) > 1e-6, GEST_VIKT, GEST_HALL) ** 2
+            tn = t / self._sd_m
+            z = np.linalg.solve(An @ (w2[:, None] * An.T) + np.eye(20), An @ (w2 * tn))
+            nz = np.linalg.norm(z)
+            if nz > GEST_TAK:
+                z *= GEST_TAK / nz
+            out[j] = z * self._sd_a
+        return out
+
+    def _mat(self, alfa: np.ndarray, namn: str) -> np.ndarray:
+        B = self.rk["B"]
+        return np.c_[alfa, np.ones(len(alfa))] @ B[:, self.rk_i[namn]]
+
+    def justera(self, lat10: torch.Tensor, gest: np.ndarray | None = None, tyst: np.ndarray | None = None) -> torch.Tensor:
+        """Lägger gesterna (mål i måtten, (10, |STYR|)) på rörelsen, och blinkspärren: ögonen får blinka (högst
+        BLINK_MAX bilder i rad) men inte vara slutna längre, och blicken himlar inte uppåt av sig själv."""
+        if self.rk is None or self.gest_av:
+            return lat10
+        Q = self._Q()
+        with torch.autocast("cuda", enabled=False):
+            alfa = (lat10[0].float() @ Q).cpu().numpy()
+        mal = np.zeros((len(alfa), len(STYR)), np.float32) if gest is None else gest.astype(np.float32).copy()
+        lugn = LUGN_STIL if lora.SKALA[0] > 0 else LUGN  # med Robins stil behövs mindre dämpning
+        if lugn < 1:  # lugnare huvud: modellens egna vinklar (inte gesternas) dras mot vilovinkeln, munnen lämnas
+            for n in ("pitch", "yaw", "roll"):
+                base = self._mat(alfa, n)
+                mal[:, STYR.index(n)] += -(1 - lugn) * (base - self.rk["p50"][self.rk_i[n]])
+        if JAMN > 0:  # jämnare huvud: modellens vinklar darrade lite från bild till bild; dras mot ett glidande medel
+            ema = getattr(self, "_vinkel_ema", None)
+            for j in range(len(alfa)):
+                v = np.array([self._mat(alfa[j:j + 1], n)[0] + mal[j, STYR.index(n)] for n in ("pitch", "yaw", "roll")])
+                ema = v if ema is None else ema + JAMN_G * (v - ema)
+                for k, n in enumerate(("pitch", "yaw", "roll")):
+                    mal[j, STYR.index(n)] += JAMN * (ema[k] - v[k])
+            self._vinkel_ema = ema
+        a2 = alfa + self._alfa_mal(mal)
+        if KONTAKT > 0:  # ögonkontakt: ögonen vrids mot huvudets rörelse så att blicken stannar på kameran
+            B0 = self.rk["B"][-1]  # neutralläget (stillbilden tittar in i kameran)
+            yaw, pitch = self._mat(a2, "yaw"), self._mat(a2, "pitch")
+            gh, gv = self._mat(a2, "blick_h"), self._mat(a2, "blick_v")
+            mal_h = B0[self.rk_i["blick_h"]] + BLICK_K_YAW * (yaw - B0[self.rk_i["yaw"]])
+            mal_v = B0[self.rk_i["blick_v"]] + BLICK_K_PITCH * (pitch - B0[self.rk_i["pitch"]])
+            fri_h = np.zeros(len(alfa), bool) if gest is None else np.abs(gest[:, STYR.index("yaw")]) > 0.5
+            fri_v = np.zeros(len(alfa), bool) if gest is None else gest[:, STYR.index("titta_upp")] > 0.01
+            mal[:, STYR.index("blick_h")] += np.where(fri_h, 0.0, KONTAKT * (mal_h - gh))
+            mal[:, STYR.index("blick_v")] += np.where(fri_v, 0.0, KONTAKT * (mal_v - gv))
+            a2 = alfa + self._alfa_mal(mal)
+        bv, bh = self._mat(a2, "blink_v"), self._mat(a2, "blink_h")
+        upp = self._mat(a2, "titta_upp")
+        iv, ih, iu = STYR.index("blink_v"), STYR.index("blink_h"), STYR.index("titta_upp")
+        for j in range(len(alfa)):
+            b = max(bv[j], bh[j])
+            # naturlig blinkning om det har gått BLINK_SENAST bilder utan någon
+            self._sedan = 0 if b > BLINK_STANGD else getattr(self, "_sedan", 0) + 1
+            inj = getattr(self, "_inj", [])
+            if not inj and self._sedan > BLINK_SENAST:
+                inj = list(BLINK_KURVA)
+                self._sedan = 0  # (utan den lades en ny blinkning till var femte bild, i all evighet)
+            if inj:
+                self._sedan = 0
+                v = inj.pop(0)
+                mal[j, iv] += max(0.0, v - bv[j])
+                mal[j, ih] += max(0.0, v - bh[j])
+                self._sluten = 0
+                self._inj = inj
+                continue
+            self._inj = inj
+            vill_blunda = gest is not None and (gest[j, iv] > 0.2 or gest[j, ih] > 0.2)
+            self._sluten = self._sluten + 1 if b > BLINK_STANGD else 0
+            if self._sluten > BLINK_MAX and not vill_blunda:
+                mal[j, iv] += min(0.0, BLINK_OPPEN - bv[j])
+                mal[j, ih] += min(0.0, BLINK_OPPEN - bh[j])
+            if upp[j] > self.rk["p95"][self.rk_i["titta_upp"]] and (gest is None or gest[j, iu] <= 0):
+                mal[j, iu] += self.rk["p95"][self.rk_i["titta_upp"]] - upp[j]
+        if tyst is not None and tyst.any():  # tyst: munnen stängd (tomgången och pauserna hade den halvöppen)
+            kak = self._mat(alfa + self._alfa_mal(mal), "kak")
+            ik = STYR.index("kak")
+            mal[:, ik] += tyst * np.minimum(0.0, KAK_STANGD - kak)
+            if "lapp" in self.rk_i:
+                lp = self._mat(alfa + self._alfa_mal(mal), "lapp")
+                mal[:, STYR.index("lapp")] += tyst * np.minimum(0.0, LAPP_STANGD - lp)
+        if not mal.any():
+            return lat10
+        d = torch.from_numpy(self._alfa_mal(mal).astype(np.float32)).cuda() @ Q.T   # (10, 512)
+        return lat10 + d[None].to(lat10.dtype)
+
+    def gest_kurvor(self, namn: str) -> np.ndarray | None:
+        """En gest som mål i måtten bild för bild, (n, |STYR|), eller None om den inte finns."""
+        g = GESTER_AF.get(namn.lstrip("!"))
+        if g is None:
+            return None
+        kanaler = g()
+        n = max(len(c) for c in kanaler.values())
+        out = np.zeros((n, len(STYR)), np.float32)
+        for k, c in kanaler.items():
+            out[:len(c), STYR.index(k)] += c
+        return out
+
+    def _dec_flode(self, lat10: torch.Tensor):
+        """Som G.decode_block, men ger också avkodarens finaste rörelsefält (10, 512, 512, 2): för varje pixel i
+        bilden, var i källbilden (normerat -1..1) den hämtas. Repots avkodare räknar ut det men lämnar bara 64x64."""
+        dec = self.G.motion_autoencoder.dec
+        wa = (self.s_r + lat10).reshape(lat10.shape[1], -1)
+        latent = wa.unsqueeze(1).repeat(1, dec.n_latent, 1)
+        out = dec.input(latent)
+        out = dec.conv1(out, latent[:, 0])
+        i, skip, skip_flow, flow = 1, None, None, None
+        for conv1, conv2, to_rgb, to_flow, feat in zip(dec.convs[::2], dec.convs[1::2], dec.to_rgbs, dec.to_flows,
+                                                       self.feats10):
+            out = conv1(out, latent[:, i])
+            out = conv2(out, latent[:, i + 1])
+            if out.size(2) == 8:
+                out_warp, out, skip_flow, flow = to_flow(out, latent[:, i + 2], feat)
+                skip = to_rgb(out_warp)
+            else:
+                out_warp, out, skip_flow, flow = to_flow(out, latent[:, i + 2], feat, skip_flow)
+                skip = to_rgb(out_warp, skip)
+            i += 2
+        return skip, flow
+
+    def _detaljer(self, img: torch.Tensor, flow: torch.Tensor, side: int) -> torch.Tensor:
+        """Modellens bild (10,3,512,512) förstorad till side, med finstrukturen från källfotot i full upplösning:
+        fotot flyttas med avkodarens rörelsefält, och det som är finare än modellens 512 px (hårstrån, porer, tyg)
+        läggs på. Där fotot inte stämmer med det modellen ritar (öppen mun, tänder, slutna ögon) används bara
+        modellens bild."""
+        if not hasattr(self, "_src_hi") or self._src_hi.shape[-1] != side:
+            x0, y0, x1, y1 = self.box
+            src = cv2.cvtColor(self.fullp[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)
+            if src.shape[0] != side:
+                src = cv2.resize(src, (side, side), interpolation=cv2.INTER_AREA)
+            self._src_hi = (torch.from_numpy(src).cuda().permute(2, 0, 1)[None].float() / 127.5 - 1)
+        with torch.autocast("cuda", enabled=False):
+            img = img.float()
+            grid = F.interpolate(flow.float().permute(0, 3, 1, 2), size=(side, side), mode="bilinear",
+                                 align_corners=False).permute(0, 2, 3, 1)
+            warped = F.grid_sample(self._src_hi.expand(len(img), -1, -1, -1), grid, mode="bilinear",
+                                   padding_mode="border", align_corners=False)
+            lag = F.interpolate(F.interpolate(warped, size=(512, 512), mode="area"), size=(side, side), mode="bicubic",
+                                align_corners=False)
+            bas = F.interpolate(img, size=(side, side), mode="bicubic", align_corners=False)
+            # hur väl det flyttade fotot (i modellens upplösning) stämmer med modellens bild
+            k = max(3, side // 64) | 1
+            diff = F.avg_pool2d((lag - bas).abs().mean(1, keepdim=True), k, 1, k // 2)
+            m = torch.exp(-(diff / DETALJ_TOL) ** 2)
+            m = F.avg_pool2d(m, k, 1, k // 2)
+            return (bas + DETALJ * m * (warped - lag)).clamp(-1, 1)
+
+    def _decode_hel(self, lat10: torch.Tensor, side: int) -> list[np.ndarray]:
+        """Helbilden helt på grafikkortet: avkodning, fotots detaljer (i arbetsstorleken, inte hela rutans 1828 px med
+        v5), och sedan stabilisering, utsnitt och förminskning till HEL_STORLEK i ett enda grid_sample. Med v5 i 1280
+        px tog det förut 43-46 ms/bild (warpAffine och resize på processorn i full rutstorlek). Grafikkortsdelen är
+        en CUDA-graf (graf.Inspelad): ett paket i stället för hundratals anrop, som annars fick vänta bakom
+        språkmodellen (145 ms i stället för 55 när den skrev samtidigt)."""
+        n = lat10.shape[1]
+        Ms = self.stabil_M(lat10[0]) if getattr(self, "stabil", None) is not None else None
+        if Ms is None:
+            sc, tx, ty = np.ones(n), np.zeros(n), np.zeros(n)
+        else:
+            Mn = np.stack(Ms)
+            st = getattr(self, "_stab_ema", None)
+            for j in range(len(Mn)):  # jämnare stabilisering: samma darr fanns i förflyttningen bild för bild
+                st = Mn[j].copy() if st is None else st + STAB_G * (Mn[j] - st)
+                Mn[j] = st
+            self._stab_ema = st
+            sc, tx, ty = Mn[:, 0, 0], Mn[:, 0, 2], Mn[:, 1, 2]
+        stt = torch.from_numpy(np.stack([sc, tx, ty]).astype(np.float32)).cuda()
+        if GRAF:
+            if getattr(self, "_hel_graf", None) is None:
+                self._hel_graf = graf.Inspelad(lambda l, s3: self._hel_gpu(l, s3, side), pool=self._graf_pool)
+            arr = self._hel_graf(lat10.float(), stt)
+        else:
+            arr = self._hel_gpu(lat10, stt, side)
+        return list(arr.cpu().numpy())
+
+    def _hel_gpu(self, lat10: torch.Tensor, stt: torch.Tensor, side: int) -> torch.Tensor:
+        """lat10 (1,10,D), stt (3,10): skala, dx, dy (stabiliseringen i rutans pixlar) -> (10, S, S, 3) uint8 BGR."""
+        work = min(side, int(round(HEL_STORLEK / (1 - 2 * HEL_INSET))))
+        if DETALJ > 0:
+            img, flow = self._dec_flode(lat10)
+            img = self._detaljer(img, flow, work)
+        else:
+            img = self.G.decode_block(lat10, self.s_r, self.feats10, BLOCK, 1)
+            img = F.interpolate(img.float(), size=(work, work), mode="bilinear", align_corners=False)
+        r = work / side
+        S = HEL_STORLEK
+        i0 = HEL_INSET * work
+        nw = work - 2 * i0
+        u = (torch.arange(S, device="cuda", dtype=torch.float32) + 0.5) * nw / S + i0 - 0.5  # målpixel i arbetsrutan
+        gy, gx = torch.meshgrid(u, u, indexing="ij")
+        sc, tx, ty = stt[0], stt[1] * r, stt[2] * r
+        sx = (gx[None] - tx[:, None, None]) / sc[:, None, None]   # källpixel = (mål - t) / skala
+        sy = (gy[None] - ty[:, None, None]) / sc[:, None, None]
+        grid = torch.stack([(2 * sx + 1) / work - 1, (2 * sy + 1) / work - 1], -1)
+        with torch.autocast("cuda", enabled=False):
+            ut = F.grid_sample(img.float(), grid, mode="bilinear", padding_mode="border", align_corners=False)
+        return ((ut.clamp(-1, 1) + 1) * 127.5).round().byte().flip(1).permute(0, 2, 3, 1).contiguous()
+
+    def decode(self, lat10: torch.Tensor, gest: np.ndarray | None = None, tyst: np.ndarray | None = None,
+               filt: dict | None = None) -> list[np.ndarray]:
+        """10 latenter -> 10 helbilder (BGR, v4-bildens storlek), stabiliserade (se stabil_fit). filt: darrfiltrets
+        tillstånd för en ström (efter justera: dess vinkelkorrigering per bild lade själv till darr, 0,08 -> 0,10)."""
+        lat10 = self.justera(lat10, gest, tyst)
+        if filt is not None:
+            lat10, filt["st"] = self.darr(lat10, filt.get("st"))
         x0, y0, x1, y1 = self.box
         side = x1 - x0
-        img = F.interpolate(img.float(), size=(side, side), mode="bilinear", align_corners=False)
+        if HEL:
+            return self._decode_hel(lat10, side)
+        if DETALJ > 0:  # finstrukturen från källfotot (se _detaljer)
+            img, flow = self._dec_flode(lat10)
+            img = self._detaljer(img, flow, side)
+        else:
+            img = self.G.decode_block(lat10, self.s_r, self.feats10, BLOCK, 1)  # (10,3,512,512) i [-1,1]
+        if DETALJ > 0:
+            pass
+        elif UPPSKALA and sr.VIKTER.exists():  # Real-ESRGAN (sr.py) i stället för bilinjär förstoring av 512-bilden
+            img = torch.cat([sr.skala(img[i:i + 5], side) for i in range(0, len(img), 5)])
+        else:
+            img = F.interpolate(img.float(), size=(side, side), mode="bilinear", align_corners=False)
         arr = ((img.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
+        Ms = self.stabil_M(lat10[0]) if getattr(self, "stabil", None) is not None else [None] * len(arr)
         out = []
-        bas = self.full[y0:y1, x0:x1].astype(np.float32)
-        for im in arr:
+        bas = self.fullp[y0:y1, x0:x1].astype(np.float32)
+        self._bas_u8 = np.ascontiguousarray(self.fullp[y0:y1, x0:x1])
+        if not hasattr(self, "_kant"):  # den ritade bildens egen mjuka kant, flyttas med stabiliseringen
+            kk = max(8, side // 20)
+            km = np.zeros((side, side), np.float32)
+            km[kk:-kk, kk:-kk] = 1
+            self._kant = cv2.GaussianBlur(km, (0, 0), kk / 2)
+        if HEL:
+            xc, yc, cw, ch = self._snitt()
+            for im, M in zip(arr, Ms):
+                im = np.ascontiguousarray(im[..., ::-1])
+                if M is not None:
+                    im = cv2.warpAffine(im, M, (side, side), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                out.append(cv2.resize(im[yc:yc + ch, xc:xc + cw], (HEL_STORLEK, HEL_STORLEK), interpolation=cv2.INTER_AREA))
+            return out
+        H, W = self.full.shape[:2]
+        # rutan i originalbildens koordinater, klippt mot bilden
+        ox0, oy0 = max(x0 - PAD, 0), max(y0 - PAD, 0)
+        ox1, oy1 = min(x1 - PAD, W), min(y1 - PAD, H)
+        cx0, cy0 = ox0 - (x0 - PAD), oy0 - (y0 - PAD)
+        for im, M in zip(arr, Ms):
+            im = im[..., ::-1]
+            if M is not None:  # flytta tillbaka och zooma om ansiktet; kanterna fylls med bakgrunden
+                # kanterna (bilden krymps till stillbildens storlek) fylls med stillbilden, inte med upprepad kantrad
+                im = cv2.warpAffine(np.ascontiguousarray(im), M, (side, side), dst=self._bas_u8.copy(),
+                                    flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_TRANSPARENT)
+                wm = cv2.warpAffine(self._kant, M, (side, side), flags=cv2.INTER_LINEAR, borderValue=0)[..., None]
+            else:
+                wm = 1.0
             f = self.full.copy()
-            f[y0:y1, x0:x1] = (self.mask * im[..., ::-1] + (1 - self.mask) * bas).astype(np.uint8)
+            al = self.mask * wm
+            comp = (al * im + (1 - al) * bas).astype(np.uint8)
+            f[oy0:oy1, ox0:ox1] = comp[cy0:cy0 + oy1 - oy0, cx0:cx0 + ox1 - ox0]
             out.append(f)
         return out
+
+    # ---- stabilisering: Avatar Forcing (LIA) flyttar och zoomar hela huvudet i rutan (tomgång: 111 px i sidled,
+    # ±7 % storlek; Ditto: 19 px). Ansiktets mitt och bredd följer rörelsens 20 riktningar linjärt (R² 0,99-1,00),
+    # så de räknas ur latenterna för varje bild och kompenseras (STABIL av förflyttningen/zoomen). Vridningar, blick
+    # och miner är kvar. Anpassningen mäts en gång på tomgången (MediaPipe) och sparas.
+    STABIL = 0.6         # förflyttningen (mer: kroppen och tröjan gled runt i bilden)
+    STABIL_SKALA = 0.6   # storleken
+
+    def _Q(self):
+        if not hasattr(self, "_Qm"):
+            W = self.G.motion_autoencoder.dec.direction.weight.float()
+            self._Qm, _ = torch.linalg.qr(W + 1e-8)
+        return self._Qm
+
+    def stabil_fit(self, frames, lat):
+        import mediapipe as mp
+        from mediapipe.tasks import python as mpt
+        from mediapipe.tasks.python import vision
+        lm = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+            base_options=mpt.BaseOptions(model_asset_path=str(HERE.parent / "gaussian" / "face_landmarker.task")),
+            running_mode=vision.RunningMode.VIDEO, num_faces=1))
+        x0, y0, x1, y1 = self.box
+        y, keep = [], []
+        for i, im in enumerate(frames):
+            if HEL:  # bilderna är redan utsnittet: räkna tillbaka till rutans koordinater
+                ox, oy, n, _ = self._snitt()
+                crop = np.ascontiguousarray(im)
+                sk = n / crop.shape[1]  # bilden är förminskad till HEL_STORLEK
+            else:
+                ox = oy = 0
+                sk = 1.0
+                im = cv2.copyMakeBorder(im, PAD, PAD, PAD, PAD, cv2.BORDER_REPLICATE)
+                crop = np.ascontiguousarray(im[y0:y1, x0:x1])
+            r = lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB,
+                                             data=cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)), i * 40)
+            if r.face_landmarks:
+                p, sw, sh = r.face_landmarks[0], crop.shape[1], crop.shape[0]
+                y.append([(p[234].x + p[454].x) / 2 * sw * sk + ox, (p[33].y + p[263].y + p[152].y) / 3 * sh * sk + oy,
+                          (p[454].x - p[234].x) * sw * sk])
+                keep.append(i)
+        with torch.autocast("cuda", enabled=False):
+            a = (lat[0, keep].float() @ self._Q()).cpu().numpy()
+        X = np.c_[a, np.ones(len(a))]
+        B, *_ = np.linalg.lstsq(X, np.array(y), rcond=None)  # (21, 3): mitt x, mitt y, bredd
+        pred = X @ B
+        r2 = 1 - ((np.array(y) - pred) ** 2).sum(0) / ((np.array(y) - np.array(y).mean(0)) ** 2).sum(0)
+        print(f"stabilisering: R² mitt x {r2[0]:.2f}, mitt y {r2[1]:.2f}, bredd {r2[2]:.2f}", flush=True)
+        return B
+
+    def stabil_M(self, lat: torch.Tensor) -> list[np.ndarray]:
+        """Affina matriser (2x3) per bild som flyttar tillbaka ansiktets mitt och bredd mot referensbilden."""
+        with torch.autocast("cuda", enabled=False):  # (autocast gör annars matmul i bf16)
+            a = (lat.float() @ self._Q()).cpu().numpy()
+        X = np.c_[a, np.ones(len(a))]
+        p = X @ self.stabil
+        ref = self.stabil[-1]  # alfa = 0: modellens neutralläge (inte riktigt stillbildens storlek och läge)
+        g = ref if HEL else self.still_geo  # dit ansiktet ska i genomsnitt (helbild: modellens eget neutralläge)
+        k = self.STABIL
+        Ms = []
+        for cx, cy, w in p:
+            # storlek: modellens neutralläge -> stillbildens, och STABIL_SKALA av rörelsen runt det
+            s = (g[2] / ref[2]) * (ref[2] / w) ** self.STABIL_SKALA
+            # läge: stillbildens mitt plus (1 - STABIL) av rörelsen runt neutralläget
+            tx, ty = g[0] + (cx - ref[0]) * (1 - k), g[1] + (cy - ref[1]) * (1 - k)
+            Ms.append(np.array([[s, 0, tx - s * cx], [0, s, ty - s * cy]], np.float32))
+        return Ms
 
     def _tomgang(self):
         t0 = time.time()
@@ -195,15 +754,47 @@ class Motor:
                 x = self.denoise(x[:, -2:], self.villkor(None, None, None), pos - 2)
                 lat.append(x[:, -BLOCK:])
                 pos += BLOCK
-            L = torch.cat(lat, 1)[:, 60:60 + TOMGANG]  # första 60: inkörning från nollrörelsen
+            L = torch.cat(lat, 1)[:, 60:60 + TOMGANG] * TOMGANG_DAMP  # första 60: inkörning från nollrörelsen
+            # (dämpad mot neutralläget: tomgången svävade runt mycket, och talet börjar i neutralläget)
             n = 20  # sömlös loop: sista n glider mot de första
             a = torch.linspace(0, 1, n, device="cuda")[None, :, None]
             L[:, -n:] = L[:, -n:] * (1 - a) + L[:, :n] * a
+            L = self._darr_loop(L)
             frames = []
             for i in range(0, TOMGANG, BLOCK):
                 frames += self.decode(L[:, i:i + BLOCK])
         print(f"tomgång: {len(frames)} bilder på {time.time() - t0:.0f} s", flush=True)
         return L, frames
+
+    def darr(self, lat10: torch.Tensor, st: torch.Tensor | None):
+        """Darrfiltret (DARR) på bilderna som visas. st: filtrets tillstånd (alfa i DARR) från förra blocket."""
+        if DARR_TAU <= 0 or not DARR:
+            return lat10, st
+        Q = self._Q()
+        g = 1.0 / (1.0 + DARR_TAU)
+        with torch.autocast("cuda", enabled=False):
+            a = lat10[0].float() @ Q                     # (n, 20)
+            ad = a[:, DARR]
+            ut = torch.empty_like(ad)
+            s_ = ad[0] if st is None else st
+            for i in range(len(ad)):
+                s_ = s_ + g * (ad[i] - s_)
+                ut[i] = s_
+            d = (ut - ad) @ Q[:, DARR].T
+        return lat10 + d[None].to(lat10.dtype), s_
+
+    def _darr_loop(self, L: torch.Tensor) -> torch.Tensor:
+        """Tomgångsloopen: samma utjämning, men tvåsidig och runt loopen (ingen söm)."""
+        if DARR_TAU <= 0 or not DARR:
+            return L
+        from scipy.ndimage import gaussian_filter1d
+        Q = self._Q()
+        with torch.autocast("cuda", enabled=False):
+            a = (L[0].float() @ Q).cpu().numpy()
+            a2 = a.copy()
+            a2[:, DARR] = gaussian_filter1d(a[:, DARR], DARR_TAU * 0.8, axis=0, mode="wrap")
+            d = torch.from_numpy(a2 - a).float().cuda() @ Q.T
+        return L + d[None].to(L.dtype)
 
     def nearest_idle(self, lat_row: torch.Tensor) -> int:
         d = (self.idle_lat[0] - lat_row.reshape(1, -1)).float().pow(2).mean(1)
@@ -215,11 +806,15 @@ class Session:
 
     def __init__(self, m: Motor, c: int):
         self.m, self.c = m, c
-        N = m.idle_lat.shape[1]
-        idx = [(c - CLIP + 1 + i) % N for i in range(CLIP)]
-        self.x = m.idle_lat[:, idx].clone()
+        # Modellens minne (KV) börjar i neutralläget, inte i tomgångens rörelse: tomgången är framräknad på tystnad,
+        # och fortsatte talet från den var munnen tydligt mindre (mätt: 0,056 mot 0,072). Själva bilden glider i
+        # stället från tomgångsbilden in i talet (GLID bilder).
+        self.x = torch.zeros(1, CLIP, m.idle_lat.shape[-1], device="cuda")
+        self._kv = None
+        m.byt_till(None)  # en annan aktiv sessions minne sparas först
         with torch.no_grad(), m._ac():
             m.init_cache(self.x)
+        m._aktiv = self
         self.pos = CLIP
         self.k = 0                      # nästa bild (lokalt)
         self.avatar = np.zeros(0, np.float32)
@@ -227,6 +822,113 @@ class Session:
         self.user_motion: list = []     # användarens ansiktsrutor (tensorer) per bild, från kameran
         self.t = time.time()
         self.last_lat = self.x[:, -1]
+        self.gester: list[tuple[int, np.ndarray]] = []  # (startbild, kurvor) i måtten
+        # Levande session (hela samtalet i en ström): "lyssna" eller "tal" styr vilket ljud som driver rörelsen.
+        # Båda ljuden ligger på samma tidslinje (bild k = k/25 s), så bytet sker utan klippbyte och utan frysning.
+        self.lage: str | None = None
+        self._filt: dict = {}  # darrfiltrets tillstånd (Motor.darr), följer med genom hela strömmen
+
+    def till_tal(self):
+        """Talet börjar på nästa bild som ritas: avatarens ljud läggs från bild k (tystnad före)."""
+        n = self.k * HOP
+        self.avatar = np.concatenate([self.avatar[:n], np.zeros(max(0, n - len(self.avatar)), np.float32)])
+        self.lage = "tal"
+
+    def vanta_tal(self, pcm24: bytes, final: bool, gester: list[str]) -> bool:
+        """Levande session: talets ljud samlas tills första talblocket kan ritas (0,5 s ljud). Under tiden fortsätter
+        lyssnandet, så att strömmen aldrig står still i bytet. -> True när talet har börjat."""
+        from scipy.signal import resample_poly
+        if pcm24:
+            x = resample_poly(np.frombuffer(pcm24, "<i2").astype(np.float32) / 32768, 2, 3).astype(np.float32)
+            self._tal_vant = np.concatenate([getattr(self, "_tal_vant", np.zeros(0, np.float32)), x])
+        self._gest_vant = getattr(self, "_gest_vant", []) + list(gester)
+        if len(getattr(self, "_tal_vant", ())) < (BLOCK + LA_F + 2) * HOP and not final:
+            return False
+        self.till_tal()
+        self.avatar = np.concatenate([self.avatar, getattr(self, "_tal_vant", np.zeros(0, np.float32))])
+        self._tal_vant = np.zeros(0, np.float32)
+        for g in self._gest_vant:
+            self.lagg_gest(g)
+        self._gest_vant = []
+        return True
+
+    def till_lyssna(self, lead_s: float = 0.0):
+        """Tillbaka till lyssnande från bild k, med lead_s tystnad direkt (så att nästa bilder kan ritas med en gång)."""
+        n = self.k * HOP
+        self.user = np.concatenate([self.user[:n], np.zeros(max(0, n - len(self.user)) + int(lead_s * SR), np.float32)])
+        self.user_motion = self.user_motion[:self.k]
+        self.lage = "lyssna"
+
+    def _skarv(self, vis: torch.Tensor) -> torch.Tensor:
+        """Mjuk skarv mellan blocken: modellen ritar 10 bilder i taget, och det nya blocket började inte exakt där det
+        förra slutade (huvudet hoppade var 10:e bild: 1,6x så stort ryck vid skarven, 2,4x med drifträttningen). Hoppet
+        (första bilden mot fortsättningen av de två senaste visade, med blockens fart) tonas bort över SKARV bilder.
+        Bara det som visas; modellens eget minne lämnas."""
+        v = vis.float()
+        p = getattr(self, "_visad", None)
+        if p is not None and SKARV > 0:
+            fart = 0.5 * ((p[:, -1] - p[:, -2]) + (v[:, 1] - v[:, 0]))
+            hopp = v[:, 0] - (p[:, -1] + fart)
+            w = torch.tensor([0.5 + 0.5 * math.cos(math.pi * j / SKARV) for j in range(SKARV)] +
+                             [0.0] * (v.shape[1] - SKARV), device=v.device)
+            v = v - w[None, :, None] * hopp[:, None, :]
+        self._visad = v[:, -2:].detach()
+        return v.to(vis.dtype)
+
+    def _mot_drift(self, blk: torch.Tensor) -> torch.Tensor:
+        """Modellen glider sakta iväg i långa svar (ansiktet flyttas 80-100 px och krymper; stabiliseringen fick då
+        zooma in och bilden blev suddig). Den långsamma delen av rörelsen (medel över DRIFT_TAU s) dras mot
+        neutralläget, och det rättade blocket är det modellen fortsätter från. Snabba rörelser (mun, nick) är kvar."""
+        if DRIFT_K <= 0:
+            return blk
+        Q = self.m._Q()
+        with torch.autocast("cuda", enabled=False):
+            a = blk[0].float() @ Q                                    # (10, 20)
+            g = 1.0 / (DRIFT_TAU * FPS)
+            if not hasattr(self, "_ema"):
+                self._ema = torch.zeros(a.shape[1], device=a.device)
+            corr = torch.empty_like(a)
+            for j in range(len(a)):
+                self._ema = self._ema * (1 - g) + a[j] * g
+                corr[j] = -DRIFT_K * self._ema
+            d = corr @ Q.T
+        return blk + d[None].to(blk.dtype)
+
+    def lagg_gest(self, namn: str) -> bool:
+        """En gest (nicka, le, titta_hoger ...) som börjar med nästa bild som ritas. Den läggs ovanpå det modellen
+        gör, i rörelsens riktningar, så att den smälter in utan klippbyte."""
+        k = self.m.gest_kurvor(namn)
+        if k is None:
+            return False
+        self.gester.append((self.k, k))
+        return True
+
+    def _gest(self, k0: int, n: int = BLOCK) -> np.ndarray | None:
+        out, hit = np.zeros((n, len(STYR)), np.float32), False
+        for s0, c in self.gester:
+            i0, i1 = max(k0, s0), min(k0 + n, s0 + len(c))
+            if i1 > i0:
+                out[i0 - k0:i1 - k0] += c[i0 - s0:i1 - s0]
+                hit = True
+        return out if hit else None
+
+    def _tyst(self, k0: int, n: int = BLOCK) -> np.ndarray:
+        """Hur tyst (0..1) det är kring varje bild k0..k0+n i talet: munnen ska vara stängd i tystnad och öppnas
+        strax innan ljudet kommer (TYST_FORE bilder före, TYST_EFTER efter)."""
+        a = self.avatar
+        nf = len(a) // HOP
+        rms = np.array([np.sqrt(np.mean(a[i * HOP:(i + 1) * HOP] ** 2)) if i < nf else 0.0
+                        for i in range(max(0, k0 - TYST_EFTER), k0 + n + TYST_FORE)])
+        out = np.zeros(n, np.float32)
+        for j in range(n):
+            k = k0 + j
+            lo = k - TYST_EFTER - max(0, k0 - TYST_EFTER)
+            w = rms[max(0, lo):lo + TYST_EFTER + TYST_FORE + 1]
+            out[j] = 1.0 if (len(w) == 0 or w.max() < TYST_NIVA) else 0.0
+        return out
+
+    def gest_kvar(self) -> int:
+        return max([s0 + len(c) - self.k for s0, c in self.gester] + [0])
 
     def lagg_ljud(self, pcm24: bytes, vem: str = "avatar"):
         from scipy.signal import resample_poly
@@ -262,10 +964,18 @@ class Session:
             self.user_motion.append(last)
         self.user_motion.append(t)
 
-    def step(self, final: bool, lyssna: bool = False) -> list[np.ndarray]:
+    def step(self, final: bool, lyssna: bool = False, hel: bool = False) -> list[np.ndarray]:
+        """Bilderna som ljudet hittills räcker till. hel: även sista blocket lämnas helt (levande session: allt
+        modellen ritat visas, annars hoppade rörelsen fram vid bytet till lyssnande)."""
         m = self.m
         out = []
+        self.t = time.time()
+        m.byt_till(self)
+        if self.lage is None:
+            self.lage = "lyssna" if lyssna else "tal"
+        m.G.denoising_step_list = m.steg_lyssna if lyssna else m.steg_tal
         buf = self.user if lyssna else self.avatar
+        lora.SKALA[0] = 0.0 if lyssna else STIL  # Robins rörelsestil bara i tal
         n_tot = math.ceil(len(buf) / HOP) if final else None
         while True:
             if final and self.k >= n_tot:
@@ -283,17 +993,20 @@ class Session:
                     mo = m.G.encode_user_motion([f if f is not None else m.still_frame for f in fr])
                 cond = m.villkor(None if lyssna else win, win if lyssna else None, mo)
                 x = m.denoise(self.x[:, -2:], cond, self.pos - 2)
+                x = torch.cat([x[:, :-BLOCK], self._mot_drift(x[:, -BLOCK:])], 1)
                 self.x = torch.cat([self.x, x[:, -BLOCK:]], 1)[:, -CLIP:]
                 vis = x[:, -BLOCK:]
-                if self.k == 0:  # första blocket: glid från tomgångens fortsättning in i talets rörelse
+                if self.k < GLID:  # början: glid från tomgångens fortsättning in i talets rörelse
                     N = m.idle_lat.shape[1]
-                    idle_fort = m.idle_lat[:, [(self.c + 1 + j) % N for j in range(BLOCK)]]
-                    w = torch.tensor([min(1.0, (j + 1) / 7) for j in range(BLOCK)], device="cuda")[None, :, None]
-                    vis = idle_fort * (1 - w) + vis * w
-                frames = m.decode(vis)
-            take = BLOCK if not final else min(BLOCK, n_tot - self.k)
+                    idle_fort = m.idle_lat[:, [(self.c + 1 + self.k + j) % N for j in range(BLOCK)]]
+                    w = torch.tensor([min(1.0, 0.5 - 0.5 * math.cos(math.pi * (self.k + j + 1) / GLID))
+                                      for j in range(BLOCK)], device="cuda")[None, :, None]
+                    vis = idle_fort * (1 - w) + vis.float() * w
+                vis = self._skarv(vis)
+                frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt)
+            take = BLOCK if (not final or hel) else min(BLOCK, n_tot - self.k)
             out += frames[:take]
-            self.last_lat = x[:, -BLOCK + take - 1]
+            self.last_lat = vis[:, take - 1].to(x.dtype)  # det som visades (avslutningen glider därifrån)
             self.k += BLOCK
             self.pos += BLOCK
         return out
@@ -302,6 +1015,7 @@ class Session:
         """Mjuk väg tillbaka till tomgången: rörelsen (latenterna) glider från sista talbilden till närmaste
         tomgångsbilds rörelse under n bilder, så att huvudet inte hoppar. -> (bilder, tomgångsbild att fortsätta på)"""
         m = self.m
+        n = max(n, self.gest_kvar())  # en gest som inte hann bli klar får göra klart
         N = m.idle_lat.shape[1]
         r = m.nearest_idle(self.last_lat)
         idx = [(r + j) % N for j in range(n)]
@@ -313,5 +1027,5 @@ class Session:
                 blk = lat[:, i:i + BLOCK]
                 if blk.shape[1] < BLOCK:
                     blk = torch.cat([blk, blk[:, -1:].expand(1, BLOCK - blk.shape[1], -1)], 1)
-                out += m.decode(blk)
+                out += m.decode(blk, self._gest(self.k + i), np.ones(BLOCK), self._filt)
         return out[:n], (r + n) % N

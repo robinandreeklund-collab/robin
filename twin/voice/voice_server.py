@@ -217,6 +217,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError):
                         break
+            import torch
+            torch.cuda.empty_cache()  # ge tillbaka reserverat minne (hjärnan, ansiktet och Whisper delar kortet)
             print(f"röst (ström, {humor}): första {st.get('first', 0):.2f} s, {st.get('audio', 0):.1f} s ljud på "
                   f"{st.get('total', 0):.2f} s: {text[:50]}", flush=True)
             return
@@ -249,7 +251,24 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8792)
+    ap.add_argument("--bara-igenkanning", action="store_true",
+                    help="bara ansikte och röst (talet sköts av voice_server_vox.py): laddar inte Chatterbox talmodell")
     args = ap.parse_args()
+    if args.bara_igenkanning:
+        # Bara röstavtrycksmodellen (ve.pt, liten) ur Chatterbox; talmodellen (ca 5,9 GB grafikminne) behövs inte.
+        import types
+        from huggingface_hub import hf_hub_download
+        from chatterbox.models.voice_encoder import VoiceEncoder
+        import torch
+        ve = VoiceEncoder()
+        ve.load_state_dict(torch.load(hf_hub_download("ResembleAI/chatterbox", "ve.pt"), map_location="cpu",
+                                      weights_only=True))
+        TTS = types.SimpleNamespace(ve=ve.to("cuda").eval())
+        threading.Thread(target=worker, daemon=True).start()
+        gpu(enroll_from_disk)
+        print(f"Igenkänning (ansikte + röst): http://127.0.0.1:{args.port}", flush=True)
+        ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+        return
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
     TTS = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
     threading.Thread(target=worker, daemon=True).start()

@@ -87,6 +87,7 @@ def motsagelser(con, client, memory, max_pairs: int = 80) -> int:
             continue
         if bakgrund.should_close(client, o["text"], o["giltig_fran"], n["text"], n["giltig_fran"], M()):
             memory.close(o["id"], nar=n["giltig_fran"], ersatt_av=n["id"], commit=False)
+            memory.notera_krock(o["id"], n["id"])  # Robin får frågan vad som gäller
             done.add(o["id"])
             closed += 1
     con.commit()

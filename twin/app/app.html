@@ -243,7 +243,11 @@
     playing = false; lastPlayEnd = Date.now();
     if (myGen === gen && !busy) { idleStatus(); setTimeout(() => { if (!playing) setSub(''); }, 2500); }
   }
-  function interrupt() { gen++; queue.length = 0; twin() && twin().stop(); playing = false; }
+  function interrupt() {
+    // avbryter han medan han pratar i den levande strömmen är strömmen slut (nästa börjar om från tomgången)
+    if (playing && typeof lsid !== 'undefined' && lsid) { lsid = null; narvaro = false; talPagar = false; }
+    gen++; queue.length = 0; twin() && twin().stop(); playing = false;
+  }
 
   function chip(label, args) {
     const c = document.createElement('div'); c.className = 'chip';
@@ -263,7 +267,10 @@
   let busy = false;
   async function send(text, speaker) {
     text = text.trim(); if (!text) return;
-    interrupt(); const myGen = gen; busy = true;
+    // Levande ström (närvaron är igång): svaret fortsätter i samma ström, ansiktet lever medan han tänker
+    const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
+    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else { gen++; queue.length = 0; }
+    const myGen = gen; busy = true;
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     setSub(''); setStatus('thinking', 'Tänker');
     if (typeof proactiveStreak !== 'undefined') { proactiveStreak = 0; lastActivity = Date.now(); }  // Robin pratade
@@ -277,7 +284,9 @@
   async function ask(body, myGen) {
     const t = twin();
     if (t.rt) {
-      body.frame = t.freeze ? t.freeze() : (t.frame ? t.frame() : null);
+      const lev = narvaro && lsid && t.rt.mark;
+      if (lev) body.lsid = lsid;
+      else body.frame = t.freeze ? t.freeze() : (t.frame ? t.frame() : null);
       if (window.__camGrab && !body.proaktiv) body.bild = window.__camGrab();  // vad kameran ser just nu
       body.skarm = { w: innerWidth, h: innerHeight, dpr: devicePixelRatio };  // bildstorleken anpassas efter skärmen
       const res = await fetch('/api/rt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -289,17 +298,18 @@
           const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line) continue;
           const ev = JSON.parse(line); if (myGen !== gen) continue;
           if (ev.type === 'av') {
-            if (!started) { started = true; playing = true; setStatus('speaking', 'Pratar'); }
+            if (!started) { started = true; playing = true; if (lev) talPagar = true; setStatus('speaking', 'Pratar'); }
             if (ev.text) setSub(ev.text);
             t.rt.push(ev);
-          } else if (ev.type === 'end') t.rt.end(ev.resume);
+          } else if (ev.type === 'end') { if (ev.lev) talPagar = false; else t.rt.end(ev.resume); }
           else if (ev.type === 'tool') chip(ev.label, ev.args);
           else if (ev.type === 'skill') chip('Skill: ' + ev.titel, { text: 'Humör: ' + ({ neutral: 'neutral', glad: 'glad', lugn: 'lugn', bestamd: 'bestämd', busig: 'busig', berattande: 'berättande' }[ev.humor] || ev.humor) });
           else if (ev.type === 'error') toast('Något gick fel: ' + ev.message);
           else if (ev.type === 'done' && ev.marks) console.log('rt', ev.marks);
         }
       }
-      if (started && myGen === gen) { busy = false; await t.rt.done(); playing = false; lastPlayEnd = Date.now(); }
+      if (lev) talPagar = false;
+      if (started && myGen === gen) { busy = false; await (lev ? t.rt.mark() : t.rt.done()); playing = false; lastPlayEnd = Date.now(); }
       if (!started) t.ensureCtx && t.ensureCtx();
       return;
     }
@@ -403,9 +413,11 @@
   // ---- lyssnarströmmen (Avatar Forcing, /info.lyssnarstrom): medan man pratar räknar motorn fram tvillingens
   // ansikte ur ens röst och kameran (nickar, leenden, blick) och bilderna visas som talet; när man är klar fortsätter
   // svaret från samma rörelse. Ljudet skickas som 24 kHz (varannan 48 kHz-prov, medelvärde).
-  let lyssnarStrom = false, lsid = null, lchain = Promise.resolve(), lstate = 0;
+  let lyssnarStrom = false, lsid = null, lchain = Promise.resolve(), lstate = 0, talPagar = false;
   fetch('/face/info').then(r => r.json()).then(i => { lyssnarStrom = !!i.lyssnarstrom; }).catch(() => {});
-  const LYSSNA_LEAD = 30;  // bilder fram: ungefär när de första lyssnarbilderna hinner visas
+  // bilder fram: de första lyssnarbilderna kommer efter cirka 0,3 s (0,6 s tystnad skickas direkt); strömmen tar
+  // över först när tomgångsvideon når just den bilden (rt.startVid), så marginalen kostar inget hopp
+  const LYSSNA_LEAD = 15;
   function till24(buf48) {
     const a = new Int16Array(buf48), o = new Int16Array(a.length >> 1);
     for (let i = 0; i < o.length; i++) o[i] = (a[2 * i] + a[2 * i + 1]) >> 1;
@@ -421,28 +433,81 @@
     if (!lyssnarStrom || !t || !t.rt || lsid) return;
     lsid = 'l' + Math.random().toString(36).slice(2);
     lstate = ((t.frame ? t.frame() : 0) + LYSSNA_LEAD) % 100000;
+    if (t.rt.startVid && !t.rt.active()) t.rt.startVid(lstate);
   }
+  // Högst en förfrågan i taget: ljud som kommer under tiden slås ihop till nästa (förut köades varje bit, och när
+  // motorn var långsammare än realtid växte kön: ett yttrande på 2 s höll den sysselsatt i 12 s och svaret väntade).
+  // Kamerabild högst var 0,6 s.
+  let lpend = [], linflight = null, lsistaBild = 0;
   function lyssnaSkicka(pcm48, final) {
     if (!lsid) return Promise.resolve(null);
-    const mySid = lsid, bild = window.__camGrab && !final ? window.__camGrab() : null;
-    lchain = lchain.then(async () => {
+    if (pcm48 && pcm48.byteLength) lpend.push(new Int16Array(pcm48));
+    if (linflight && !final) return linflight;
+    const mySid = lsid;
+    const kor = async () => {
+      if (linflight) await linflight.catch(() => null);
+      const n = lpend.reduce((a, b) => a + b.length, 0), pcm = new Int16Array(n); let o = 0;
+      for (const b of lpend) { pcm.set(b, o); o += b.length; }
+      lpend = [];
       const q = `sid=${mySid}&state=${encodeURIComponent(JSON.stringify({ c: lstate }))}`;
-      if (bild) await fetch(`/face/lyssna?${q}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' },
-        body: Uint8Array.from(atob(bild), c => c.charCodeAt(0)) }).catch(() => {});
-      const r = await fetch(`/face/lyssna?${q}&final=${final ? 1 : 0}`, { method: 'POST', body: pcm48 ? till24(pcm48) : new ArrayBuffer(0) });
+      const nu = performance.now(), bild = !final && window.__camGrab && nu - lsistaBild > 600 ? window.__camGrab() : null;
+      if (bild) { lsistaBild = nu; await fetch(`/face/lyssna?${q}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' },
+        body: Uint8Array.from(atob(bild), c => c.charCodeAt(0)) }).catch(() => {}); }
+      const r = await fetch(`/face/lyssna?${q}&final=${final ? 1 : 0}`, { method: 'POST', body: n ? till24(pcm.buffer) : new ArrayBuffer(0) });
       if (!r.ok) return null;
       const blobs = packa(await r.arrayBuffer());
-      if (blobs.length && !playing && !busy) twin().rt.push({ blobs, audio: null });
+      const k = r.headers.get('X-K');  // bildnumret: webbläsaren lägger paketen i ordning (rt.push)
+      if (blobs.length && mySid === lsid) twin().rt.push({ blobs, audio: null, k: k === null ? null : parseInt(k) });
       return final ? parseInt(r.headers.get('X-Resume') || '0') : null;
-    }).catch(() => null);
-    return lchain;
+    };
+    const p = kor().catch(() => null);
+    linflight = p.finally(() => { if (linflight === p2) linflight = null; if (lpend.length && lsid === mySid && !final) lyssnaSkicka(null, false); });
+    const p2 = linflight;
+    return p;
   }
   async function lyssnaSlut() {  // sista biten + vägen tillbaka; talet fortsätter sedan där lyssnandet slutade
+    narvaro = false;
     if (!lsid) return;
     const resume = await lyssnaSkicka(null, true);
     lsid = null;
     if (resume !== null && twin().rt.active()) await twin().rt.end(resume);
   }
+
+  // ---- närvaro (Avatar Forcing): tomgången ritas live i stället för en loop som går om var 24:e sekund ----
+  // När ingen pratar körs lyssnarströmmen ändå, med tystnad och kamerabilder: han andas, blinkar, tittar och
+  // reagerar på ditt ansikte, och det upprepas aldrig. Börjar någon prata fortsätter samma ström som lyssnande
+  // (lyssnaStart gör inget när en session redan finns); svarar tvillingen avslutas den först (lyssnaSlut).
+  let narvaro = false, narvaroT = 0, samtalIgang = false, kameraIgang = false, senastAnsikte = Date.now();
+  const NARVARO_BORTA_MS = 12000;
+  function narvaroGrund() {
+    const t = twin();
+    // Social närvaro: syns ingen i kameran på en stund vilar han (tomgångsloopen, grafikkortet ledigt) och vaknar
+    // när någon kommer tillbaka. Utan kamera räknas någon alltid som närvarande.
+    const naraNagon = !kameraIgang || Date.now() - senastAnsikte < NARVARO_BORTA_MS;
+    return samtalIgang && naraNagon && lyssnarStrom && t && t.rt && document.visibilityState === 'visible';
+  }
+  function narvaroOk() {  // för att STARTA strömmen (sedan lever den vidare genom tänkande och tal)
+    const t = twin();
+    return narvaroGrund() && !busy && !playing && Date.now() - lastPlayEnd > 800 && recState === 'idle' &&
+      !(t.reacting && t.reacting());
+  }
+  async function narvaroSlut() { if (narvaro) { narvaro = false; talPagar = false; await lyssnaSlut(); } }
+  setInterval(() => {
+    if (narvaro) {
+      if (!lsid) { narvaro = false; return; }
+      if (!narvaroGrund()) { if (!busy && !playing && recState === 'idle') narvaroSlut(); return; }
+      // Tystnad bara när kön börjar ta slut (inte i takt med klockan): strömmen springer inte i förväg, så att
+      // talet kan komma direkt efter, och den tar aldrig slut medan han tänker.
+      if (talPagar || recState !== 'idle') return;
+      const ahead = twin().rt.ahead ? twin().rt.ahead() : 0;
+      if (ahead < 0.7) lyssnaSkicka(new Int16Array(Math.round(48 * (ahead < 0.35 ? 400 : 200)) & ~1).buffer, false);
+      return;
+    }
+    if (!narvaroOk()) return;
+    if (!lsid) { lyssnaStart(); if (!lsid) return; }
+    narvaro = true; narvaroT = performance.now();
+    lyssnaSkicka(new Int16Array(Math.round(48 * 600) & ~1).buffer, false);  // 0,6 s direkt: första bilderna snabbt
+  }, 200);
 
   function pcm16(blocks) {
     const n = blocks.reduce((a, b) => a + b.length, 0), o = new Int16Array(n); let k = 0;
@@ -514,6 +579,7 @@
     catch (e) { $('camBtn').classList.add('off'); $('camBtn').title = 'Ingen kamera: tvillingen ser inte vem som pratar'; return; }
     const v = document.createElement('video'); v.srcObject = cam; v.muted = true; v.playsInline = true; await v.play();
     $('self').prepend(v); $('self').classList.remove('hidden');  // din egen bild, som i ett videosamtal
+    kameraIgang = true; senastAnsikte = Date.now();
     const c = document.createElement('canvas'); c.width = 640; c.height = 480;
     // Färsk bild till varje fråga: tvillingen tittar på den när frågan handlar om att se ("vad håller jag i?").
     const g = document.createElement('canvas'); g.width = 640; g.height = 480;
@@ -527,6 +593,7 @@
       try {
         const r = await (await fetch('/api/face', { method: 'POST', body: blob })).json();
         seen = r.name || null;
+        if (r.face) senastAnsikte = Date.now();
         const label = r.name ? r.name.charAt(0).toUpperCase() + r.name.slice(1) : 'Okänd';
         idBadge(!r.face ? 'Ingen i bild' : r.name ? `✓ ${label}` : 'Okänd', !!r.name);
         badge.title = r.face ? `Likhet ${r.score}` : '';
@@ -580,7 +647,9 @@
     }
   }, 1000);
   async function sendProactive() {
-    interrupt(); const myGen = gen; busy = true; setStatus('thinking', 'Funderar på en fråga');
+    const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
+    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else gen++;
+    const myGen = gen; busy = true; setStatus('thinking', 'Funderar på en fråga');
     await ask({ text: '', proaktiv: true, vem: 'robin' }, myGen);
     busy = false; if (!playing && myGen === gen) idleStatus(); refreshProgress();
   }
@@ -603,7 +672,7 @@
   }
   setStatus('', 'Redo');
   $('start').onclick = async () => {
-    $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true); refreshProgress();
+    $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true); refreshProgress(); samtalIgang = true;
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
     const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();
     queue.push(r); pump(gen);

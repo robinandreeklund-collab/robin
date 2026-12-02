@@ -20,6 +20,15 @@
     video, #rt { object-fit: contain; object-position: 50% 50%; background: transparent; }
     #bg { display: block; object-fit: cover; filter: blur(36px) brightness(.8); transform: scale(1.15); }
   }
+  /* Avatar Forcing ritar hela bilden (kvadratisk): ingen suddig kopia bakom, utan bildens egen bakgrundsfärg över
+     hela skärmen och mjuka sidokanter, så att det inte ser ut som en rörlig ruta på en stillastående bakgrund. */
+  html.hel, html.hel body { background: var(--kant); background-attachment: fixed; }
+  html.hel #bg { display: none !important; }
+  @media (min-aspect-ratio: 4/5) {
+    html.hel video, html.hel #rt {
+      -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent);
+      mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+  }
   #tag { position: fixed; padding: 4px 10px; border-radius: 999px; background: var(--pill); color: #fff; opacity: .75; }
 </style>
 </head>
@@ -35,6 +44,23 @@
   const FPS = 25, FRAMES = __FRAMES__;  // antal bilder i tomgångsloopen
   const idle = document.getElementById('idle'), talk = document.getElementById('talk');
   let done = null;
+
+  // Kvadratisk bild (Avatar Forcing, hela bilden ritad): ta bakgrundsfärgen från bildens kanter.
+  idle.addEventListener('loadeddata', () => {
+    const w = idle.videoWidth, h = idle.videoHeight;
+    if (!w || Math.abs(w / h - 1) > 0.05) return;
+    // bakgrunden mörknar nedåt i bilden: en toning uppifrån och ner med kantens färg på åtta höjder
+    const c = document.createElement('canvas'); c.width = 2; c.height = 8;
+    const g = c.getContext('2d'), sw = Math.round(w * 0.03), acc = Array.from({ length: 8 }, () => [0, 0, 0]);
+    for (const x of [0, w - sw]) {
+      g.drawImage(idle, x, 0, sw, h, 0, 0, 2, 8);
+      const d = g.getImageData(0, 0, 2, 8).data;
+      for (let i = 0; i < d.length; i += 4) { const row = acc[(i / 8) | 0]; row[0] += d[i]; row[1] += d[i + 1]; row[2] += d[i + 2]; }
+    }
+    const stops = acc.map((a, k) => `rgb(${a[0] / 4 | 0},${a[1] / 4 | 0},${a[2] / 4 | 0}) ${(k + 0.5) / 8 * 100}%`);
+    document.documentElement.style.setProperty('--kant', `linear-gradient(180deg, ${stops.join(', ')})`);
+    document.documentElement.classList.add('hel');
+  }, { once: true });
 
   // Vilken bildruta i loopen som syns nu: nästa klipp börjar där, så att huvudet inte hoppar.
   const frame = () => Math.round(idle.currentTime * FPS) % FRAMES;
@@ -64,6 +90,8 @@
   const cv = document.createElement('canvas'); cv.id = 'rt'; document.body.insertBefore(cv, talk.nextSibling);
   const g2 = cv.getContext('2d');
   let actx = null, frames = [], tNext = 0, active = false, endResume = null, doneCb = null, chain = Promise.resolve(), shown = false;
+  let cur = null;  // bilden som visas nu (övertoningen behöver den kvar tills nästa tar över)
+  const BLEND = localStorage.getItem('twinBlend') !== '0';  // localStorage.twinBlend = '0' stänger av övertoningen
   const b64bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const sources = [];
 
@@ -145,7 +173,8 @@
   // tom direkt efter första korta biten. Därefter läggs varje bit direkt efter den förra.
   // Bufferten anpassar sig: blev det uppehåll i ett svar buffras 0,25 s mer inför nästa (högst 1,5 s); efter tre
   // svar utan uppehåll 0,1 s mindre (minst 0,5 s). Sparas per enhet (laptopens wifi är inte 5090-datorns kabel).
-  let BUFFER_S = Math.min(1.5, Math.max(0.5, parseFloat(localStorage.getItem('twinBuffer')) || 0.5)), clean = 0;
+  // Kortare buffert (2026-12-02): rösten (VoxCPM2) och ansiktet går 3-4 gånger snabbare än realtid, så 0,3 s räcker oftast.
+  let BUFFER_S = Math.min(1.5, Math.max(0.3, parseFloat(localStorage.getItem('twinBuffer2')) || 0.35)), clean = 0;
   let pend = [], pendDur = 0, started = false;
   // Mätning per svar, skickas till servern (/api/diag) så att hack på laptopen syns där.
   let stat = null;
@@ -156,19 +185,77 @@
     if (started && tNext > 0 && tNext < now + 0.03) { stat.uppehall++; stat.uppehall_ms += Math.round((now + 0.03 - tNext) * 1000); }
     else if (started && tNext > 0) stat.minsta_marginal_ms = Math.min(stat.minsta_marginal_ms, Math.round((tNext - now) * 1000));
     const start = Math.max(tNext, now + 0.03);
+    // Elastisk kö: bilder utan ljud (lyssnande, närvaro) spelas lite långsammare när kön håller på att ta slut.
+    // Ett lugnt huvud som rör sig 20 % långsammare syns inte, men ett stopp gör det.
+    if (!item.buf && started && start - now < 0.35) item.dur *= 1.2;
     if (item.buf) {
       const src = actx.createBufferSource(); src.buffer = item.buf; src.connect(actx.destination); src.start(start);
       sources.push(src); src.onended = () => sources.splice(sources.indexOf(src), 1);
     }
-    const step = item.bmps.length ? item.dur / item.bmps.length : 0;
-    item.bmps.forEach((bmp, k) => frames.push({ t: start + k * step, bmp }));
+    const step = item.blobs.length ? item.dur / item.blobs.length : 0;
+    item.blobs.forEach((blob, k) => frames.push({ t: start + k * step, blob, bmp: null, p: null }));
     tNext = start + item.dur;
   }
-  function flush() { started = true; pend.forEach(schedule); pend = []; pendDur = 0; }
+  // Startbild: en ny ström som börjar i tomgångsbild startVid tar över först när tomgångsvideon visar just den
+  // bilden (kom bilderna tidigare väntar de; förut gissades fördröjningen och huvudet hoppade vid starten).
+  let startVid = null;
+  function flush() {
+    started = true;
+    if (startVid !== null && actx && !idle.paused) {
+      const ahead = ((startVid - frame()) % FRAMES + FRAMES) % FRAMES;
+      if (ahead > 0 && ahead < 2 * FPS) tNext = actx.currentTime + 0.03 + ahead / FPS;
+    }
+    startVid = null;
+    pend.forEach(schedule); pend = []; pendDur = 0;
+  }
+  // Bildnummer (levande ström): paketen läggs i ordning efter bildnumret i ansiktsserverns ström. Ett lyssnarpaket
+  // som kom fram efter talets första paket hamnade förut efter talet (huvudet hoppade bakåt och fram).
+  let nextK = null, vantK = new Map(), vantT = null;
+  const antal = ev => ev.blobs ? ev.blobs.length : (ev.frames || []).length;
+  function slappVant() {
+    vantT = null;
+    for (const k of [...vantK.keys()].sort((a, b) => a - b)) {
+      const e = vantK.get(k); vantK.delete(k);
+      if (nextK === null || k + antal(e) > nextK) { nextK = k + antal(e); rtPush0(e); }
+    }
+  }
   function rtPush(ev) {
+    if (ev.k === undefined || ev.k === null) return rtPush0(ev);
+    const n = antal(ev);
+    if (nextK === null) nextK = ev.k;
+    if (ev.k + n <= nextK && n) return chain;  // gammalt (redan förbi)
+    if (ev.k > nextK) { vantK.set(ev.k, ev); if (!vantT) vantT = setTimeout(slappVant, 300); return chain; }
+    nextK = Math.max(nextK, ev.k + n);
+    const p = rtPush0(ev);
+    while (vantK.has(nextK)) { const e = vantK.get(nextK); vantK.delete(nextK); const k = nextK; nextK = k + antal(e); rtPush0(e); }
+    return p;
+  }
+  // mark(): löses när allt som köats hittills har spelats (levande ström: talet är slut men strömmen fortsätter).
+  // Då skickas också mätningen för svaret (den levande strömmen tar inte slut, så annars kom den aldrig).
+  const marks = [];
+  function rtMark() {
+    return chain.then(() => new Promise(res => {
+      if (!active) return res();
+      marks.push({ t: tNext, res: () => { if (stat) { diagSkicka(true); stat = newStat(); } res(); } });
+    }));
+  }
+  function diagSkicka(levande) {
+    const st = stat;
+    st.avkodning_ms = Math.round(st.avkodning_ms / Math.max(1, st.bitar)); if (st.minsta_marginal_ms === 1e9) st.minsta_marginal_ms = null;
+    st.skarm = `${screen.width}x${screen.height}`; st.ua = navigator.userAgent.slice(0, 80);
+    st.levande = levande; st.dold = document.visibilityState !== 'visible'; st.overtoning = BLEND;
+    if (!levande) {  // bufferten gäller bara starten av en ny ström
+      if (st.uppehall) { BUFFER_S = Math.min(1.5, BUFFER_S + 0.2); clean = 0; }
+      else if (++clean >= 2) { BUFFER_S = Math.max(0.3, BUFFER_S - 0.1); clean = 0; }
+      localStorage.setItem('twinBuffer2', BUFFER_S.toFixed(2));
+    }
+    st.ny_buffert_s = BUFFER_S;
+    fetch('/api/diag', { method: 'POST', body: JSON.stringify(st) }).catch(() => {});
+  }
+  function rtPush0(ev) {
     chain = chain.then(async () => {
       actx = actx || new AudioContext(); if (actx.state !== 'running') await actx.resume();
-      if (!active) { active = true; endResume = null; frames = []; shown = false; started = false; pend = []; pendDur = 0; tNext = 0; stat = newStat(); }
+      if (!active) { active = true; endResume = null; frames.forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); }); frames = []; shown = false; started = false; pend = []; pendDur = 0; tNext = 0; stat = newStat(); }
       stat.bitar++; stat.bytes += (ev.audio || '').length + (ev.frames || []).reduce((a, f) => a + f.length, 0);
       const nBilder = ev.blobs ? ev.blobs.length : ev.frames.length;
       const td = performance.now();
@@ -179,33 +266,62 @@
         const ch = buf.getChannelData(0); for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
         dur = n / ev.sr;
       }
+      // Bilderna sparas som JPEG och avkodas strax innan de visas (se loop). Förut avkodades alla direkt: när
+      // motorn går snabbare än realtid låg hundratals färdiga 1280-bilder i minnet (flera GB) och det ryckte.
       const blobs = ev.blobs || ev.frames.map(f => new Blob([b64bytes(f)], { type: 'image/jpeg' }));
-      const bmps = await Promise.all(blobs.map(b => createImageBitmap(b)));
       stat.avkodning_ms += performance.now() - td;
-      const item = { buf, dur, bmps };
+      const item = { buf, dur, blobs };
       if (started) schedule(item);
       else { pend.push(item); pendDur += dur; if (pendDur >= BUFFER_S) flush(); }
     });
     return chain;
   }
-  function rtEnd(resume) { chain = chain.then(() => { if (!started) flush(); endResume = resume; }); return chain; }
+  function rtEnd(resume) { chain = chain.then(() => { if (!started) flush(); endResume = resume; nextK = null; vantK.clear(); }); return chain; }
   function rtDone() { return new Promise(r => { doneCb = r; if (!active) { doneCb = null; r(); } }); }
   function rtStop() {
     sources.splice(0).forEach(s => { try { s.stop(); } catch (e) {} });
-    frames = []; active = false; endResume = null; cv.classList.remove('on'); shown = false; idle.play().catch(() => {});
+    frames.forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); }); frames = []; active = false; endResume = null; cv.classList.remove('on'); shown = false; idle.play().catch(() => {});
+    nextK = null; vantK.clear(); if (vantT) { clearTimeout(vantT); vantT = null; } marks.splice(0).forEach(m => m.res()); startVid = null;
+    if (cur && cur.bmp && cur.bmp !== 'fel') cur.bmp.close(); cur = null;
     if (doneCb) { const d = doneCb; doneCb = null; d(); }
   }
   (function loop() {
     reactTick();
     if (active && actx) {
       const now = actx.currentTime;
-      let f = null, n = 0; while (frames.length && frames[0].t <= now) { if (f) f.bmp.close(); f = frames.shift(); n++; }
-      if (stat && n > 1) stat.hoppade += n - 1;  // fler än en bildruta hann bli aktuell: skärmen hann inte med
+      // avkoda bilderna för den närmaste halvsekunden i förväg (högst ett fåtal bilder i minnet)
+      for (let i = 0; i < frames.length && frames[i].t < now + 0.5; i++) {
+        const fr = frames[i];
+        if (!fr.p) fr.p = createImageBitmap(fr.blob).then(b => { fr.bmp = b; if (fr.dead) b.close(); }).catch(() => { fr.bmp = 'fel'; });
+      }
+      // senaste bilden vars tid har kommit; tidigare som inte hann visas hoppas över
+      let i = -1; while (i + 1 < frames.length && frames[i + 1].t <= now) i++;
+      let f = null;
+      if (i >= 0 && frames[i].bmp) {
+        for (let j = 0; j < i; j++) { const b = frames[j].bmp; frames[j].dead = true; if (b && b !== 'fel') b.close(); }
+        if (stat && i > 0) stat.hoppade += i;  // fler än en bildruta hann bli aktuell: skärmen hann inte med
+        f = frames[i]; frames.splice(0, i + 1);
+        if (f.bmp === 'fel') f = null;
+      }
+      while (marks.length && now >= marks[0].t) marks.shift().res();
       if (f && stat) { stat.ritade++; if (stat.forsta_bild_ms === null) stat.forsta_bild_ms = Math.round(performance.now() - stat.t0); }
       if (f) {
+        if (cur && cur.bmp && cur.bmp !== 'fel') cur.bmp.close();
+        cur = f;
         if (cv.width !== f.bmp.width) { cv.width = f.bmp.width; cv.height = f.bmp.height; }
-        g2.drawImage(f.bmp, 0, 0); f.bmp.close();
+        if (!BLEND) g2.drawImage(f.bmp, 0, 0);
         if (!shown) { shown = true; cv.classList.add('on'); idle.pause(); }
+      }
+      // Mjuk övertoning mellan bildrutorna: 25 bilder/s på en 60 Hz-skärm visas annars 2, 3, 2, 3 uppdateringar
+      // var (ett svagt hack i jämna rörelser; riktig video döljer det med rörelseoskärpa, genererade bilder är
+      // knivskarpa). Varje skärmuppdatering visar i stället rätt mellanläge mellan nuvarande och nästa bild.
+      if (BLEND && cur && cur.bmp && cur.bmp !== 'fel') {
+        const nx = frames[0];
+        g2.globalAlpha = 1; g2.drawImage(cur.bmp, 0, 0);
+        if (nx && nx.bmp && nx.bmp !== 'fel' && nx.t - cur.t > 0 && nx.t - cur.t < 0.1) {
+          const fas = Math.min(1, Math.max(0, (now - cur.t) / (nx.t - cur.t)));
+          if (fas > 0.02) { g2.globalAlpha = fas; g2.drawImage(nx.bmp, 0, 0); g2.globalAlpha = 1; }
+        }
       }
       if (endResume !== null && !frames.length && now >= tNext) {  // klart: tillbaka till tomgången på rätt bildruta
         // Pratbilden ligger kvar tills tomgångsvideon verkligen visar rätt bild (seeked + en ritad bildruta);
@@ -220,21 +336,17 @@
         let revealed = false; const once = () => { if (!revealed) { revealed = true; reveal(); } };
         idle.addEventListener('seeked', once, { once: true }); setTimeout(once, 400);
         active = false;
-        if (stat) {  // mätningen till servern, och bufferten inför nästa svar
-          stat.avkodning_ms = Math.round(stat.avkodning_ms / Math.max(1, stat.bitar)); if (stat.minsta_marginal_ms === 1e9) stat.minsta_marginal_ms = null;
-          stat.skarm = `${screen.width}x${screen.height}`; stat.ua = navigator.userAgent.slice(0, 80);
-          if (stat.uppehall) { BUFFER_S = Math.min(1.5, BUFFER_S + 0.25); clean = 0; }
-          else if (++clean >= 3) { BUFFER_S = Math.max(0.5, BUFFER_S - 0.1); clean = 0; }
-          localStorage.setItem('twinBuffer', BUFFER_S.toFixed(2)); stat.ny_buffert_s = BUFFER_S;
-          fetch('/api/diag', { method: 'POST', body: JSON.stringify(stat) }).catch(() => {}); stat = null;
-        }
+        if (cur && cur.bmp && cur.bmp !== 'fel') { const c = cur; setTimeout(() => c.bmp.close(), 500); } cur = null;
+        if (stat) { diagSkicka(false); stat = null; }  // mätningen till servern, och bufferten inför nästa svar
       }
     }
     requestAnimationFrame(loop);
   })();
 
   window.__twin = { play, stop() { stop(); rtStop(); }, frame, freeze, react, reacting: () => !!reacting, ensureCtx() { idle.play().catch(() => {}); actx = actx || new AudioContext(); actx.resume(); },
-    rt: { push: rtPush, end: rtEnd, done: rtDone, active: () => active } };
+    rt: { push: rtPush, end: rtEnd, done: rtDone, active: () => active, mark: rtMark,
+      ahead: () => (active && actx ? Math.max(0, tNext - actx.currentTime) + pendDur : 0),
+      startVid(c) { startVid = c; } } };
   addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
 })();
 </script>

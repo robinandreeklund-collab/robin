@@ -11,6 +11,7 @@ Mäter: träffsäkerhet per kategori, tid för minnets förberedelse och tid til
   brain\\.venv\\Scripts\\python.exe brain\\minnesprov.py [--bara-sandlada] [--etikett namn]
 """
 import json
+import re
 import os
 import shutil
 import statistics
@@ -41,8 +42,8 @@ def setup(box: Path, copy_db: bool):
 
 def judge(q, ans: str) -> bool:
     a = ans.lower()
-    if q.get("vet_inte"):
-        return any(p in a for p in VET_INTE)
+    if q.get("vet_inte"):  # även "det vet jag tyvärr inte", "det minns jag inte" (svensk ordföljd)
+        return any(p in a for p in VET_INTE) or bool(re.search(r"\b(vet|minns|kommer)\b[^.?!]{0,25}\binte\b", a))
     return all(any(alt in a for alt in group) for group in q["maste"]) and not any(w in a for w in q["inte"])
 
 

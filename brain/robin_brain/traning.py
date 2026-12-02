@@ -48,7 +48,7 @@ MAL_FAKTA, MAL_OVNINGAR = 12, 10  # när ett tema räknas som klart
 def progress(con) -> dict:
     out = {}
     for slug in TEMAN:
-        f = con.execute("SELECT COUNT(*) FROM minnen WHERE tema = ?", (slug,)).fetchone()[0]
+        f = con.execute("SELECT COUNT(*) FROM minnen WHERE tema = ? AND giltig_till IS NULL", (slug,)).fetchone()[0]
         o = con.execute("SELECT COUNT(*) FROM traning WHERE tema = ? AND besvarad IS NOT NULL", (slug,)).fetchone()[0]
         out[slug] = {"minnen": f, "ovningar": o,
                      "procent": round(100 * min(1, (min(f, MAL_FAKTA) / MAL_FAKTA + min(o, MAL_OVNINGAR) / MAL_OVNINGAR) / 2))}
@@ -57,7 +57,8 @@ def progress(con) -> dict:
 
 def theme_facts(con, tema: str, limit: int = 12) -> list[dict]:
     return [dict(r) for r in con.execute(
-        "SELECT id, text, kategori, sakerhet FROM minnen WHERE tema = ? ORDER BY sakerhet DESC, id DESC LIMIT ?",
+        "SELECT id, text, kategori, sakerhet FROM minnen WHERE tema = ? AND giltig_till IS NULL "
+        "ORDER BY sakerhet DESC, id DESC LIMIT ?",
         (tema, limit))]
 
 

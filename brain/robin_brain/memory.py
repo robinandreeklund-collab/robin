@@ -146,6 +146,15 @@ class Memory:
             ids += entiteter.mentions(self.con, text[0])  # kända namn i texten kopplas alltid
         entiteter.link(self.con, minne_id, [i for i in ids if i])
 
+    def notera_krock(self, gammalt_id: int, nytt_id: int, commit: bool = False):
+        """En motsägelse löstes (det nya ersatte det gamla). Sparas så att tvillingen kan fråga Robin vad som gäller,
+        i stället för att bara skriva om tyst. Frågas högst en åt gången (twin._krock_fraga)."""
+        self.con.execute("CREATE TABLE IF NOT EXISTS att_fraga (id INTEGER PRIMARY KEY, gammalt_id INTEGER, nytt_id INTEGER, "
+                         "skapad TEXT NOT NULL, fragad TEXT)")
+        self.con.execute("INSERT INTO att_fraga (gammalt_id, nytt_id, skapad) VALUES (?, ?, ?)", (gammalt_id, nytt_id, db.now()))
+        if commit:
+            self.con.commit()
+
     def close(self, memory_id: int, nar: str | None = None, ersatt_av: int | None = None, commit: bool = True):
         """Faktumet slutar gälla (raderas inte: historiken finns kvar för frågor om hur det var förut)."""
         self.con.execute("UPDATE minnen SET giltig_till = ?, ersatt_av = COALESCE(?, ersatt_av), uppdaterad = ? "

@@ -33,7 +33,8 @@ sys.path.insert(0, str(REPO / "brain"))
 from robin_brain import Twin  # noqa: E402
 
 PORT = int(os.environ.get("TWIN_PORT", "8790"))
-VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")
+VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")  # igenkänning (ansikte, röst)
+TTS_URL = os.environ.get("TWIN_TTS_URL", VOICE_URL)  # talet (voice_server_vox.py på 8797 med VoxCPM2)
 VOCAB = ("Robin, Evelina, Elton, Ellie, Tula, Fröjd, Hjo, Vättern, Crewlo, Vättaporten, Kupatana, "
          "Sven Fridén, Fredrik Åberg, Marie, Kerstin, Agnes, Bergboms, Blekinge Tekniska Högskola.")  # Robins klonade röst (Chatterbox)
 SENTENCE_END = re.compile(r"(.+?[.!?…:])(\s+|$)", re.S)
@@ -65,7 +66,7 @@ class Voice:
         import urllib.request
         import wave
         try:
-            req = urllib.request.Request(VOICE_URL + "/say", data=text.encode("utf-8"), method="POST",
+            req = urllib.request.Request(TTS_URL + "/say", data=text.encode("utf-8"), method="POST",
                                          headers={"Content-Type": "text/plain; charset=utf-8"})
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.read()
@@ -157,6 +158,39 @@ def ssp_hander() -> list[str] | None:
         _HANDER["v"] = None
     _HANDER["t"] = time.time()
     return _HANDER["v"]
+
+
+# Gester av sig själv (Avatar Forcing och Ditto har samma små gester): en liten nick när han håller med, ett litet
+# leende när något är kul, höjda ögonbryn vid en fråga, och då och då en nick i längre svar. Skillens humör styr lite.
+AUTO_JA = re.compile(r"^\W*(ja|jo|japp|precis|exakt|absolut|visst|självklart|klart|okej|mm)\b", re.I)
+AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat)\b", re.I)
+AUTO_GEST_PAUS = 2.0  # s mellan två egna gester
+
+
+AUTO_FUNDERA = re.compile(r"(?<![a-zåäö])(hmm|jag tror|kanske|bra fråga|låt mig tänka|vet inte riktigt|om jag minns|"
+                          r"undrar|beror på)", re.I)
+
+
+def auto_gest(text: str, humor: str, n: int) -> str | None:
+    """En liten gest som passar frasen, eller ingen. Med slump: en människa reagerar inte likadant varje gång, och
+    ibland inte alls (det kändes robotaktigt när varje fråga gav höjda ögonbryn)."""
+    import random
+    t = text.strip()
+    if AUTO_GLAD.search(t):
+        return "le_liten" if random.random() < 0.85 else None
+    if AUTO_JA.match(t):
+        return "nick_liten" if random.random() < 0.8 else None
+    if AUTO_FUNDERA.search(t):
+        return "fundera_liten" if random.random() < 0.7 else None
+    if t.endswith("?"):
+        return random.choice(["hoja_liten", "luta_liten", None])
+    if humor in ("glad", "busig") and random.random() < 0.45:
+        return "le_liten"
+    if humor == "lugn" and random.random() < 0.3:
+        return "luta_liten"
+    if n > 0 and random.random() < 0.3:
+        return random.choice(["nick_liten", "nick_liten", "luta_liten"])
+    return None
 
 
 def _face_post(state, add=None, wav=b""):
@@ -394,7 +428,8 @@ class Handler(BaseHTTPRequestHandler):
                                                                                        "application/octet-stream")})
                 with urllib.request.urlopen(req, timeout=5) as r:
                     return self._send(200, r.read(), "application/octet-stream",
-                                      {k: r.headers[k] for k in ("X-Start", "X-Resume", "X-Frames") if r.headers.get(k)})
+                                      {k: r.headers[k] for k in ("X-Start", "X-Resume", "X-Frames", "X-K", "X-Lage")
+                                       if r.headers.get(k)})
             except Exception:
                 return self._send(503, b"", "text/plain")
         if url.path == "/api/face":  # kamerabild -> känner vi igen Robin?
@@ -457,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     pass
             return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
-                            test=bool(req.get("test")), screen=req.get("skarm"))
+                            test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"))
         if url.path == "/api/chat":
             req = json.loads(body or b"{}")
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
@@ -480,7 +515,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train(TRAIN.post, url.path, parse_qs(url.query), body)
         self._send(404, b"", "text/plain")
 
-    def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None):
+    def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None,
+            lsid: str | None = None):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -502,7 +538,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
                 self.wfile.flush()
 
-        sid = uuid.uuid4().hex
+        # lsid: webbläsarens levande ström (närvaro/lyssnande i ansiktsservern). Svaret fortsätter då i samma ström,
+        # utan att ansiktet fryser medan hjärnan tänker och utan klippbyte före och efter.
+        sid = lsid or uuid.uuid4().hex
         state = {"c": int(frame or 0)}
         gestures: list[str] = []
         after: list[str] = []  # gester som ska komma direkt när talet är slut (sten, sax, påse: handen efter "påse!")
@@ -521,7 +559,7 @@ class Handler(BaseHTTPRequestHandler):
         style = {"humor": "neutral"}  # humöret från vald skill (brain/robin_brain/skills.py) styr rösten
 
         def voice_worker():  # text -> ljudbitar (strömmande röst)
-            vu = urllib.parse.urlparse(VOICE_URL)
+            vu = urllib.parse.urlparse(TTS_URL)
             while (piece := text_q.get()) is not None:
                 conn = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
                 conn.request("POST", "/say_stream?humor=" + style["humor"], piece.encode("utf-8"))
@@ -539,13 +577,14 @@ class Handler(BaseHTTPRequestHandler):
 
         def face_call(pcm: bytes, final: bool):
             fu = urllib.parse.urlparse(FACE_URL)
-            q = {"sid": sid, "state": json.dumps(state), "final": "1" if final else "0", **jpeg}
+            q = {"sid": sid, "state": json.dumps(state), "final": "1" if final else "0", **jpeg, **({"lev": "1"} if lsid else {})}
             if gestures:
                 q["add"] = gestures.pop(0)
             conn = http.client.HTTPConnection(fu.hostname, fu.port, timeout=60)
             conn.request("POST", "/stream?" + urllib.parse.urlencode(q), pcm)
             r = conn.getresponse()
             data, resume = r.read(), r.getheader("X-Resume")
+            kk[0] = int(r.getheader("X-K") or 0)
             conn.close()
             n = struct.unpack_from("<I", data, 0)[0]
             frames, off = [], 4
@@ -555,23 +594,36 @@ class Handler(BaseHTTPRequestHandler):
                 off += 4 + ln
             return frames, resume
 
+        kk = [0]  # första bildens nummer i ansiktsserverns ström (webbläsaren lägger bilderna i rätt ordning)
+
         def face_worker():  # ljudbit -> bildrutor -> webbläsaren
             # Varje paket får exakt så mycket ljud som dess bildrutor täcker (960 prov per bild vid 24 kHz/25 fps).
             # Webbläsaren sprider ett pakets bilder över paketets ljud: kom bilderna för en bit först med nästa (Dittos
             # framförhållning) pressades de ihop och huvudet såg ut att snabba upp.
             resume, pend, text_pend = None, b"", None
             BPF = 960 * 2  # byte ljud per bildruta
+            fras_nr, senast_gest = 0, -9.0
+            sent_audio = [0]
             while (item := pcm_q.get()) is not None:
                 pcm, piece = item
                 pend += pcm
                 text_pend = text_pend or piece
+                if piece:  # en ny fras börjar höras just nu: en liten gest som passar (hjärnans egna går före)
+                    g = auto_gest(piece, style["humor"], fras_nr)
+                    fras_nr += 1
+                    if g and not gestures and time.perf_counter() - senast_gest > AUTO_GEST_PAUS:
+                        gestures.append(g)
+                        senast_gest = time.perf_counter()
+                marks.setdefault("first_face_call", round(time.perf_counter() - t0, 2))
+                sent_audio[0] += len(pcm)
                 frames, resume = face_call(pcm, False)
                 if not frames:
                     continue
                 marks.setdefault("first_av", time.perf_counter() - t0)
+                marks.setdefault("ljud_fore_bild_s", round(sent_audio[0] / 48000, 2))
                 take = min(len(pend), len(frames) * BPF)
                 audio, pend = pend[:take], pend[take:]
-                emit({"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames,
+                emit({"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames, "k": kk[0],
                       **({"text": text_pend} if text_pend else {})})
                 text_pend = None
             gestures[:0] = ["!" + g for g in after]  # direkt efter sista ordet, utan att vänta på en startpunkt
@@ -580,8 +632,8 @@ class Handler(BaseHTTPRequestHandler):
                 need = len(frames) * BPF
                 audio = pend[:need] + b"\0" * max(0, need - len(pend)) if frames else pend  # tystnad under gesten
                 emit({"type": "av", "audio": base64.b64encode(audio).decode() if audio else "", "sr": 24000,
-                      "frames": frames, **({"text": text_pend} if text_pend else {})})
-            emit({"type": "end", "resume": int(resume or 0)})
+                      "frames": frames, "k": kk[0], **({"text": text_pend} if text_pend else {})})
+            emit({"type": "end", "resume": int(resume or 0), **({"lev": True} if lsid else {})})
 
         workers = [threading.Thread(target=voice_worker, daemon=True), threading.Thread(target=face_worker, daemon=True)]
         for w in workers:
@@ -613,6 +665,12 @@ class Handler(BaseHTTPRequestHandler):
                         if n == "be_om_rostprov" else None,
                         emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
                         proactive=proactive):
+                    if "first_token" not in marks and not twin.last_skill:  # ingen skill: humöret styr rösten
+                        try:
+                            from robin_brain import stamning
+                            style["humor"] = stamning.humor_for_rost(twin.con)
+                        except Exception:
+                            pass
                     if "first_token" not in marks and (sk := twin.last_skill):
                         style["humor"] = sk["humor"]
                         emit({"type": "skill", "slug": sk["slug"], "titel": sk["title"], "humor": sk["humor"]})
@@ -626,7 +684,9 @@ class Handler(BaseHTTPRequestHandler):
                     # ord ("Det verkar som att" | "det inte går ...") lät det hackigt och robotaktigt. Nu: vänta in första
                     # skiljetecknet (ord-gränsen bara efter 14 ord), och slå ihop väldigt korta meningar ("Elton.").
                     if not sent_first:
-                        m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){13}\S+)\s", buf)
+                        # VoxCPM2 (fortsätter Robins referens) låter naturligt även med en kort första bit: dela vid
+                        # första skiljetecknet eller efter 7 ord (Chatterbox lät hackigt under 14 ord)
+                        m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){6}\S+)\s", buf)
                         if m:
                             say(m.group(1))
                             buf, sent_first = buf[m.end():], True

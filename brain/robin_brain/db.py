@@ -94,6 +94,18 @@ CREATE TABLE IF NOT EXISTS komprimering (person TEXT PRIMARY KEY, sista_id INTEG
 # Minnet v2 (2026-11-30, research/minne-sota-2026.md): entiteter med smeknamn och hörfel, kopplingar minne-entitet,
 # kärnlagret ("det viktigaste just nu", byggs i sömnen), dagbok per dag, och sömnens logg.
 SCHEMA_MINNE2 = """
+-- Livsloggen (2026-12-02): en sammanfattning per vecka av Robins liv, ur hans chattar. 'text' får alla i familjen
+-- höra, 'privat' bara Robin. Två inbäddningar: utan och med den privata delen.
+CREATE TABLE IF NOT EXISTS livslogg (
+    fran TEXT PRIMARY KEY,             -- måndag, YYYY-MM-DD
+    till TEXT NOT NULL,                -- söndag
+    text TEXT NOT NULL,
+    privat TEXT NOT NULL DEFAULT '',
+    amnen TEXT NOT NULL DEFAULT '',
+    embedding BLOB NOT NULL,
+    emb_privat BLOB NOT NULL,
+    kalla TEXT NOT NULL DEFAULT 'whatsapp'
+);
 CREATE TABLE IF NOT EXISTS entiteter (
     id INTEGER PRIMARY KEY,
     namn TEXT NOT NULL UNIQUE,         -- som det skrivs: "Ellie", "Hjo IF", "Bamse"

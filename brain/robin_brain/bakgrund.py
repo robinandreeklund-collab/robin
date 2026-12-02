@@ -136,6 +136,9 @@ def extract_facts(client, person: str, rows, con=None) -> list[dict]:
     lines = [f"{'Robin' if person == config.OWNER else namn}: {fix(r['text'])}" if r["roll"] == "user"
              else f"Tvillingen: {fix(r['text'])}" for r in rows if r["text"] and not r["text"].startswith("[")]
     system = SYSTEM_ROBIN if person == config.OWNER else SYSTEM_BARN.format(namn=namn)
+    if person != config.OWNER and person not in ("elton", "ellie", "tula"):  # vuxen (Evelina, syskon): inte barnläget
+        system = (system.replace(f"{namn} (ett av Robins barn)", f"{namn} (en vuxen i Robins familj eller närhet)")
+                  .replace(" (barn överdriver ibland)", "").replace("som är som en pappa", "som pratar som Robin"))
     user = _date_head(start) + "\n\nSamtalet:\n" + "\n".join(lines)[-8000:] + "\n\n" + SVAR
     rich = sum(len(r["text"].split()) >= 5 for r in rows if r["roll"] == "user") >= 2
     items = []
@@ -208,6 +211,7 @@ def resolve_contradictions(con, client, memory, new_ids: list[int], model: str |
             continue
         if should_close(client, o["text"], o["giltig_fran"], n["text"], n["giltig_fran"], model):
             memory.close(o["id"], nar=n["giltig_fran"], ersatt_av=n["id"], commit=False)
+            memory.notera_krock(o["id"], n["id"])  # Robin får frågan vad som gäller
             closed.append((o["id"], n["id"]))
             done.add(o["id"])
     con.commit()
