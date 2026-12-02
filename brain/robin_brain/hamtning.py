@@ -74,9 +74,9 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
         else:
             # Tröskeln gäller den råa likheten: 0,46 sorterade bort "Robin cyklar istället för att springa" på
             # "Hur tränar jag nu för tiden?" (rå 0,44, men högst sammanvägt). Rankning + budget avgör i stället.
-            u.memories = mem.search(text, twin.listener, twin.is_owner, k=6 if u.gate == "forr" else 5,
+            u.memories = mem.search(text, twin.listener, twin.is_owner, k=8,
                                     min_score=0.40, vec=vec, ents=u.ents, include_old=u.gate == "forr",
-                                    budget_chars=1400 if u.gate == "forr" else 900, track=True)
+                                    budget_chars=2000 if u.gate == "forr" else 1600, track=True)
         t = lap("minnen", t)
         # Gamla episoder bara vid frågor om förr (eller mycket lika): ett samtal från september om att Robin började
         # springa fick annars 9B att svara att han springer, fast faktaminnet visste att han slutat.

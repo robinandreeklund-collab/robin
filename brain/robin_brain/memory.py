@@ -32,7 +32,10 @@ CORRECTION_REPLACE = 0.80   # en rättelse som liknar ett minne så här mycket 
 MMR_SIM = 0.90              # två minnen som är så här lika: skicka bara det bästa
 FIELDS = ("id, text, lager, person, skapad, embedding, kategori, sakerhet, kalla, tema, uppdaterad, giltig_fran, "
           "giltig_till, ersatt_av, kalla_fran, kalla_till, vem_sa, atkomster")
-W = {"bm25": 0.15, "entitet": 0.10, "nyligen": 0.04, "sakerhet": 0.05, "anvand": 0.02, "rattelse": 0.05, "gammal": -0.04}
+# Vikterna mättes 2026-12-03 (brain/minnessok, 355 frågor med facit): ren bge-m3-likhet träffade bäst (recall@5 0,85
+# mot 0,74 för den gamla sammanvägningen). BM25, entiteter, användning, hur nyligen och säkerhet sänkte alla
+# träffsäkerheten, så de är avstängda (räknas inte ens ut). Kvar: rättelser vinner och stängda fakta kommer efter.
+W = {"bm25": 0.0, "entitet": 0.0, "nyligen": 0.0, "sakerhet": 0.0, "anvand": 0.0, "rattelse": 0.05, "gammal": -0.04}
 
 
 def same_names(con, a: str, b: str) -> bool:
@@ -199,7 +202,7 @@ class Memory:
         idx = {r["id"]: i for i, r in enumerate(rows)}
         # exakta ord: BM25 (negativt i SQLite, större belopp = bättre), normaliserat 0-1
         bm = np.zeros(n, dtype=np.float32)
-        fq = _fts_query(query)
+        fq = _fts_query(query) if W["bm25"] else ""
         if fq:
             try:
                 hits = dict(self.con.execute("SELECT rowid, -bm25(minnen_fts) FROM minnen_fts WHERE minnen_fts MATCH ?",
@@ -213,7 +216,7 @@ class Memory:
                         bm[idx[rid]] = s / top
         # entiteter som nämns i frågan
         ent = np.zeros(n, dtype=np.float32)
-        if ents:
+        if ents and W["entitet"]:
             want = set(ents)
             for mid, es in entiteter.of_memories(self.con, list(idx)).items():
                 if es & want:
