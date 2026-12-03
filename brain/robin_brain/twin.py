@@ -69,6 +69,7 @@ class Repeats:
         self.said: list[set[str]] = []
         svar = [m["content"] for m in history if m.get("role") == "assistant" and isinstance(m.get("content"), str)]
         self.inledningar = {i for i in map(_inledning, svar[-3:]) if i}
+        self.sadar = any(re.search(r"\b(och|eller)\s+(sådär|så\s+där)\b", x, re.I) for x in svar[-3:])
         for m in history:
             if m.get("role") == "assistant" and isinstance(m.get("content"), str):
                 for s, _ in SENTENCE.findall(m["content"] + " "):
@@ -105,6 +106,14 @@ class Repeats:
             if not s or _engelska(s) or _meta(s):  # tvillingen pratar bara svenska (blindtestet: ett helt svar på engelska)
                 continue
             s = self._lead(s)
+            if s and re.fullmatch(r"\s*(och|eller)\s+(sådär|så\s+där)\s*[.!?…]*", s, re.I):  # "Och sådär." som egen mening
+                if self.sadar:
+                    continue
+                self.sadar = True
+            elif s and SADAR.search(s):
+                if self.sadar:
+                    s = SADAR.sub("", s).strip()
+                self.sadar = True
             if s and not self._repeat(s):
                 self._add(s)
                 out += s + " "
@@ -155,6 +164,11 @@ HEHE = re.compile(r"^\s*(hehe+|hihi+)\s*[,!.]?\s*", re.I)
 INLEDNING = re.compile(r"^\s*(jo,?\s*då|ja,?\s*då|usch,?\s*då|usch|oj|åh|ja\s+men|nej\s+men|hmm+|japp|jaha|okej|ok|jo|"
                        r"ja|jajamän|absolut|visst|precis|nämen|men)"
                        r"\s*[,.!]+\s*", re.I)
+
+
+# "och sådär" sist i en mening: personan säger "ibland", 9B sa det i 19 av 56 svar (Meet 2026-12-03). Bara om det
+# inte har sagts i de tre senaste svaren eller tidigare i samma svar.
+SADAR = re.compile(r"[,\s]+(och|eller)\s+(sådär|så\s+där|så)\s*(?=[.!?…]+[\"”']?$)", re.I)
 
 
 def _inledning(s: str) -> str | None:

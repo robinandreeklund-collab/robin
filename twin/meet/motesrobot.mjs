@@ -96,7 +96,11 @@ let sid = randomUUID(), skickar = Promise.resolve(), tur = false, klarCb = null;
 lyssnare.push((metod, p) => {
   if (metod === 'Runtime.bindingCalled' && p.name === '__tvillingUt') {
     const m = JSON.parse(p.payload);
-    if (m.typ === 'ljud' && !tur) skickar = skickar.then(() => ljudIn(Buffer.from(m.b64, 'base64'), sid)).catch((e) => logg('lyssna:', e.message));
+    if (m.typ === 'ljud' && !tur) {
+      const pcm = Buffer.from(m.b64, 'base64');
+      levLjud.push(till24(pcm));
+      skickar = skickar.then(() => ljudIn(pcm, sid)).catch((e) => logg('lyssna:', e.message));
+    }
     else if (m.typ === 'klar') { if (klarCb) { const c = klarCb; klarCb = null; c(); } }
     else if (m.typ === 'logg') logg('sidan:', m.text);
   } else if (metod === 'Runtime.consoleAPICalled' && p.type === 'error') {
@@ -130,6 +134,50 @@ function bara_instammer(text) {
   return t.split(' ').length === 1 && !HALSNING.test(t);
 }
 
+// ---------------- levande närvaro (Avatar Forcing lyssnarström, som appens lyssnarläge) ----------------
+// Tomgångsloopen var nästan stilla. Lyssnarströmmen ritas live: han andas, blinkar, tittar, reagerar på ansiktet han
+// ser (en stillbild av den man pratar med ungefär varannan sekund) och på rösten, och talet fortsätter i samma ström.
+const LSID = 'm' + randomUUID().replace(/-/g, '').slice(0, 12);
+let levLjud = [], levPagar = null, levState = 0, levFel = 0, levFelTot = 0, levBild = 0, levIgang = false;
+function till24(pcm16k) {  // 16 kHz -> 24 kHz (linjärt), PCM16
+  const x = new Int16Array(pcm16k.buffer, pcm16k.byteOffset, pcm16k.length >> 1), n = Math.floor(x.length * 3 / 2), y = new Int16Array(n);
+  for (let i = 0; i < n; i++) { const p = i * 2 / 3, j = Math.floor(p), f = p - j; y[i] = (x[j] ?? 0) * (1 - f) + (x[j + 1] ?? x[j] ?? 0) * f; }
+  return Buffer.from(y.buffer);
+}
+function packaUpp(buf) {  // [antal][längd][jpeg]... -> base64-lista
+  const n = buf.readUInt32LE(0), ut_ = []; let o = 4;
+  for (let i = 0; i < n; i++) { const L = buf.readUInt32LE(o); o += 4; ut_.push(buf.subarray(o, o + L).toString('base64')); o += L; }
+  return ut_;
+}
+async function levSteg() {
+  if (tur || levPagar || levFel > 5) return;
+  const ahead = await kor('__tvilling.ahead()').catch(() => 1);
+  if (ahead >= 0.7) return;
+  const q = `sid=${LSID}&state=${encodeURIComponent(JSON.stringify({ c: levState }))}&skw=600&skh=600`;
+  levPagar = (async () => {
+    if (Date.now() - levBild > 2000) {  // hans blick och min följer ansiktet han ser
+      levBild = Date.now();
+      const b = await kor('__tvilling.bild()').catch(() => null);
+      if (b) await fetch(`${SERVER}/face/lyssna?${q}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: Buffer.from(b, 'base64') }).catch(() => {});
+    }
+    let pcm = Buffer.concat(levLjud); levLjud = [];
+    if (!pcm.length) pcm = Buffer.alloc(Math.round(24000 * (ahead < 0.35 ? 0.4 : 0.2)) * 2);  // tyst: andas och tittar
+    const r = await fetch(`${SERVER}/face/lyssna?${q}&final=0`, { method: 'POST', body: pcm });
+    if (!r.ok) throw new Error('lyssnarströmmen svarade ' + r.status);
+    const bilder = packaUpp(Buffer.from(await r.arrayBuffer()));
+    if (bilder.length && !tur) {
+      await kor(`__tvilling.pushLev(${JSON.stringify(bilder)})`);
+      if (!levIgang) { levIgang = true; logg('levande närvaro igång (lyssnarströmmen)'); }
+    }
+    levFel = 0;
+  })().catch((e) => {
+    levFel++; levFelTot++;
+    if (levFelTot <= 3) logg('lyssnarströmmen:', e.message);
+    if (levFel === 6) logg('lyssnarströmmen fungerar inte, tomgångsloopen tar över:', e.message);
+  })
+    .finally(() => { levPagar = null; });
+}
+
 function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(true)').catch(() => {}); }
 
 async function svara(text) {
@@ -137,12 +185,13 @@ async function svara(text) {
   await kor('__tvilling.lyssna(false)');
   logg(`hörde: "${text}"`);
   const t0 = Date.now();
-  const frame = await kor('__tvilling.frys()');
+  if (levPagar) await levPagar;  // lyssnarbilder som redan är på väg ska ligga före talet
+  const frame = levIgang ? null : await kor('__tvilling.frys()');
   // stillbild av den man pratar med (bara i minnet); hjärnan tittar på den när frågan gäller att se ("ser du mig?")
   const bild = await kor('__tvilling.bild()').catch(() => null);
   const res = await fetch(`${SERVER}/api/rt`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, vem: VEM, frame, kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}) }),
+    body: JSON.stringify({ text, vem: VEM, ...(levIgang ? { lsid: LSID } : { frame }), kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}) }),
   });
   const las = res.body.getReader(), dek = new TextDecoder();
   let buf = '', forsta = null, svar = '', resume = 0;
@@ -206,6 +255,8 @@ for (let i = 0; i < 600 && lage !== 'i-mote'; i++) {
 if (lage !== 'i-mote') { logg('Kom inte in i mötet på 10 minuter'); chrome.kill(); process.exit(1); }
 await kor(`__tvilling.forskjut(${Number(flagga('forskjut', '200'))})`);  // läppsynk: bilden så här många ms efter ljudet
 await kor('__tvilling.lyssna(true)');
+levState = await kor('__tvilling.idx()').catch(() => 0);
+setInterval(() => { levSteg(); }, 200);
 logg(`lyssnar (pratar med "${VEM}"). Stäng Chrome eller tryck Ctrl+C för att avsluta.`);
 
 // Styrport (bara 127.0.0.1): POST /fraga med en text = som om någon i mötet sa den (test, eller "säg hej" i demon).
