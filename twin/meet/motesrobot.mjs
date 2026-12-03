@@ -202,12 +202,18 @@ for (let i = 0; i < 600 && lage !== 'i-mote'; i++) {
   await vila(1000);
 }
 if (lage !== 'i-mote') { logg('Kom inte in i mötet på 10 minuter'); chrome.kill(); process.exit(1); }
+await kor(`__tvilling.forskjut(${Number(flagga('forskjut', '200'))})`);  // läppsynk: bilden så här många ms efter ljudet
 await kor('__tvilling.lyssna(true)');
 logg(`lyssnar (pratar med "${VEM}"). Stäng Chrome eller tryck Ctrl+C för att avsluta.`);
 
 // Styrport (bara 127.0.0.1): POST /fraga med en text = som om någon i mötet sa den (test, eller "säg hej" i demon).
 const STYR = Number(flagga('styr', '8785'));
 createServer((req, res) => {
+  if (req.method === 'POST' && req.url === '/forskjut') {  // läppsynk medan mötet pågår: ms som bilden ligger efter ljudet
+    const d = []; req.on('data', (c) => d.push(c));
+    req.on('end', async () => { const ms = await kor(`__tvilling.forskjut(${Number(Buffer.concat(d).toString()) || 0})`); logg(`bilden ${ms} ms efter ljudet`); res.end(String(ms)); });
+    return;
+  }
   if (req.method !== 'POST' || req.url !== '/fraga') { res.writeHead(404); return res.end(); }
   const d = []; req.on('data', (c) => d.push(c));
   req.on('end', () => {

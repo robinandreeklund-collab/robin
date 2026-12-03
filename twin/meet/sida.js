@@ -6,6 +6,9 @@
 (() => {
   if (window.__tvilling) return;
   const FPS = 25, W = 600, H = 600, BUFFERT_S = 0.4, SR_UT = 16000;
+  // I Meet rörde sig läpparna före rösten: ljudet går genom Meets ljudbehandling och jitterbuffert, bilden kortare väg.
+  // Bilderna i talet visas därför så här mycket efter sitt ljud (justerbart: __tvilling.forskjut(ms), styrporten).
+  let FORSKJUT_S = 0.2;
   const ut = (o) => { try { window.__tvillingUt(JSON.stringify(o)); } catch (e) { /* bindningen saknas: test */ } };
   let actx = null, dest = null, canvas = null, g = null, vtrack = null, mix = null;
   const idle = [];              // tomgångens JPEG-bilder (Blob), index = bildnummer i ansiktsserverns loop
@@ -138,7 +141,7 @@
       const f = kö[i]; kö.splice(0, i + 1);
       if (f.bmp !== 'fel') { g.drawImage(f.bmp, 0, 0, W, H); skickaBild(); if (cur && cur.bmp && cur.bmp !== 'fel') cur.bmp.close(); cur = f; if (f.idx !== undefined) visadIdx = f.idx; }
     }
-    if (talar && slutResume !== null && !kö.length && now >= tNext) {  // klart: tillbaka till tomgången där talet slutade
+    if (talar && slutResume !== null && !kö.length && now >= tNext + FORSKJUT_S) {  // klart: tillbaka till tomgången där talet slutade
       talar = false; fryst = false; idleNasta = slutResume % Math.max(1, idle.length); idleT = now; slutResume = null;
       ut({ typ: 'klar' });
     }
@@ -146,6 +149,7 @@
 
   window.__tvilling = {
     idle(lista) { for (const b of lista) idle.push(new Blob([b64bytes(b)], { type: 'image/jpeg' })); return idle.length; },
+    forskjut(ms) { FORSKJUT_S = Math.max(0, Math.min(1, Number(ms) / 1000)); return Math.round(FORSKJUT_S * 1000); },
     lyssna(p) { lyssnar = !!p; pcm16 = []; pcmLen = 0; },
     frys() {  // före ett svar: stå still på nuvarande bild, så att talet börjar där (inget hopp)
       init(); fryst = true;
@@ -165,18 +169,19 @@
         const src = actx.createBufferSource(); src.buffer = buf; src.connect(dest); src.start(start);
       }
       const fr = ev.frames || [], steg = fr.length ? dur / fr.length : 0;
-      fr.forEach((f, k) => kö.push({ t: start + k * steg, blob: new Blob([b64bytes(f)], { type: 'image/jpeg' }) }));
+      fr.forEach((f, k) => kö.push({ t: start + FORSKJUT_S + k * steg, blob: new Blob([b64bytes(f)], { type: 'image/jpeg' }) }));
       tNext = start + dur;
       return Math.round((tNext - actx.currentTime) * 1000);
     },
     slut(resume) { slutResume = Number(resume) || 0; if (!talar) { fryst = false; idleNasta = slutResume; ut({ typ: 'klar' }); } },
     bild() {  // stillbild av den största videon som inte är vår egen (den man pratar med), JPEG base64, eller null
-      const vara = new Set([vtrack, ...egna].filter(Boolean).map((t) => t.id));
+      const vara = new Set([vtrack, ...egna].filter(Boolean).flatMap((t) => [t.id, t.label]));
       let basta = null, yta = 0;
       for (const v of document.querySelectorAll('video')) {
         const t = v.srcObject && v.srcObject.getVideoTracks ? v.srcObject.getVideoTracks()[0] : null;
-        if (!t || vara.has(t.id) || t.readyState !== 'live' || !v.videoWidth) continue;
-        const r = v.getBoundingClientRect(), a = r.width * r.height;
+        if (!t || vara.has(t.id) || vara.has(t.label) || t.readyState !== 'live' || !v.videoWidth) continue;
+        // Meet klonar vårt kameraspår (nytt id), men de andras video heter "remote video": den går före
+        const r = v.getBoundingClientRect(), a = r.width * r.height * (/remote/i.test(t.label) ? 100 : 1);
         if (a > yta) { yta = a; basta = v; }
       }
       if (!basta) return null;
