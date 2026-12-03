@@ -585,6 +585,8 @@ class Handler(BaseHTTPRequestHandler):
         lock_out = threading.Lock()
         t0 = time.perf_counter()
         marks = {}
+        import last_matning
+        last = last_matning.Last()  # grafikkort, processor och andra processer under svaret (analys_lagg.py)
         paket = []  # per av-paket: när ljudet kom från rösten, ansiktets tid, när det skickades och hur länge det tog
 
         def emit(obj):
@@ -777,9 +779,10 @@ class Handler(BaseHTTPRequestHandler):
                 w.join()
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()}})
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
-            rt_logg({"typ": "svar", "start": time.time() - (time.perf_counter() - t0), "fran": self.client_address[0],
-                     "text": text[:80], "marks": {k: round(v, 3) for k, v in marks.items()},
-                     "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket})
+            rad = {"typ": "svar", "start": time.time() - (time.perf_counter() - t0), "fran": self.client_address[0],
+                   "text": text[:80], "marks": {k: round(v, 3) for k, v in marks.items()},
+                   "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket}
+            last.stoppa(lambda r, rad=rad: rt_logg({**rad, "last": r}))
             if not test:
                 hittills_senare(twin, lock)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
@@ -790,6 +793,7 @@ class Handler(BaseHTTPRequestHandler):
             text_q.put(None)
             emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
         finally:
+            last.klar.set()  # avbrutet svar: mättråden ska inte gå kvar
             with RT_AKTIVA_LAS:
                 RT_AKTIVA[0] -= 1
 

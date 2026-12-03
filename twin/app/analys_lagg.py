@@ -47,7 +47,7 @@ def para(svar: list[dict], diag: list[dict]) -> list[tuple[dict, dict | None]]:
 
 def analysera(s: dict, d: dict | None, bakgrund: list[dict]) -> dict:
     pk = s["paket"]
-    res = {"stopp": [], "orsaker": {}}
+    res = {"stopp": [], "orsaker": {}, "bakgrund": []}
     if not pk:
         return res
     ljud = sum(p["ljud_s"] for p in pk)
@@ -132,12 +132,20 @@ def main():
         tid = datetime.fromtimestamp(s["start"]).strftime("%H:%M:%S")
         m = s["marks"]
         print(f"\n{tid}  {s['fran']}  \"{s['text']}\"")
+        if not s["paket"]:
+            print("  inget ljud eller bild kom ut (ansiktet eller rösten svarade inte, se serverloggen)")
         print(f"  första ljud+bild {m.get('first_av', 0):.2f} s, klart {s['klart']:.1f} s för {r.get('ljud_s', 0):.1f} s tal"
               f" | röst {r.get('rost_rtf', 0):.2f}x, ansikte {r.get('face_rtf', 0):.2f}x realtid (under 1 = hinner)"
               f" | kräver {r.get('mbit_s', 0):.0f} Mbit/s, bild {s.get('jpeg') or 'full storlek'}")
         print(f"  servern senast {r.get('prod_sen_max', 0):+.2f} s, skicka max {r.get('skick_ms_max', 0)} ms"
               + (f", nätet senast {r['nat_sen_max']:+.2f} s" if r.get("nat_sen_max") is not None else "")
               + (f" | bakgrund: {', '.join(r['bakgrund'])}" if r["bakgrund"] else ""))
+        if (L := s.get("last")):
+            andra = ", ".join(f"{n} {c:.0f} s" for n, _, c in L["andra"]) or "inga"
+            print(f"  datorn: grafikkort {L['gpu_snitt']} % i snitt (max {L['gpu_max']}), grafikminne {L['vram_max_mb'] / 1024:.1f} GB,"
+                  f" processor {L['cpu_proc']} % | andra processer (CPU-sekunder på {L['sek']:.0f} s): {andra}")
+            if L["andra"] and L["andra"][0][2] > 0.3 * L["sek"]:
+                print(f"  ! {L['andra'][0][0]} (pid {L['andra'][0][1]}) drog mycket under svaret: kan vara en annan agent eller ett test")
         if not d:
             print("  (ingen mätning från webbläsaren hittad)")
         elif not d.get("ankomst"):
