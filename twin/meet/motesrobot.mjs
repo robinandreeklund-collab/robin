@@ -8,6 +8,7 @@
 // kanal=meet (inga verktyg) -> ljud och bilder tillbaka in i sidan. Kräver webbappen (8790) med ansikte och röst.
 // Bara Node 24 (inbyggd WebSocket och fetch) och Chrome; inga paket.
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +40,10 @@ const chrome = spawn(CHROME, [
   '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--window-size=1280,860',
   'about:blank'], { stdio: 'ignore' });
 chrome.on('exit', () => { logg('Chrome stängdes'); process.exit(0); });
-process.on('SIGINT', () => { chrome.kill(); process.exit(0); });
+// Hela Chrome-trädet: barnprocesserna låg annars kvar och tog profilen, så nästa start lämnade över och stängdes direkt
+const stangChrome = () => { try { spawn('taskkill', ['/F', '/T', '/PID', String(chrome.pid)], { stdio: 'ignore' }); } catch { /* redan stängd */ } };
+process.on('SIGINT', () => { stangChrome(); setTimeout(() => process.exit(0), 500); });
+process.on('SIGTERM', () => { stangChrome(); setTimeout(() => process.exit(0), 500); });
 
 let mal = null;
 for (let i = 0; i < 60 && !mal; i++) {
@@ -151,9 +155,12 @@ async function svara(text) {
 // ---------------- gå med i mötet ----------------
 const GA_MED = `(() => {
   const knapp = (re) => [...document.querySelectorAll('button, [role=button]')].find((b) => re.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
+  if (/Asking to be let in|ber om att få komma in|waiting for someone|Someone will let you in|Please wait until/i.test(document.body.innerText)) return 'vantar';
   if (knapp(/^(Leave call|Lämna samtalet)/i) || document.querySelector('[aria-label^="Leave call"], [data-tvilling-test="i-mote"]')) return 'i-mote';
   if (/You can't join|denied your request|Någon i samtalet nekade/i.test(document.body.innerText)) return 'nekad';
   const stang = knapp(/^(Got it|Dismiss|OK|Förstått)$/i); if (stang) stang.click();
+  const gast = knapp(/^(Continue as guest|Fortsätt som gäst)/i);  // Meet 2026: gästvalet först, namnfältet efter
+  if (gast && !document.querySelector('input[type=text]')) { gast.click(); return 'gast'; }
   const namn = document.querySelector('input[aria-label="Your name"], input[placeholder="Your name"], input[type=text]');
   if (namn && !namn.value) {
     const satt = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -174,13 +181,26 @@ logg(`${bilder.length} tomgångsbilder i sidan`);
 let lage = '', forra = '';
 for (let i = 0; i < 600 && lage !== 'i-mote'; i++) {
   lage = await kor(GA_MED).catch(() => 'laddar');
-  if (lage !== forra) { logg('mötet:', { namn: 'skrev namnet', 'bad-om': 'bad om att få gå med', vantar: 'väntar på att bli insläppt', 'i-mote': 'inne i mötet', nekad: 'nekad', laddar: 'laddar' }[lage] || lage); forra = lage; }
+  if (lage !== forra) { logg('mötet:', { gast: 'valde gäst', namn: 'skrev namnet', 'bad-om': 'bad om att få gå med', vantar: 'väntar på att bli insläppt', 'i-mote': 'inne i mötet', nekad: 'nekad', laddar: 'laddar' }[lage] || lage); forra = lage; }
   if (lage === 'nekad') { chrome.kill(); process.exit(1); }
   await vila(1000);
 }
 if (lage !== 'i-mote') { logg('Kom inte in i mötet på 10 minuter'); chrome.kill(); process.exit(1); }
 await kor('__tvilling.lyssna(true)');
 logg(`lyssnar (pratar med "${VEM}"). Stäng Chrome eller tryck Ctrl+C för att avsluta.`);
+
+// Styrport (bara 127.0.0.1): POST /fraga med en text = som om någon i mötet sa den (test, eller "säg hej" i demon).
+const STYR = Number(flagga('styr', '8785'));
+createServer((req, res) => {
+  if (req.method !== 'POST' || req.url !== '/fraga') { res.writeHead(404); return res.end(); }
+  const d = []; req.on('data', (c) => d.push(c));
+  req.on('end', () => {
+    const text = Buffer.concat(d).toString('utf8').trim();
+    if (!text || tur) { res.writeHead(409); return res.end(tur ? 'pratar redan' : 'tom'); }
+    sid = randomUUID(); svara(text).catch((e) => { logg('svar:', e.message); slappTur(); });
+    res.end('ok');
+  });
+}).listen(STYR, '127.0.0.1', () => logg(`styrport: POST http://127.0.0.1:${STYR}/fraga`));
 setInterval(async () => {
   const st = await kor('__tvilling.status()').catch(() => null);
   if (st && !st.ljudspar && !tur) logg('obs: inget mötesljud kopplat än (ingen annan i mötet?)');

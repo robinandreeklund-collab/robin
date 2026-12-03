@@ -21,6 +21,11 @@ Meet-sidan i en egen Chrome  <- sida.js (injicerad före Meets kod)
 4. En egen Chrome öppnas, skriver namnet och ber om att få gå med. Klicka **Admit / Släpp in** i mötet.
 5. Prata. Avsluta med Ctrl+C eller genom att stänga Chrome-fönstret.
 
+Styrport (bara på datorn): `POST http://127.0.0.1:8785/fraga` med en text gör som om någon i mötet sa den, till exempel för att låta honom hälsa först:
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:8785/fraga -Body 'Hälsa på alla i mötet' -ContentType 'text/plain; charset=utf-8'
+```
+
 ## Vad som gäller
 - Ingen inloggning: roboten är gäst och har en egen Chrome-profil (`brain/data/meet_chrome`, gitignorerad).
 - Kanalen är begränsad som WhatsApp: inga verktyg (hemmet, listor, påminnelser, minnen) och inget privat.
@@ -34,3 +39,5 @@ node twin\meet\test_mote.mjs "Hej Robin! Vad har ni gjort i helgen?"
 En lokal sida gör som Meet (getUserMedia och två WebRTC-anslutningar). "Systern" ställer frågan med VoxCPM-rösten,
 och sidan spelar in det hon skulle se och höra (webm i %TEMP%). 2026-12-03: frågan hördes rätt, svaret började efter
 1,3 s, bild och röst kom fram.
+
+Riktigt Meet 2026-12-03: gästanslutningen fungerar (Meet visar numera "Continue as guest" före namnfältet), värden släppte in, ansiktet syntes och Meet visade talarikonen när han svarade på en fråga via styrporten. Inte testat än: en riktig persons röst i mötet.
