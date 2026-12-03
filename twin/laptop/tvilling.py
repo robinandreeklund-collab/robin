@@ -1,7 +1,7 @@
 """Prata med tvillingen från laptopen: kamera och mikrofon på laptopen, all beräkning på RTX 5090-datorn.
 
-  python tvilling.py                    (5090-datorn på 192.168.50.171)
-  python tvilling.py 192.168.50.171     (annan adress)
+  python tvilling.py                    (5090-datorn på 192.168.50.170)
+  python tvilling.py 192.168.50.170     (annan adress)
   python tvilling.py --vem ellie        (som ett av barnen)
 
 Skriptet lyssnar på localhost:8790 och skickar all trafik vidare till 5090-datorn. Webbläsare tillåter bara
@@ -28,7 +28,7 @@ async def pipe(reader, writer):
 
 async def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("host", nargs="?", default="192.168.50.171", help="RTX 5090-datorns adress i nätverket")
+    ap.add_argument("host", nargs="?", default="192.168.50.170", help="RTX 5090-datorns adress i nätverket")
     ap.add_argument("--vem", default="robin")
     args = ap.parse_args()
 
