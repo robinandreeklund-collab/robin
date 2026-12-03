@@ -88,32 +88,81 @@ def relativ(iso: str, nu: datetime | None = None) -> str:
     return f"för {round(d / 365)} år sedan" if d >= 548 else "för ett år sedan"
 
 
-FODD = re.compile(r"\b([A-ZÅÄÖ][a-zåäöé]+)\b[^.\n]{0,60}?föd(?:d|des|ds|elsedag)\b[^.\n]{0,12}?"
-                  r"(?:(\d{1,2})(?::e|:a)?\s+(" + "|".join(MANADER) + r")(?:\s+(\d{4}))?|(?:år\s+)?(\d{4}))")
-INTE_NAMN = {"hon", "han", "jag", "vi", "den", "det", "min", "mitt", "hennes", "hans", "när", "innan", "robin anger",
-             "anger", "säger", "berättar", "nämner"}
+_MAN = "|".join(MANADER)
+_DATUM = re.compile(r"\b(\d{1,2})(?::e|:a)?\s+(" + _MAN + r")\b(?:\s+(\d{4}))?")
+_ISO = re.compile(r"\b(19\d\d|20\d\d)-(\d\d)-(\d\d)\b")
+_FODD_AR = re.compile(r"\bföd(?:d|des)\b(?:\s+(?:år|den|\d{1,2}\s+(?:" + _MAN + r")))?\s+(19\d\d|20\d\d)\b", re.I)
+_FYLLER_N = re.compile(r"\bfyller\s+(\d{1,3})\s+år\s+den\s+\d{1,2}\s+(?:" + _MAN + r")\s+(\d{4})\b")
+_FYLLDE_N = re.compile(r"\bfyllde\s+(\d{1,3})\s+år\b(?:\s+den\s+\d{1,2}\s+(?:" + _MAN + r"))?\s+(\d{4})\b")
+_BURSDAG = re.compile(r"\b(fyller år|fyller \d{1,3} år|fyllde \d{1,3} år|har födelsedag|född|föddes)\b", re.I)
+INTE_NAMN = {"hon", "han", "jag", "vi", "den", "det", "min", "mitt", "hennes", "hans", "när", "innan", "pappa", "mamma",
+             "familjen", "tvillingen", "tvillingens", "digitala", "född", "bor", "gift", "i", "på", "som", "de", "dom"}
+_PRONOMEN = re.compile(r"^\s*(hon|han)\b", re.I)
 
 
-def fodelsedagar(texts: list[str]) -> dict[str, tuple[int | None, int | None, int | None]]:
-    """Namn -> (dag, månad, år) ur texter som 'Ellie föddes den 25 oktober 2018' eller 'Elton föddes år 2016'.
-    Hela datum vinner över bara år."""
-    out = {}
-    for t in texts:
-        for m in FODD.finditer(t):
-            # namnet närmast före "föd...": "Robin anger att Ellie föddes" -> Ellie
-            names = [n for n in re.findall(r"\b[A-ZÅÄÖ][a-zåäöé]+\b", t[max(0, m.start() - 1):m.end()])
-                     if n.lower() not in INTE_NAMN and n.lower() not in MANADER]
-            if not names:
-                continue
-            name = names[-1] if m.group(1).lower() in INTE_NAMN or len(names) > 1 else m.group(1)
-            if m.group(2):
-                val = (int(m.group(2)), MANADER.index(m.group(3).lower()) + 1, int(m.group(4)) if m.group(4) else None)
-            else:
-                val = (None, None, int(m.group(5)))
-            old = out.get(name)
-            if old is None or (old[0] is None and val[0] is not None):
-                out[name] = val if not (old and val[2] is None) else (val[0], val[1], old[2])
-    return out
+def fodelsedagar(texts: list[str], namn: set[str] | None = None) -> dict[str, tuple[int | None, int | None, int | None]]:
+    """Namn -> (dag, månad, födelseår) ur minnen som 'Ellie fyller år den 25 oktober (född 2018)', 'Elton Fröjd föddes
+    år 2016-07-22', 'Ellie fyller 9 år den 25 oktober 2027', 'Evelina fyller år den 4 juli och fyllde 37 år 2026',
+    'Robin och Rasmus fyller år den 4 januari'. namn: kända personer (entiteterna); då räknas bara de, så att ord som
+    'Tvillingens' eller efternamnet 'Fröjd' aldrig blir personer. Personen är den som står närmast före uppgiften;
+    'Hon/Han' i början av en mening syftar på föregående menings person."""
+    out: dict[str, list] = {}
+    kanda = {n for n in (namn or set()) if n.lower() not in INTE_NAMN}
+
+    def personer(sats: str) -> list[tuple[int, str]]:
+        if kanda:
+            return sorted((m.start(), n) for n in kanda for m in re.finditer(rf"\b{re.escape(n)}\b", sats))
+        return [(m.start(), m.group()) for m in re.finditer(r"\b[A-ZÅÄÖ][a-zåäöé]+\b", sats)
+                if m.group().lower() not in INTE_NAMN and m.group().lower() not in MANADER]
+
+    def satt(n, dag=None, man=None, ar=None):
+        v = out.setdefault(n, [None, None, None])
+        if dag and not v[0]:
+            v[0], v[1] = dag, man
+        if ar and not v[2]:
+            v[2] = ar
+
+    for text in texts:
+        for rad in text.splitlines():
+            forra = None
+            for sats in re.split(r"(?<=[.;!?])\s+", rad):
+                ps = personer(sats)
+                if not ps and _PRONOMEN.match(sats) and forra:
+                    ps = [(0, forra)]
+                if not ps and forra and _BURSDAG.search(sats):  # "Född 4 januari 1988" efter "Robin Fröjd."
+                    ps = [(0, forra)]
+                if not ps:
+                    continue
+                forra = ps[0][1]
+
+                def nara(pos):  # personen närmast före pos ("Marie (som fyllde 40 år 2026)" -> Marie)
+                    fore = [n for p, n in ps if p <= pos]
+                    return fore[-1] if fore else ps[0][1]
+                if not _BURSDAG.search(sats):
+                    continue
+                for m in _ISO.finditer(sats):
+                    satt(nara(m.start()), int(m.group(3)), int(m.group(2)), int(m.group(1)))
+                for m in _DATUM.finditer(sats):
+                    fore = sats[max(0, m.start() - 40):m.start()]
+                    if not re.search(r"fyller år den|fyller \d{1,3} år den|fyllde \d{1,3} år den|födelsedag|född|föddes",
+                                     fore, re.I):
+                        continue  # "firade med kalas den 22 augusti" är inte födelsedagen
+                    man = MANADER.index(m.group(2).lower()) + 1
+                    vem = [n for p, n in ps if p <= m.start()]
+                    # "Robin och Rasmus fyller år den 4 januari": båda
+                    grupp = re.search(r"(\w+) och (\w+) fyller år", sats)
+                    mottagare = [grupp.group(1), grupp.group(2)] if grupp and {grupp.group(1), grupp.group(2)} <= \
+                        {n for _, n in ps} else [vem[-1] if vem else ps[0][1]]
+                    for n in mottagare:
+                        ar = int(m.group(3)) if m.group(3) and re.search(r"född|föddes", fore, re.I) else None
+                        satt(n, int(m.group(1)), man, ar)
+                for m in _FODD_AR.finditer(sats):
+                    satt(nara(m.start()), ar=int(m.group(1)))
+                for m in _FYLLER_N.finditer(sats):
+                    satt(nara(m.start()), ar=int(m.group(2)) - int(m.group(1)))
+                for m in _FYLLDE_N.finditer(sats):
+                    satt(nara(m.start()), ar=int(m.group(2)) - int(m.group(1)))
+    return {n: tuple(v) for n, v in out.items() if v[0] or v[2]}
 
 
 def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) -> str:
@@ -141,10 +190,16 @@ def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) 
     if con is not None or extra:
         try:
             texts = list(extra or [])
+            namn = None
             if con is not None:
-                texts += [r[0] for r in con.execute("SELECT text FROM minnen WHERE text LIKE '%föd%'")]
+                texts += [r[0] for r in con.execute("SELECT text FROM minnen WHERE giltig_till IS NULL AND "
+                                                    "(text LIKE '%föd%' OR text LIKE '%fyller%' OR text LIKE '%fyllde%')")]
+                try:
+                    namn = {r[0] for r in con.execute("SELECT namn FROM entiteter WHERE typ = 'person'")} | {"Aina"}
+                except Exception:
+                    namn = None
             fd = []
-            for name, (dag, man, ar) in fodelsedagar(texts).items():
+            for name, (dag, man, ar) in fodelsedagar(texts, namn).items():
                 if dag is None:  # bara födelseåret
                     fd.append((999, f"{name} är ungefär {idag.year - ar} år (född {ar})"))
                     continue
@@ -153,12 +208,14 @@ def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) 
                     nasta = date(idag.year + 1, man, dag)
                 n = (nasta - idag).days
                 if ar:
-                    fd.append((n, f"{name} är {nasta.year - ar - (1 if n else 0)} år, fyller {nasta.year - ar} "
-                                  f"den {dag} {MANADER[man - 1]} ({om_dagar(n)})"))
+                    nar = "i år" if nasta.year == idag.year else "nästa år"
+                    fd.append((n, f"{name} är {nasta.year - ar - (1 if n else 0)} år och fyller {nasta.year - ar} "
+                                  f"den {dag} {MANADER[man - 1]} {nar}, {nasta.year} ({om_dagar(n)})"))
                 else:
-                    fd.append((n, f"{name} har födelsedag {dag} {MANADER[man - 1]} ({om_dagar(n)})"))
-            if fd:
-                rader.append("Familjen: " + "; ".join(t for _, t in sorted(fd)) + ".")
+                    nar = "i år" if nasta.year == idag.year else "nästa år"
+                    fd.append((n, f"{name} har födelsedag {dag} {MANADER[man - 1]} ({nar}, {om_dagar(n)})"))
+            if fd:  # färdigräknat: modellen räknade fel på ålder och dagar kvar
+                rader.append("Födelsedagar (uträknade, lita på dem): " + "; ".join(t for _, t in sorted(fd)) + ".")
         except Exception as e:
             print("tid:", e, flush=True)
     return "\n".join(rader)

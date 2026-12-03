@@ -6,6 +6,7 @@ minne om någon annan. Kontrollerar att inget ändras före ett ja, och att det 
   brain\\.venv\\Scripts\\python.exe brain\\test_minnesandring.py
 """
 import os
+import re
 import shutil
 import sys
 import sqlite3
@@ -61,10 +62,13 @@ def main():
         twin.memory.add(gammalt, "familj", "robin")
     t = samtal("robin", ["Du minns fel, Elton spelar inte fotboll längre. Han spelar innebandy på tisdagar nu.",
                          "Ja, gör det."], lagg)
-    old = finns(t, gammalt)
+    # minnet har flera fotbollsminnen om Elton (lördagsträningen, matcherna i Ulvåker, testets eget): något av dem
+    # ska vara stängt och ersatt
+    old = [(r["id"], r["text"]) for r in t.con.execute(
+        "SELECT id, text FROM minnen WHERE text LIKE '%Elton%fotboll%' AND giltig_till IS NOT NULL")]
     nya = t.con.execute("SELECT text FROM minnen WHERE text LIKE '%innebandy%' AND giltig_till IS NULL").fetchall()
-    print("gamla:", old, "nya:", [r["text"] for r in nya])
-    if not old or old[0][1] is None or not nya:
+    print("stängda:", old, "nya:", [r["text"] for r in nya])
+    if not old or not nya or any(re.match(r"Robin (minns|vet|säger)", r["text"]) for r in nya):
         print("FEL: ändringen genomfördes inte rätt")
         fel += 1
 

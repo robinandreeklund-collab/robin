@@ -393,6 +393,11 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 st = intervju.status(twin.con)
             return self._send(200, json.dumps(st, ensure_ascii=False).encode("utf-8"), "application/json")
+        if p in ("/halsa", "/api/halsa"):  # läget för alla tjänster (start_tvillingen.ps1 startar dem)
+            h = halsa()
+            if p == "/api/halsa":
+                return self._send(200, json.dumps(h, ensure_ascii=False).encode("utf-8"), "application/json")
+            return self._send(200, halsa_html(h).encode("utf-8"), "text/html; charset=utf-8")
         if p == "/api/status":
             return self._send(200, json.dumps({"stt": EARS.model is not None}).encode(), "application/json")
         if p == "/inspelning":  # inspelningsläget för mobilen (inspelning.py)
@@ -887,6 +892,81 @@ class DualServer(ThreadingHTTPServer):
                     pass
                 return
         super().finish_request(request, client_address)
+
+
+HALSA_TJANSTER = [("LM Studio (hjärnan)", "http://127.0.0.1:1234/api/v0/models"),
+                  ("Reranker (minnet)", "http://127.0.0.1:8799/"),
+                  ("Igenkänning (ansikte/röst)", VOICE_URL + "/"),
+                  ("Rösten (TTS)", TTS_URL + "/"),
+                  ("Ansiktet (Avatar Forcing)", FACE_URL + "/"),
+                  ("Home Assistant", "http://127.0.0.1:8123/")]
+
+
+def halsa() -> dict:
+    """Svarar tjänsterna? En kort GET per tjänst (parallellt, 1,5 s timeout); alla HTTP-svar räknas som uppe."""
+    import urllib.error
+
+    def kolla(namn, url):
+        t = time.perf_counter()
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as r:
+                body = r.read(200000)
+            ok, extra = True, ""
+            if "1234" in url:
+                try:
+                    laddade = [m["id"] for m in json.loads(body).get("data", []) if m.get("state") == "loaded"]
+                    saknas = [m for m in ("robin-hjarna", "robin-minne") if m not in laddade]
+                    extra = ("laddade: " + ", ".join(laddade)) + (f" (saknas: {', '.join(saknas)})" if saknas else "")
+                    ok = not saknas
+                except ValueError:
+                    pass
+        except urllib.error.HTTPError:
+            ok, extra = True, ""
+        except Exception as e:  # noqa: BLE001
+            ok, extra = False, type(e).__name__
+        return {"namn": namn, "url": url.split("/api/")[0].rstrip("/"), "uppe": ok,
+                "ms": round((time.perf_counter() - t) * 1000), "info": extra}
+    res = [None] * len(HALSA_TJANSTER)
+    tr = [threading.Thread(target=lambda i=i, n=n, u=u: res.__setitem__(i, kolla(n, u)), daemon=True)
+          for i, (n, u) in enumerate(HALSA_TJANSTER)]
+    [t.start() for t in tr]
+    [t.join(3) for t in tr]
+    minne = {}
+    try:
+        twin, lock = twin_for("robin")
+        if lock.acquire(timeout=1):
+            try:
+                c = twin.con
+                minne = {"minnen": c.execute("SELECT COUNT(*) FROM minnen WHERE giltig_till IS NULL").fetchone()[0],
+                         "livslogg_veckor": c.execute("SELECT COUNT(*) FROM livslogg").fetchone()[0],
+                         "personer": c.execute("SELECT COUNT(*) FROM entiteter WHERE typ = 'person'").fetchone()[0]}
+            finally:
+                lock.release()
+    except Exception as e:  # noqa: BLE001
+        minne = {"fel": str(e)}
+    return {"tid": time.strftime("%Y-%m-%d %H:%M:%S"), "tjanster": [r for r in res if r], "minne": minne,
+            "stt_laddad": EARS.model is not None}
+
+
+def halsa_html(h: dict) -> str:
+    import html as _h
+    rader = "".join(
+        f"<tr><td>{'🟢' if r['uppe'] else '🔴'}</td><td>{_h.escape(r['namn'])}</td><td>{_h.escape(r['url'])}</td>"
+        f"<td>{r['ms']} ms</td><td>{_h.escape(r['info'])}</td></tr>" for r in h["tjanster"])
+    m = h.get("minne", {})
+    alla = all(r["uppe"] for r in h["tjanster"])
+    return f"""<!doctype html><html lang="sv"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tvillingen – läget</title>
+<style>body{{font:15px system-ui,sans-serif;margin:2rem;max-width:56rem;color:#222}}h1{{font-size:1.4rem}}
+table{{border-collapse:collapse;width:100%}}td,th{{padding:.45rem .6rem;border-bottom:1px solid #ddd;text-align:left}}
+.sum{{font-size:1.1rem;margin:1rem 0}}small{{color:#777}}</style></head><body>
+<h1>Tvillingen – läget</h1>
+<div class="sum">{'Allt är uppe.' if alla else 'Något är nere: kör <code>start_tvillingen.ps1</code>.'}</div>
+<table><tr><th></th><th>Tjänst</th><th>Adress</th><th>Svar</th><th>Info</th></tr>{rader}
+<tr><td>{'🟢' if h['stt_laddad'] else '🟡'}</td><td>Taligenkänning (Whisper i appen)</td><td></td><td></td>
+<td>{'laddad' if h['stt_laddad'] else 'laddas'}</td></tr></table>
+<p>Minnet: {m.get('minnen', '?')} minnen, {m.get('livslogg_veckor', '?')} veckor livslogg, {m.get('personer', '?')} personer.</p>
+<small>Uppdaterad {h['tid']} (laddas om var tionde sekund).</small></body></html>"""
 
 
 def _forvarm_loop():

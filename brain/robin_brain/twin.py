@@ -45,6 +45,7 @@ ACTION_WORDS = re.compile(  # orden måste börja vid en ordgräns ("rätta" tr�
 
 
 TAG = re.compile(r"<[^>]{0,80}>")
+LEKORD = re.compile(r"(saga|sagan|sagor|berättelse|hitta på|låtsas|leka?|gåta|gåtor|skämt|vits|dikt|sjung|rim|fantasi|påhitt)\b", re.I)
 
 # Mot upprepningar ("Ellie är en go tjej ..." samma mening tre gånger): llama.cpp:s straff för upprepade ord.
 SAMPLING = {"repeat_penalty": config.REPEAT_PENALTY}
@@ -93,7 +94,8 @@ class Repeats:
         while (m := SENTENCE.match(ready)) and m.group(2):  # hel mening: skiljetecken följt av mellanslag
             s = m.group(1)
             ready, self.buf = ready[m.end():], self.buf[m.end():]
-            if _engelska(s):  # tvillingen pratar bara svenska (blindtestet: ett helt svar på engelska)
+            s = " ".join(EMOJI.sub(" ", TAG.sub(" ", s)).split())  # lösa taggar ("</rorelse>") och emojis läses aldrig upp
+            if not s or _engelska(s) or _meta(s):  # tvillingen pratar bara svenska (blindtestet: ett helt svar på engelska)
                 continue
             s = self._lead(s)
             if s and not self._repeat(s):
@@ -150,6 +152,22 @@ def _engelska(s: str) -> bool:
     ord_ = re.findall(r"[A-Za-zÅÄÖåäö']+", s)
     eng = len(ENG.findall(s))
     return len(ord_) >= 5 and eng >= 4 and eng / len(ord_) >= 0.4
+
+
+# Modellens eget resonemang som ibland kommer som text ("På torsdagsmorgon, 7:04. Frågan: ... Jag svarar kort och
+# rakt", "Ellie frågar om ... I bakgrunden står det att ..."): sådana meningar läses aldrig upp.
+META = re.compile(
+    r"^\s*(?:frågan|användaren|personen|lyssnaren)\s*(?::|är|gäller|handlar)|"
+    r"\b(?:i|enligt|från) (?:<?bakgrund(?:en)?>?|underlaget|minnena|anteckningarna)\b|"
+    r"\b(?:står det|står i <?bakgrund)|"
+    r"\bjag (?:svarar|håller det|ska svara|bör svara|kan också nämna|kan nämna att)\b|"
+    r"^\s*(?:robin|ellie|elton|tula|evelina|han|hon) (?:frågar|undrar|vill veta) (?:om )?(?:vad|när|var|varför|hur|vilk)|"
+    r"^\s*på \w+(?:morgon|morgonen|kväll|kvällen|eftermiddag|förmiddag),? \d{1,2}[:.]\d{2}\b", re.I)
+EMOJI = re.compile("[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F000-\U0001F2FF️‍]+")
+
+
+def _meta(s: str) -> bool:
+    return bool(META.search(s))
 LEAK_OPEN = re.compile(r"<(tool_response|tool_call|tool_code|bakgrund|think)>|<function=|\[(?![^\]\n]*\])|"
                        r"\{\s*\"(?![^{}]*\})|"
                        r"<\s*rorelse\b(?![^<]*(?:</\s*rorelse\s*>|/?>))")
@@ -306,6 +324,13 @@ class Twin:
         self.last_prep_ms: float | None = None  # hur lång tid minnet tog före senaste svaret (hamtning.py)
         self.last_underlag = None
 
+    def _slakt_barn(self) -> str:
+        """Släktorden sett från barnet (data/slakt_barn.md, privat): 'mammas mamma' blev annars gammelmormor."""
+        try:
+            return " " + (config.DATA / "slakt_barn.md").read_text(encoding="utf-8").strip().replace("\n", " ")
+        except OSError:
+            return ""
+
     def _system_prompt(self) -> str:
         """Den fasta delen (persona, vem, regler). Den ändras inte mellan replikerna, så att LM Studio kan
         återanvända sin cache för den och historiken. Det som ändras (tid, minnen, intervjuläget) står i _context."""
@@ -325,9 +350,13 @@ class Twin:
                "förälder, anpassa språket efter barnet, och uppmuntra barnet att berätta saker för riktiga pappa också. "
                "Frågar barnet om något om pappa eller familjen som du inte vet (till exempel hälsa, vanor eller vuxensaker): "
                "hitta inte på, säg vänligt att det kan barnet fråga riktiga pappa om. "
+               "Vuxensaker (terapi, sjukdom, pengar, bråk, hur mamma och pappa har det, snus, inbrott): bekräfta "
+               "eller förneka ingenting, hitta aldrig på något och säg bara snällt att det kan barnet prata med "
+               "pappa eller mamma om. "
                "Ber barnet om lov (sova över, åka någonstans, köpa något, mer skärmtid): säg inte nej på reflex och "
                "hitta inte på planer. Fråga nyfiket vad det gäller (vem, när, hur) och säg att du och mamma bestämmer "
-               "det tillsammans, eller att barnet kan fråga riktiga pappa eller mamma."))
+               "det tillsammans, eller att barnet kan fråga riktiga pappa eller mamma."
+               + self._slakt_barn()))
         return (
             f"{self.persona}\n\n"
             + profil.prompt_section(self.con) + "\n"   # "vem jag är", byggd av minnet (profil.py)
@@ -354,6 +383,13 @@ class Twin:
             "påhitt, gå med på låtsaslekar och bygg vidare på barnens idéer, föreslå roliga saker att göra. I lek, "
             "sagor och låtsas får du hitta på fritt. Om verkliga saker (vad som har hänt, vad du har gjort, vad ni "
             "har pratat om, fakta om familjen) hittar du aldrig på: vet du inte, säg det.\n"
+            "- Om verkliga saker säger du bara det som står i <bakgrund>. Lägg inte till egna detaljer (platser, "
+            "färger, år, namn, vem som gjorde vad) och gissa inte, inte heller som 'mest troligt'. Saknas svaret: "
+            "säg kort att du inte vet och sluta där, utan att fylla ut med annat.\n"
+            "- Blanda inte ihop personer: ett minne om någon annans jobb, fru eller barn gäller inte den som frågan "
+            "handlar om.\n"
+            "- Bygger frågan på något som inte stämmer med det du vet (fel stad, fel land, fel sport, fel person, "
+            "något ni inte har): säg rakt vad som är rätt, utan att spela med och utan att säga 'kanske'.\n"
             "- Ber någon om en saga eller en berättelse: berätta den direkt, med början, äventyr och ett fint slut "
             "(6-10 meningar), hitta på fritt och använd gärna barnets idéer. Fråga inte först hur den ska vara.\n"
             "- Vad som händer just nu (var du är, vad barnen gör, vad ni ska äta, om någon sover) vet du bara om det "
@@ -428,6 +464,7 @@ class Twin:
                + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else "")
             + (FAKTA_PAMINNELSE if "?" in (getattr(self, "_senaste_fraga", "") or "") else "")
             + self._sjalv_rad()
+            + self._slakt_rad()
             + self._profil_rad()
             + self._stamning_rad()
             + self._krock_fraga()
@@ -454,7 +491,9 @@ class Twin:
         return out
 
     def _log(self, role: str, text: str, messages: list[dict] | None = None):
-        self._senast = {**getattr(self, "_senast", {}), role: text}  # förra repliken (för "ändra det")
+        self._senast = {**getattr(self, "_senast", {}), role: text}  # förra repliken (för "ändra det", följdfrågor)
+        import time as _t
+        self._senast_t = _t.time()
         if not self.save:
             return
         self.con.execute("INSERT INTO samtal (person, roll, text, tid, meddelanden) VALUES (?, ?, ?, ?, ?)",
@@ -480,6 +519,26 @@ class Twin:
             return ("\n".join(rader[:3]) + "\n") if rader else ""
         except Exception:
             return ""
+
+    def _slakt_rad(self) -> str:
+        """Barn som säger 'mammas mamma', 'farmor', 'moster': vem det är, uttryckligen för just den här frågan
+        (data/slakt_barn.json, privat). Utan raden svarade 27B ibland gammelmormor på 'mammas mamma'."""
+        if self.listener.lower() not in BARNEN:
+            return ""
+        try:
+            tabell = json.loads((config.DATA / "slakt_barn.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        fraga = (getattr(self, "_senaste_fraga", "") or "").lower()
+        traff, tagna = [], set()
+        for ord_ in sorted(tabell, key=len, reverse=True):  # "mammas mamma" före "mamma"
+            if ord_ in tagna:
+                continue
+            if re.search(rf"(?<![a-zåäö]){re.escape(ord_)}(?![a-zåäö])", fraga):
+                traff.append(f"'{ord_}' = {tabell[ord_]}")
+                tagna |= {o for o in tabell if o in ord_}
+                fraga = fraga.replace(ord_, " ")
+        return ("Släktord i frågan (sett från barnet): " + "; ".join(traff) + ".\n") if traff else ""
 
     def _sjalv_rad(self) -> str:
         """om_mig.md när frågan gäller tvillingen själv, med siffrorna just nu."""
@@ -672,18 +731,27 @@ class Twin:
         if not pek and not vantar:
             return ""
         if pek:
+            # resten av repliken: står det nya redan där ("det stämmer inte, jag tycker ...")?
+            rest = re.sub(r"[,.!?]", " ", ANDRA_PEK.sub(" ", t))
+            rest = re.sub(r"(?<![a-zåäöé])(?:nej|men|riktigt|alltså|helt|eh|öh|okej|du|det|minnet)(?![a-zåäöé])", " ",
+                          rest, flags=re.I)
             senast = getattr(self, "_senast", {})
             fraga = " ".join(x for x in (senast.get("user", ""), senast.get("assistant", "")) if x)
+            # Inget förra svar att peka på ("Du minns fel, Elton spelar innebandy nu" som första replik): det nya
+            # påståendet hittar det gamla minnet. Modellen glömde annars ibland verktyget och sa bara "tack".
+            if len(rest.split()) >= 3 and (not fraga or not _t.time() - getattr(self, "_senast_t", 0) < 600):
+                # det gamla påståendet söks, inte det nya: "Elton spelar inte fotboll längre. Han spelar innebandy"
+                # -> "Elton spelar fotboll" (med "innebandy" med i sökningen vann handbollsminnet)
+                forsta = re.split(r"[.!?]\s+", ANDRA_PEK.sub(" ", t).strip(" ,.!?"), maxsplit=1)[0]
+                gammalt = re.sub(r"(?<![a-zåäöé])(?:inte|ej|längre|aldrig|mer|nu|du|men|nej)(?![a-zåäöé])", " ",
+                                 forsta.replace(",", " "), flags=re.I)
+                fraga = " ".join(gammalt.split()) if len(gammalt.split()) >= 2 else rest
             if not fraga:
                 return ""
             hits = self.memory.search(fraga, self.listener, self.is_owner, k=3, min_score=0.3)
             if not hits:
                 return ""
             vantar = {"vad": hits[0]["text"], "t": _t.time()}
-            # resten av repliken: står det nya redan där ("det stämmer inte, jag tycker ...")?
-            rest = re.sub(r"[,.!?]", " ", ANDRA_PEK.sub(" ", t))
-            rest = re.sub(r"(?<![a-zåäöé])(?:nej|men|riktigt|alltså|helt|eh|öh|okej|du|det|minnet)(?![a-zåäöé])", " ",
-                          rest, flags=re.I)
             if ANDRA_GLOM.search(t) and len(rest.split()) < 3:
                 return self._andra_foresla(vantar["vad"], "", on_tool)
             if len(rest.split()) < 4:
@@ -696,10 +764,12 @@ class Twin:
                         "Skriv om det personen säger till EN kort minnesmening i tredje person, med namn (personen är "
                         f"{self.listener.capitalize()}), som ersätter det gamla minnet. Behåll det som fortfarande "
                         "stämmer från det gamla (plats, vem, sammanhang) och skriv dagar som datum (\"söndag 6 "
-                        "december\"). Bara meningen, inget annat.",
+                        "december\"). Skriv själva faktumet, aldrig 'Robin minns/vet/säger att'. Bara meningen.",
                         f"Idag är {_dagens()}.\nGammalt minne: {vantar['vad']}\nPersonen säger nu: {t}",
                         temperature=0.1, max_tokens=80)
         nytt = nytt.strip().strip('"').split("\n")[0]
+        nytt = re.sub(r"^(Robin|Han|Hon) (minns|vet|säger|menar|tycker|berättar) att\s+", "", nytt)  # metameningar
+        nytt = nytt[:1].upper() + nytt[1:]
         return self._andra_foresla(vantar["vad"], nytt, on_tool) if nytt else ""
 
     def _andra_foresla(self, vad: str, nytt: str, on_tool) -> str:
@@ -781,7 +851,13 @@ class Twin:
             try:
                 # Egen anslutning per tråd: förhämtningen körs i en annan tråd än svaret, och en sqlite-anslutning får
                 # inte användas av två trådar samtidigt (gav sporadiska fel när någon pratade medan tvillingen svarade).
-                self.memory.embed_one(entiteter.correct(_tradens_con(), partial))
+                c = _tradens_con()
+                rattad = entiteter.correct(c, partial)
+                self.memory.embed_one(rattad)
+                from . import hamtning
+                sok = hamtning.sokfraga(rattad, hamtning.forra_replik(self), entiteter.mentions(c, rattad))
+                if sok != rattad:  # följdfråga: den sammanslagna sökfrågan också
+                    self.memory.embed_one(sok)
             except Exception:
                 pass
 
@@ -893,11 +969,15 @@ class Twin:
         # 27B tänkte 2-10 s innan verktygen (rörelser, listor, påminnelser) men anropade dem lika bra utan; bara
         # minnesändringar ("kom ihåg", "glöm", "ändra") missades utan tänkande. Så: tänk bara för dem.
         effort = (config.REASONING if (proactive or MINNE_ORD.search(text)) else "none")             if wants_action(text) and not look else config.REASONING_TALK
+        # Faktafrågor svaras med lägre temperatur (färre påhittade detaljer); lek, sagor och småprat behåller värmen
+        gate_nu = getattr(self.last_underlag, "gate", "ingen")
+        temp = (config.TEMPERATURE_FAKTA if gate_nu != "ingen" and not proactive and not LEKORD.search(text)
+                else config.TEMPERATURE)
         tools = tools_for(self.is_owner)
         for rnd in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, tools=tools,
-                temperature=config.TEMPERATURE, stream=True,
+                temperature=temp, stream=True,
                 max_tokens=900 if effort not in (None, "none") and rnd == 0 else 600,  # ett svar som fastnar i en
                 # upprepning fyllde annars hela kontexten (12k) och gav "Context size has been exceeded"
                 # efter ett verktygsanrop är det mest att svara med ord: inget tänkande
@@ -955,7 +1035,7 @@ class Twin:
             messages.append({"role": "user", "content": "(Svara nu kort med ord, som Robin. Inga verktyg.)"})
             try:
                 stream = self.client.chat.completions.create(
-                    model=config.CHAT_MODEL, messages=messages, temperature=config.TEMPERATURE, stream=True,
+                    model=config.CHAT_MODEL, messages=messages, temperature=temp, stream=True,
                     max_tokens=300, extra_body={"reasoning_effort": "none", **SAMPLING})
                 for chunk in stream:
                     if chunk.choices and chunk.choices[0].delta.content and (d := rep.feed(chunk.choices[0].delta.content)):

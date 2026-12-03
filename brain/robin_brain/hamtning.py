@@ -25,6 +25,27 @@ FORR = re.compile(r"\b(innan|förut|tidigare|förra|igår|i förrgår|sist|senas
                   r"i våras|i höstas|i vintras|då när|när vi|minns du|kommer du ihåg|vad hände|vad pratade|vad gjorde)\b", re.I)
 
 
+# Bara tydliga syftningsord: "det", "den", "då" finns i nästan varje fråga och drog annars med förra ämnet vid ämnesbyten.
+SYFTAR = re.compile(r"(han|hon|hen|hans|hennes|honom|henne|deras|där|dit|därifrån|dess)", re.I)
+PLATS = re.compile(r"(där|dit|därifrån|då)", re.I)
+
+
+def sokfraga(text: str, forra: str = "", ents: list | None = None) -> str:
+    """Sökfrågan för minnet. En följdfråga ('Vad heter hans kompisar?', 'Var sov ni natten innan?') säger inte vem
+    eller vad den gäller; det står i förra repliken. Med syftningsord, ett inledande 'och/men/eller' eller högst fyra
+    ord söks förra repliken + frågan, utom när frågan själv nämner en känd person (och inte syftar på en plats eller
+    tid). Mätt (minnessok/foljd.py): följdfrågor R@1 0,66 -> 0,81 och R@5 0,93 -> 0,95; ämnesbyten oförändrade."""
+    t = (text or "").strip()
+    f = (forra or "").strip()
+    if not f or not t:
+        return t
+    if not (SYFTAR.search(t) or re.match(r"(och|men|eller)", t, re.I) or len(t.split()) <= 4):
+        return t
+    if ents and not PLATS.search(t):
+        return t
+    return f"{f} {t}"
+
+
 @dataclass
 class Underlag:
     gate: str = "vanlig"
@@ -49,6 +70,12 @@ def gate(text: str) -> str:
     return "vanlig"
 
 
+def forra_replik(twin, max_s: float = 600) -> str:
+    """Personens förra replik i samtalet, om den kom inom tio minuter (annars är det ett nytt samtal)."""
+    sen = getattr(twin, "_senast", {}) or {}
+    return sen.get("user", "") if time.time() - getattr(twin, "_senast_t", 0) < max_s else ""
+
+
 def prepare(twin, text: str, proactive: bool = False) -> Underlag:
     t0 = time.perf_counter()
     u = Underlag(gate="ingen" if proactive else gate(text))
@@ -62,10 +89,11 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
     u.ents = entiteter.mentions(con, text)
     t = lap("entiteter", t)
     if u.gate != "ingen":
-        vec = mem.embed_one(text)  # en gång, delas av allt nedan (och cachad om förhämtningen redan gjort den)
+        sok = sokfraga(text, forra_replik(twin), u.ents)  # följdfrågor: förra repliken säger vem/vad det gäller
+        vec = mem.embed_one(sok)  # en gång, delas av allt nedan (och cachad om förhämtningen redan gjort den)
         t = lap("inbaddning", t)
         if u.gate == "om":
-            u.memories = mem.search(text, twin.listener, twin.is_owner, k=14, min_score=0.3, vec=vec, ents=u.ents,
+            u.memories = mem.search(sok, twin.listener, twin.is_owner, k=14, min_score=0.3, vec=vec, ents=u.ents,
                                     budget_chars=2400, track=True)
             if len(u.memories) < 8:  # "vad vet du om mig": fyll på med det säkraste
                 have = {m["id"] for m in u.memories}
@@ -74,7 +102,7 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
         else:
             # Tröskeln gäller den råa likheten: 0,46 sorterade bort "Robin cyklar istället för att springa" på
             # "Hur tränar jag nu för tiden?" (rå 0,44, men högst sammanvägt). Rankning + budget avgör i stället.
-            u.memories = mem.search(text, twin.listener, twin.is_owner, k=8,
+            u.memories = mem.search(sok, twin.listener, twin.is_owner, k=8,
                                     min_score=0.40, vec=vec, ents=u.ents, include_old=u.gate == "forr",
                                     budget_chars=2000 if u.gate == "forr" else 1600, track=True)
         t = lap("minnen", t)

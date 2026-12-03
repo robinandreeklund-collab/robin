@@ -307,10 +307,12 @@ class Memory:
                  + W["anvand"] * use + W["rattelse"] * corr + W["gammal"] * old)
         ok = (cos >= min_score) | (bm >= 0.6) | ((ent > 0) & (cos >= min_score - 0.1))
         ordning = [int(i) for i in np.argsort(-score) if ok[i]]
+        ce: dict[int, float] = {}
         if sortera and len(ordning) > 1:  # cross-encodern sorterar om de bästa (mätt: R@1 0,65 -> 0,72, ~15-25 ms)
             topp = ordning[:config.RERANK_N]
             p = rerank(query, [rows[i]["text"] for i in topp])
             if p is not None:
+                ce = {topp[j]: float(p[j]) for j in range(len(topp))}
                 ordning = [topp[j] for j in np.argsort(-np.array(p))] + ordning[config.RERANK_N:]
         chosen, used = [], 0
         for i in ordning:
@@ -323,6 +325,9 @@ class Memory:
             if len(chosen) >= k:
                 break
         out = [self._row(rows[i], score[i]) for i in chosen]
+        for m, i in zip(out, chosen):  # rerankerns poäng (logit), när den kördes
+            if i in ce:
+                m["ce"] = ce[i]
         if track and out:  # räknas i bakgrunden: en commit (diskskrivning) mitt i ett svar tog ~4 ms och låste tabellen
             _track_async([m["id"] for m in out])
         return out
