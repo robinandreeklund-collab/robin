@@ -22,6 +22,7 @@ const URL_MOTE = argv.find((a) => /^https?:\/\//.test(a));
 const VEM = (flagga('vem', 'gast') || 'gast').toLowerCase();
 const NAMN = flagga('namn', 'Robin (AI)');
 const SERVER = flagga('server', 'http://127.0.0.1:8790');
+const SPRAK = flagga('sprak', 'sv');  // "auto": Whisper väljer språk (engelska frågor översattes annars till svenska)
 const PORT = Number(flagga('port', '9333'));
 const TEST = argv.includes('--test');   // testsidan (test_mote.mjs): ingen anslutningsdialog
 const CHROME = flagga('chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe');
@@ -99,6 +100,7 @@ lyssnare.push((metod, p) => {
     if (m.typ === 'ljud' && !tur) {
       const pcm = Buffer.from(m.b64, 'base64');
       levLjud.push(till24(pcm));
+      if (levLjud.length > 5) levLjud.splice(0, levLjud.length - 5);  // högst ~1 s i väntan
       skickar = skickar.then(() => ljudIn(pcm, sid)).catch((e) => logg('lyssna:', e.message));
     }
     else if (m.typ === 'klar') { if (klarCb) { const c = klarCb; klarCb = null; c(); } }
@@ -111,7 +113,7 @@ lyssnare.push((metod, p) => {
 
 async function ljudIn(pcm, minSid) {
   if (tur || minSid !== sid) return;
-  const r = await fetch(`${SERVER}/api/listen?sid=${minSid}&sr=16000&test=1`, { method: 'POST', body: pcm });
+  const r = await fetch(`${SERVER}/api/listen?sid=${minSid}&sr=16000&test=1&sprak=${SPRAK}`, { method: 'POST', body: pcm });
   const st = await r.json();
   if (minSid !== sid || tur) return;
   if (st.state === 'noise') sid = randomUUID();
@@ -124,7 +126,7 @@ async function ljudIn(pcm, minSid) {
 
 // "Okej.", "Jaha.", "Mm." efter ett svar är att lyssna, inte en fråga: förut återberättade han då hela förra svaret.
 // Ett ensamt ord som inte är en hälsning är oftast fel hört ("Arkivet.") och besvaras inte heller.
-const INSTAMMER = /^(okej|ok|okej då|jaha|aha|ah|mm+|mhm|hm+|ja|jaa|ja ja|japp|jo|nej|nä|jaså|varsågod|tack|tack så mycket|precis|absolut|bra|vad bra|snyggt|kul|ok då|visst)$/i;
+const INSTAMMER = /^(okej|ok|okej då|jaha|aha|ah|mm+|mhm|hm+|ja|jaa|ja ja|japp|jo|nej|nä|jaså|varsågod|tack|tack så mycket|precis|absolut|bra|vad bra|snyggt|kul|ok då|visst|okay|yeah|yes|yep|right|sure|great|cool|nice|thanks|thank you|wow|i see|got it|makes sense|(that )?sounds (great|good|nice)|awesome|perfect|interesting)$/i;
 const HALSNING = /^(hej|hejsan|hallå|tjena|tjenare|hejhej|god morgon|godmorgon)$/i;
 // "Okej, jag förstår dig." gav ett nytt svar om samma sak (sommaren 2018 två gånger): förstå och hålla med räknas också
 const FORSTAR = /^((okej|ok|ja|jaha|aha|mm|jo|men|ah) )*(jag förstår( dig)?|förstår|(det )?låter (bra|kul|skönt|härligt)|vad (bra|kul|skönt)|precis|det stämmer|ja precis|absolut|okej då)$/i;
@@ -160,7 +162,10 @@ async function levSteg() {
       const b = await kor('__tvilling.bild()').catch(() => null);
       if (b) await fetch(`${SERVER}/face/lyssna?${q}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: Buffer.from(b, 'base64') }).catch(() => {});
     }
+    // bara det senaste ljudet (0,6 s): allt som samlats under ett fel skickades förut på en gång, och 20 s ljud gav
+    // 600 bilder och 4,5 s arbete, över proxyns gräns (503), varpå ännu mer samlades
     let pcm = Buffer.concat(levLjud); levLjud = [];
+    if (pcm.length > 24000 * 2 * 0.6) pcm = pcm.subarray(pcm.length - 24000 * 2 * 0.6);
     if (!pcm.length) pcm = Buffer.alloc(Math.round(24000 * (ahead < 0.35 ? 0.4 : 0.2)) * 2);  // tyst: andas och tittar
     const r = await fetch(`${SERVER}/face/lyssna?${q}&final=0`, { method: 'POST', body: pcm });
     if (!r.ok) throw new Error('lyssnarströmmen svarade ' + r.status);

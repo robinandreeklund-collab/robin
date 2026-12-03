@@ -224,7 +224,8 @@ class Session:
 
     def _run(self, audio, upto):
         try:
-            text = self.transcribe(audio)
+            # sprak: "sv" (standard) eller "auto" (Meet-demot: engelska frågor översattes annars till svenska)
+            text = self.transcribe(audio, getattr(self, "sprak", "sv"))
         except Exception as e:  # tolkningen får aldrig fastna
             print("lyssna: tolkning misslyckades:", e, flush=True)
             text = self.text

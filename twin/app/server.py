@@ -110,6 +110,17 @@ class Ears:
             if self.model is None:
                 self._load()
 
+    def _flersprakig(self):
+        """Whisper large-v3-turbo (redan i HF-cachen) för engelska och "auto": KB-Whisper är tränad bara på svenska och
+        översätter allt till svenska, även med language="en" (Meet-demot 2026-12-03). Laddas först när den behövs."""
+        if getattr(self, "turbo", None) is None:
+            from faster_whisper import WhisperModel
+            from huggingface_hub import snapshot_download
+            path = snapshot_download("mobiuslabsgmbh/faster-whisper-large-v3-turbo", local_files_only=True, allow_patterns=[
+                "model.bin", "config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"])
+            self.turbo = WhisperModel(path, device="cuda", compute_type="int8_float16")
+        return self.turbo
+
     def hear(self, audio: bytes) -> str:
         self.warm()
         # Avkoda med ffmpeg (webm/opus från webbläsaren, wav, m4a ...) till 16 kHz mono float32.
@@ -123,11 +134,16 @@ class Ears:
             segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=True, initial_prompt=VOCAB)
             return " ".join(s.text.strip() for s in segs).strip()
 
-    def transcribe(self, samples) -> str:
-        """16 kHz float32 (lyssna.py: löpande tolkning medan man pratar). VAD är redan gjord där."""
+    def transcribe(self, samples, sprak: str = "sv") -> str:
+        """16 kHz float32 (lyssna.py: löpande tolkning medan man pratar). VAD är redan gjord där. sprak="auto": Whisper
+        väljer själv (med "sv" översattes engelska frågor till svenska i Meet-demot)."""
         self.warm()
         with self.lock:
-            segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=False,
+            if sprak in ("en", "auto"):  # flerspråkig modell, utan den svenska ordlistan som ledtråd
+                segs, _ = self._flersprakig().transcribe(samples, language=None if sprak == "auto" else sprak, beam_size=5,
+                                                         vad_filter=False, condition_on_previous_text=False)
+                return " ".join(x.text.strip() for x in segs).strip()
+            segs, _ = self.model.transcribe(samples, language=sprak, beam_size=5, vad_filter=False,
                                             initial_prompt=VOCAB, condition_on_previous_text=False)
             return " ".join(s.text.strip() for s in segs).strip()
 
@@ -578,6 +594,8 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(url.query)
             sid = q.get("sid", [""])[0]
             sess = LISTEN.get(sid, int(q.get("sr", ["48000"])[0]))
+            if q.get("sprak", [""])[0] in ("auto", "sv", "en"):
+                sess.sprak = q["sprak"][0]
             st = sess.add(body, q.get("final", ["0"])[0] == "1")
             # Förhämtning: minnets inbäddning av delresultatet medan personen fortfarande pratar (memory.py cachar
             # den), så att hämtningen före svaret är gratis när meningen är klar.

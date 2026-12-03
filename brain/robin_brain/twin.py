@@ -103,9 +103,12 @@ class Repeats:
                 self.lakt, self.buf = True, ""
                 break
             s = " ".join(EMOJI.sub(" ", TAG.sub(" ", s)).split())  # lösa taggar ("</rorelse>") och emojis läses aldrig upp
-            if not s or _engelska(s) or _meta(s):  # tvillingen pratar bara svenska (blindtestet: ett helt svar på engelska)
+            # tvillingen pratar svenska (blindtestet: ett helt svar på engelska), utom när någon pratar engelska med honom
+            if not s or (_engelska(s) and not getattr(self, "engelska_ok", False)) or _meta(s):
                 continue
             s = self._lead(s)
+            if s and getattr(self, "publik", False) and PUBLIK_FORBJUDET.search(s):  # offentligt: inga namn eller orten
+                continue
             if s and re.fullmatch(r"\s*(och|eller)\s+(sådär|så\s+där)\s*[.!?…]*", s, re.I):  # "Och sådär." som egen mening
                 if self.sadar:
                     continue
@@ -149,11 +152,18 @@ class Repeats:
     def flush(self) -> str:
         if getattr(self, "lakt", False):
             return ""
+        # hela meningar som ligger kvar går genom samma filter som i feed (offentligt läge, språk, "sådär"): sista
+        # meningen slank förut förbi, och "Evelina" kom med i ett offentligt svar
+        ut_ = self.feed(" ")
+        if getattr(self, "lakt", False):
+            return ut_.strip()
         s = LEAK_OPEN.split(LEAK.sub(" ", self._gestures(self.buf)))[0].strip()
         s = re.sub(r"<[^>]*>?", " ", s).strip()  # ofullständiga taggar sist i svaret
         self.buf = ""
         s = self._lead(s) if s else s
-        return "" if not s or self._repeat(s) else s
+        if s and getattr(self, "publik", False) and PUBLIK_FORBJUDET.search(s):
+            s = ""
+        return (ut_ + ("" if not s or self._repeat(s) else s)).strip()
 
 
 # Interna block som 9B-modellen ibland skriver som text i stället för att anropa verktyget: läses aldrig upp.
@@ -182,6 +192,21 @@ LEAK = re.compile(r"<(tool_response|tool_call|tool_code|bakgrund|think)>.*?</\1>
                   r"|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?", re.S)  # och råa tidsstämplar
 ENG = re.compile(r"\b(the|and|is|are|have|has|don't|do|not|you|he|she|it|that|this|for|with|was|what|I|my|in|of|"
                  r"to|be|right|now|know|usually|specific|regular|there|anything|if)\b")
+
+
+AI_FRAGA = re.compile(r"\b(are you|am i (actually |really )?talking (to|with)|is (this|that) (really )?|är du|pratar jag (med|verkligen med))"
+                      r"\b[^.!?]{0,50}\b(ai|a\.i\.|bot|robot|human|real|robin|människa|riktig\w*|på riktigt)\b", re.I)
+ENG_I = re.compile(ENG.pattern[:-3] + r"|me|about|your|tell|can|could|would|how|why|where|who|does|did|great|sounds|"
+                   r"okay|hello|hi|thanks|thank|work|kids|like|love|favorite|favourite|family|life|day|today|think|"
+                   r"tell|any|some|really|nice|good|from|live|name|wife|children|weekend|summer|job|hobby|hobbies|am|an|or|"
+                   r"actually|talking|talk|real|wait|just|so|very|thanks|joining|introduce|yourself|words|advice|someone|"
+                   r"wants|build|version|themselves|last|question|not|working|best)\b", re.I)
+
+
+def pratar_engelska(text: str) -> bool:
+    """Frågan är på engelska ("Hello, what's your name?"): då svarar tvillingen på engelska (Meet-demot)."""
+    ord_ = re.findall(r"[A-Za-zÅÄÖåäö']+", text)
+    return len(ord_) >= 3 and not re.search(r"[åäöÅÄÖ]", text) and len(ENG_I.findall(text)) / len(ord_) >= 0.25
 
 
 def _engelska(s: str) -> bool:
@@ -333,6 +358,11 @@ def _tradens_con():
 
 # Vad den som pratar kallar personerna ("mamma" är Evelina för barnen men Petra för Robin), så att rätt profil hämtas.
 BARNEN = {"elton", "ellie", "tula"}
+# "publik": främlingar i en demo som kan spridas (Twitter). Koden stryker varje mening som nämner familjen eller orten,
+# och profilens familjedelar skickas inte med; modellen nämnde annars barnens namn trots regeln.
+PUBLIK = "publik"
+PUBLIK_FORBJUDET = re.compile(r"\b(evelina|elton|ellie|tula|petra|göran|goran|teresa|penelope|pernilla|rasmus|carina|micke|"
+                              r"amaya|nourah|nellie|fröjd|frojd|hjo|tibro|vättaporten|kupatana|gate)\b", re.I)
 # Vuxna i familjen: pratar med tvillingen som vuxna (inte barnläget), men ser aldrig Robins privata minnen.
 VUXNA = {"evelina": "din fru Evelina", "petra": "din mamma Petra", "göran": "din pappa Göran",
          "teresa": "din syster Teresa", "penelope": "din syster Penelope", "pernilla": "din syster Pernilla",
@@ -392,7 +422,12 @@ class Twin:
                "kan göra, eller vill han att du lär dig mer om honom: föreslå en övning (intervju, rätta mig, mest du, "
                "berätta fritt) och starta den med verktyget starta_ovning när han vill. Frågan och resten sköts åt dig."
                if self.is_owner else
-               (f"Du pratar med {VUXNA[self.listener.lower()]}, en vuxen. Prata som Robin pratar med hen: vardagligt, "
+               ("Du pratar med en främling i en offentlig demo som kan spridas. Berätta om dig själv i allmänna drag "
+                "(att du är Robins digitala tvilling, jobbet med AI och ekonomi, löpning och cykling, att du har familj), "
+                "men nämn aldrig namn på familj, vänner eller orten, och inga privata detaljer. Frågar någon om du är en "
+                "AI: säg ärligt att du är Robins digitala tvilling, en AI med hans röst och ansikte."
+                if self.listener.lower() == PUBLIK else
+                f"Du pratar med {VUXNA[self.listener.lower()]}, en vuxen. Prata som Robin pratar med hen: vardagligt, "
                 "rakt och varmt, med er vanliga ton och era vanliga ämnen. Säg aldrig 'fråga riktiga pappa' eller "
                 "'riktiga mamma'. Privata saker om Robin (hälsa, relationen, ekonomi, konflikter) delar du inte: säg "
                 "att Robin får berätta det själv. Vet du inte något, säg det."
@@ -415,11 +450,11 @@ class Twin:
         # <!-- kommentarer --> skickas inte, och profilens "vem" stod redan i personan (bakgrunden behövs: uppväxten står bara där).
         return (
             PERSONA_KOMMENTAR.sub("", self.persona).strip() + "\n\n"
-            + profil.prompt_section(self.con, utan=("vem",)) + "\n"   # byggd av minnet (profil.py)
+            + profil.prompt_section(self.con, utan=("vem",) + (("familj", "historia", "just_nu") if self.listener == PUBLIK else ())) + "\n"   # byggd av minnet (profil.py)
             + ordbok.prompt_section(self.con) + "\n"   # bekräftade uttryck (ordbok.py)
             + f"## Vem du pratar med\n- {who}\n" + (f"- {self.kanal}\n" if self.kanal else "") + "\n"
             "## Regler\n"
-            "- Svara på svenska, som Robin, i första person. Svaret läses upp: talspråk, korta meningar, inga listor, "
+            "- Svara på svenska (på engelska om någon pratar engelska med dig), som Robin, i första person. Svaret läses upp: talspråk, korta meningar, inga listor, "
             "ingen markdown, inga emojis. Oftast en eller två meningar, mer bara när någon vill höra en saga eller "
             "berättelse.\n"
             "- Användarmeddelandet börjar med <bakgrund> (tid och datum, tidigare samtal, minnen, ibland ett läge). Den "
@@ -997,11 +1032,19 @@ class Twin:
                               "bara det du faktiskt ser, och gissa inte på detaljer som inte syns tydligt.\n</bakgrund>")
             user = [{"type": "text", "text": ctx + text},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + look}}]
+            if pratar_engelska(text):
+                user[0]["text"] += "\n\n(Answer in English.)"
         else:
             if not proactive and SEE.search(text):  # frågan gäller att se, men ingen bild: säg det (hittade på förut)
                 ctx = ctx.replace("</bakgrund>", "Du ser ingen bild av den du pratar med just nu: säg det kort om "
                                   "frågan gäller vad du ser, och hitta inte på något.\n</bakgrund>")
-            user = ctx + text
+            if AI_FRAGA.search(text):
+                ctx = ctx.replace("</bakgrund>", "Frågan gäller om du är en AI eller den riktiga Robin: svara ärligt att du "
+                                  "är Robins digitala tvilling, en AI med hans röst och ansikte, inte Robin själv.\n</bakgrund>")
+            if pratar_engelska(text):
+                ctx = ctx.replace("</bakgrund>", "Hen pratar engelska med dig: svara på engelska, naturligt och kort, "
+                                  "som Robin skulle göra.\n</bakgrund>")
+            user = ctx + text + ("\n\n(Answer in English.)" if pratar_engelska(text) else "")
         messages = [{"role": "system", "content": self._system_prompt()},
                     *self._history(), {"role": "user", "content": user}]
         self._log("user", "[tyst, tvillingen tog initiativet]" if proactive else text)
@@ -1015,6 +1058,8 @@ class Twin:
                 on_tool("rorelse", json.dumps({"namn": name}), json.dumps({"gors": name}))
         bad_om_rorelse = any(p.search(text) for p, _ in GEST_BEGARAN) or bool(re.search(r"\b(visa|gör)\b.*\b(min|ansikte|rörelse)", text, re.I))
         rep = Repeats(messages[1:-1], gesture, drop_lead=not bad_om_rorelse)
+        rep.engelska_ok = pratar_engelska(text)
+        rep.publik = self.listener == PUBLIK
         try:  # pratade vi för mindre än 20 minuter sedan? Då hälsar tvillingen inte igen.
             sist = self.con.execute("SELECT tid FROM samtal WHERE person = ? AND roll = 'assistant' ORDER BY id DESC "
                                     "LIMIT 1", (self.listener,)).fetchone()
