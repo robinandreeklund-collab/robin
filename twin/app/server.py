@@ -138,9 +138,13 @@ class Ears:
         m = self._flersprakig()
         lang, prob, _ = m.detect_language(audio=samples[:16000 * 30])
         kort = len(samples) < 16000 * 1.5  # "Come to see me." (0,8 s svenska) blev engelska: korta yttranden kräver mer
-        if lang in ("en", "de") and prob >= (0.9 if kort else 0.6):
+        # "Femtiosex!" (1,4 s) gav en 0,88 rent och över 0,9 genom appens ljudström: svaret kom på engelska. Ett ensamt
+        # ord på svenska kan likna vad som helst, så korta yttranden kräver nästan full säkerhet.
+        if lang in ("en", "de") and prob >= (0.97 if kort else 0.95 if len(samples) < 16000 * 2.5 else 0.6):
             return lang
-        if (lang == "sv" and prob >= 0.9) or kort:
+        # Under 2,5 s är jämförelsen nedan opålitlig: "Femtiosex!" (1,7 s med förrullning) fick tyska -0,35 mot svenska
+        # -0,47, och svaret kom på tyska (mattedemon 2026-12-03). Ett kort yttrande som inte är säkert något annat: svenska.
+        if (lang == "sv" and prob >= 0.9) or len(samples) < 16000 * 2.5:
             return "sv"
         # Osäkert: tyska med svensk brytning (VoxCPM-klonen, och troligen Robin själv) gav "sv 0,72, de 0,03". Den tolkning
         # modellen tror mest på (vägt medel av avg_logprob) avgör: tyska -0,37 mot svenska -0,47 på det provet.

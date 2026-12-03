@@ -38,6 +38,26 @@ HALLUCINATIONS = {
 }
 
 
+# Whispers textningsfraser i tystnad, även när de hängs på riktigt tal ("Kan du visa två tredjedelar? Tack. Textning:
+# VSI OrdKedjan 2021 www.vsi-stockholm.se", mattedemon 2026-12-03): de meningarna stryks.
+TEXTNING = re.compile(r"(textning|undertext|svensk medietext|www\.|\.se\b|\.com\b|iyuno|text:|översättning:|tack för att "
+                      r"(ni|du) (tittade|lyssnade)|prenumerera|sdi media|btistudios)", re.I)
+
+
+def rensa(text: str) -> str:
+    """Stryker meningar med textningsfraser; en ensam "Tack." efter en sådan fras går samma väg."""
+    meningar = re.split(r"(?<=[.!?…])\s+", text.strip())
+    ut, forra_skrap = [], False
+    for m in meningar:
+        if TEXTNING.search(m):
+            forra_skrap = True
+            while ut and re.fullmatch(r"(tack|tack så mycket)[.!]?", ut[-1].strip(), re.I):
+                ut.pop()
+            continue
+        ut.append(m)
+    return " ".join(ut).strip()
+
+
 def is_hallucination(text: str) -> bool:
     plain = re.sub(r"\s+", " ", re.sub(r"[.!?,…\[\]()♪*-]", " ", text.lower())).strip()
     return plain == "" or plain in HALLUCINATIONS
@@ -226,9 +246,14 @@ class Session:
         try:
             # Språket avgörs en gång per yttrande ("auto", standard) och gäller sedan för resten av det: svenska,
             # engelska eller tyska. Kan också låsas med ?sprak=sv|en|de.
-            text, lang = self.transcribe(audio, getattr(self, "lang", None) or getattr(self, "sprak", "auto"))
-            if len(audio) >= SR_ASR:  # minst en sekund tal: tillräckligt för att lita på språket
-                self.lang = lang
+            text, lang = self.transcribe(audio, getattr(self, "lang_lock", None) or getattr(self, "sprak", "auto"))
+            text = rensa(text)
+            # Språket låses först efter 2 s ljud: början av "Vad blir tjugotre delat med fyra?" (0,8 s) bedömdes som
+            # engelska och hela frågan blev "It's 23 divided by 4" (mattedemon 2026-12-03). Före det avgörs det på nytt
+            # varje pass, och det senaste gäller.
+            self.lang = lang
+            if len(audio) >= 2 * SR_ASR:
+                self.lang_lock = lang
         except Exception as e:  # tolkningen får aldrig fastna
             print("lyssna: tolkning misslyckades:", e, flush=True)
             text = self.text
@@ -249,6 +274,8 @@ class Session:
         end = self._speech_end()
         trailing_ms = (n - end) / SR_ASR * 1000
         covered = self.text_upto >= end and not self.busy
+        if dur >= MAX_S + 5:  # hänger aldrig: kom ljudet hela tiden (tolkningen kom aldrig ikapp) blev det minuter
+            return self._done(partial)
         if self.final or dur >= MAX_S:
             if self.text_upto >= n and not self.busy:
                 return self._done(partial)

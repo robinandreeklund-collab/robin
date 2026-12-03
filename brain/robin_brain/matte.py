@@ -18,6 +18,11 @@ OP = {"plus": "+", "minus": "-", "gånger": "*", "x": "*", "×": "*", "*": "*", 
 def _ord_tal(w: str) -> int | None:
     """Ett talord upp till 9999: "tjugofem", "hundratjugotre", "tvåtusenfemhundra"."""
     w = w.lower().replace("-", "")
+    # talade former och vanliga hörfel ("Femteosex" i demon 2026-12-03): femti/femte -> femtio osv.
+    for fel, ratt in ((r"tjug[eio]", "tjugo"), (r"tr[eä]tti?o?", "trettio"), (r"f[yö]rti?o?", "fyrtio"),
+                      (r"femt[ie]o?", "femtio"), (r"sextio?", "sextio"), (r"sjuttio?", "sjuttio"),
+                      (r"åttio?", "åttio"), (r"nittio?", "nittio")):
+        w = re.sub(fel, ratt, w)
     if not w:
         return None
     if w.isdigit():
@@ -81,7 +86,7 @@ def facit(text: str) -> str:
     if not rader:
         return ""
     return ("Facit (uträknat i kod, lita bara på detta och säg aldrig att ett annat svar är rätt): " + "; ".join(rader)
-            + ". Ge inte svaret direkt: led barnet dit med en fråga i taget.\n")
+            + ". Ge inte svaret direkt: led barnet dit med en fråga i taget. Högst två korta meningar.\n")
 
 
 def kontroll(text: str, forra: str) -> str:
@@ -176,7 +181,13 @@ def tavla_for(text: str) -> dict | None:
 def beskriv(d: dict) -> str:
     typ = d.get("typ")
     if typ == "klocka":
-        return f"en klocka som visar {d['tid'].replace(':', '.')} (korta visaren timmar, långa minuter)"
+        # 9B sa "korta visaren pekar nästan på tre" vid 2.15: säg var visarna faktiskt står
+        h, mi = (int(x) for x in d["tid"].split(":"))
+        lang = {0: "på 12", 15: "på 3", 30: "på 6", 45: "på 9"}.get(mi, f"på {mi // 5 or 12}:an ({mi} minuter)")
+        kort = f"på {h}" if mi < 10 else f"mitt emellan {h} och {h % 12 + 1}" if 20 <= mi <= 40 else (
+            f"strax efter {h}" if mi < 30 else f"nästan på {h % 12 + 1}")
+        return (f"en klocka som visar {d['tid'].replace(':', '.')}: korta visaren (timmar) står {kort}, långa visaren "
+                f"(minuter) står {lang}")
     if typ == "brak":
         return f"en cirkel delad i {d['namnare']} lika stora bitar där {d['taljare']} är ifyllda ({d['taljare']}/{d['namnare']})"
     if typ == "procent":

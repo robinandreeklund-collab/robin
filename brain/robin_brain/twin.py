@@ -446,9 +446,12 @@ class Twin:
         from . import matte
         t = getattr(self, "_senaste_fraga", "") or ""
         rad = matte.facit(t)
+        # meningstak i koden (strömmen bryts vid meningsslut): 9B sa förut 18-28 s om ett begrepp trots "högst tre"
+        self._mening_tak = 3 if rad else None
         self.matte_ratt = False  # whiteboarden (appen) visar svaret först när barnet har räknat rätt
         if rad:
             self.matte_nu = matte.rakna(t)[-1]
+            self.matte_uppgift = (t, __import__("time").time())  # barnets uppgift: tavlan och kontrollen följer den
             return rad
         # Inget tal i repliken: gäller den ett tal från de senaste replikerna (barnets egen fråga "vad är 7 gånger 8?",
         # eller tvillingens motfråga)? Då facit för det, och kontroll om repliken är ett svar ("femtiosex", "54").
@@ -462,11 +465,17 @@ class Twin:
         nu_tid = bool(re.search(r"\b(vad|hur mycket) är klockan\b", t, re.I))
         if not nu_tid and (self.listener in BARNEN or fragar) and (ex := matte.tavla_for(t)):
             self.tavla_exempel, self.tavla_senast = ex, __import__("time").time()
+            self._mening_tak = 3
             return (f"På whiteboarden bredvid dig visas nu {matte.beskriv(ex)}. Förklara utifrån den, kort och enkelt, "
-                    "som om du pekar på tavlan ('titta här'), och ge sedan ett eget litet exempel att prova. Säg aldrig "
-                    "att du använder ett verktyg.\n")
-        senaste = [m["content"] for m in self._history()[-4:] if isinstance(m.get("content"), str)]
-        tidigare = next((x for x in reversed(senaste) if matte.rakna(x)), "")
+                    "som om du pekar på tavlan ('titta här'), och ge sedan ett eget litet exempel att prova. Högst tre "
+                    "korta meningar (omkrets och area tog förut 43 sekunder). Säg aldrig att du använder ett verktyg.\n")
+        # Talet som gäller är barnets uppgift (de senaste 10 min), inte tvillingens egna ledtrådar: "vad blir 7 gånger
+        # 10?" som motfråga bytte förut tavlan till 2 · 7 och svaret 56 kontrollerades mot fel tal.
+        upp = getattr(self, "matte_uppgift", None)
+        hist = self._history()[-6:]
+        tidigare = upp[0] if upp and __import__("time").time() - upp[1] < 600 else next(
+            (m["content"] for m in reversed(hist) if m.get("role") == "user" and isinstance(m.get("content"), str)
+             and matte.rakna(m["content"])), "")
         self.matte_nu = matte.rakna(tidigare)[-1] if tidigare else None
         if not tidigare:
             return ""
@@ -1157,6 +1166,7 @@ class Twin:
         temp = (config.TEMPERATURE_FAKTA if gate_nu != "ingen" and not proactive and not LEKORD.search(text)
                 else config.TEMPERATURE)
         tools = self._tools_arg()
+        stopp = False  # meningstaket (mattehjälpen) nått: inget mer i det här svaret
         for rnd in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, **tools,
@@ -1172,6 +1182,15 @@ class Twin:
                     continue
                 delta = chunk.choices[0].delta
                 if delta.content and (ok := rep.feed(delta.content)):
+                    if (tak := getattr(self, "_mening_tak", None)) and rnd == 0:
+                        slut = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", answer + ok)]
+                        if len(slut) >= tak and slut[tak - 1] > len(answer):  # taket nås i den här biten
+                            ok = (answer + ok)[len(answer):slut[tak - 1]]
+                            answer += ok
+                            round_text += ok
+                            yield ok
+                            calls, stopp = {}, True
+                            break
                     answer += ok
                     round_text += ok
                     yield ok
@@ -1181,6 +1200,12 @@ class Twin:
                     if tc.function:
                         c["name"] += tc.function.name or ""
                         c["arguments"] += tc.function.arguments or ""
+            if stopp:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+                break
             if (ok := rep.flush()):
                 answer += ok
                 round_text += ok

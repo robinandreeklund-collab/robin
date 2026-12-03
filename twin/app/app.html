@@ -142,6 +142,8 @@
     opacity: 0; transform: translateX(30px); transition: opacity .35s, transform .35s; pointer-events: none;
     font-family: 'Segoe Print', 'Comic Sans MS', 'Chalkboard SE', cursive; }
   #tavla.show { opacity: 1; transform: none; pointer-events: auto; }
+  video, #rt { transition: transform .45s ease; }
+  @media (min-width: 761px) { body.tavla-pa video, body.tavla-pa #rt { transform: translateX(-21vw) scale(.92); } }
   #tavla #tavlaRubrik { font-size: 40px; font-weight: 700; text-align: center; letter-spacing: .02em; margin: 2px 0 10px; }
   #tavla #tavlaRubrik .svar { color: #1a9a4b; }
   #tavla #tavlaRubrik .fraga { color: #d9480f; }
@@ -232,6 +234,9 @@
 (() => {
   'use strict';
   const vem = new URLSearchParams(location.search).get('vem') || 'robin';
+  // ?test=1 (demo_matte.mjs): inget sparas, varken samtal, minnen eller röst. Mattedemon 2026-12-03 körde som den
+  // riktiga Elton och skapade falska minnen ("Elton har svårt att förstå vad ett bråk är").
+  const TESTLAGE = new URLSearchParams(location.search).get('test') === '1';
   const $ = id => document.getElementById(id);
   const statusEl = $('status'), sub = $('sub'), you = $('you'), txt = $('txt'), mic = $('mic'), hint = $('hint');
   const twin = () => window.__twin;
@@ -291,7 +296,7 @@
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     setSub(''); setStatus('thinking', 'Tänker');
     if (typeof proactiveStreak !== 'undefined') { proactiveStreak = 0; lastActivity = Date.now(); }  // Robin pratade
-    await ask({ text, vem: speaker || seen || vem, ...(sprak ? { sprak } : {}) }, myGen);
+    await ask({ text, vem: speaker || seen || vem, ...(sprak ? { sprak } : {}), ...(TESTLAGE ? { test: true } : {}) }, myGen);
     busy = false; if (!playing && myGen === gen) idleStatus();
     if (typeof refreshProgress === 'function') refreshProgress();
   }
@@ -543,7 +548,7 @@
       if (mySid !== sid) return;
       let r;
       try {
-        r = await (await fetch(`/api/listen?sid=${mySid}&sr=${sr}&final=${final ? 1 : 0}`, { method: 'POST', body })).json();
+        r = await (await fetch(`/api/listen?sid=${mySid}&sr=${sr}&final=${final ? 1 : 0}${TESTLAGE ? '&test=1' : ''}`, { method: 'POST', body })).json();
       } catch (e) { return; }
       if (mySid !== sid) return;
       if (r.partial && r.state === 'listening') { you.textContent = r.partial; you.classList.add('show');
@@ -772,9 +777,11 @@
     else if (ev.typ === 'tallinje') ritaTallinje(svg, ev.fran, ev.till, ev.markera, rader);
     tips.replaceChildren(); tips.style.fontSize = ev.typ === 'text' ? '30px' : '';  // ren text: stora rader
     for (const r of [...(Array.isArray(ev.rader) ? ev.rader : []), ...rader].slice(0, 6)) { const d = document.createElement('div'); d.textContent = r; tips.append(d); }
-    $('tavla').classList.add('show');
-    clearTimeout(tavlaT); tavlaT = setTimeout(() => $('tavla').classList.remove('show'), 120000);
+    tavlaVisa();
   }
+  function tavlaVisa() { $('tavla').classList.add('show'); document.body.classList.add('tavla-pa');
+    clearTimeout(tavlaT); tavlaT = setTimeout(tavlaDolj, 120000); }
+  function tavlaDolj() { $('tavla').classList.remove('show'); document.body.classList.remove('tavla-pa'); }
   function visaUttryck(ev) {
     $('tavlaTips').style.fontSize = '';
     const a = parseInt(ev.a), b = parseInt(ev.b), op = ev.op, svg = $('tavlaRit'), tips = $('tavlaTips');
@@ -790,10 +797,9 @@
     else if (op === '−' && a < 1000 && b <= a) ritaMinus(svg, a, b, tips);
     else if (op === ':' && a <= 100 && b >= 1 && b <= 12) ritaDelat(svg, a, b, tips);
     else svg.setAttribute('viewBox', '0 0 10 1');
-    $('tavla').classList.add('show');
-    clearTimeout(tavlaT); tavlaT = setTimeout(() => $('tavla').classList.remove('show'), 120000);
+    tavlaVisa();
   }
-  $('tavlaStang').onclick = () => $('tavla').classList.remove('show');
+  $('tavlaStang').onclick = tavlaDolj;
   window.__visaTavla = visaTavla;  // test: rita ett tal från konsolen
 
   // ---- någon ny i bild: tvillingen hälsar själv ("Hej Elton!") och pratar sedan med den personen ----
@@ -813,7 +819,7 @@
     const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
     if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else gen++;
     const myGen = gen; busy = true; setStatus('thinking', 'Hälsar');
-    await ask({ text: '', proaktiv: true, halsa: true, vem: name }, myGen);
+    await ask({ text: '', proaktiv: true, halsa: true, vem: name, ...(TESTLAGE ? { test: true } : {}) }, myGen);
     busy = false; if (!playing && myGen === gen) idleStatus();
   }
 
