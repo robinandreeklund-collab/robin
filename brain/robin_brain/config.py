@@ -11,6 +11,9 @@ EMBED_URL = os.environ.get("ROBIN_EMBED_URL", "http://127.0.0.1:1234/v1")  # min
 # Identifierarna som setup.ps1 laddar modellerna med i LM Studio.
 CHAT_MODEL = os.environ.get("ROBIN_CHAT_MODEL", "robin-hjarna")
 EMBED_MODEL = os.environ.get("ROBIN_EMBED_MODEL", "robin-minne")
+# cross-encoder som sorterar om minnesträffarna (brain/reranker_server.py, bge-reranker-v2-m3); tom = av
+RERANKER_URL = os.environ.get("ROBIN_RERANKER_URL", "http://127.0.0.1:8799")
+RERANK_N = int(os.environ.get("ROBIN_RERANK_N", "30"))  # mätt: topp 30 ger R@1 0,72 och R@10 0,94 (dense 0,65 / 0,91)
 
 OWNER = os.environ.get("ROBIN_OWNER", "robin")  # den som har ägarrättigheter
 

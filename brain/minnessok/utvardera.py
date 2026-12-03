@@ -191,6 +191,19 @@ def metod(namn, q, qv):
         return [ids[i] for i in np.argsort(-(M @ hv))[:50]]
     if namn == "hyde_rrf":
         return rrf(metod("hyde", q, qv), metod("dense", q, qv), metod("bm25", q, qv))
+    if namn.startswith("ce"):  # cross-encoder (reranker_server.py) på topp N från dense; cemix:N:a blandar in dense
+        delar = namn.split(":")
+        n_ = int(delar[1]) if len(delar) > 1 else 20
+        a_ = float(delar[2]) if len(delar) > 2 else 0.0
+        s = M @ qv
+        kand = [int(i) for i in np.argsort(-s)[:n_]]
+        import urllib.request
+        req = urllib.request.Request("http://127.0.0.1:8799/rerank", data=json.dumps(
+            {"fraga": q, "texter": [rows[i]["text"] for i in kand]}).encode())
+        p = json.loads(urllib.request.urlopen(req, timeout=30).read())["poang"]
+        sc = [1 / (1 + math.exp(-x)) + a_ * float(s[i]) for x, i in zip(p, kand)]
+        ordn = [kand[j] for j in np.argsort(-np.array(sc))]
+        return [ids[i] for i in ordn] + [ids[i] for i in np.argsort(-s)[n_:50]]
     if namn.startswith("llmrank"):
         bas = namn.split(":")[1] if ":" in namn else "rrf_ent"
         kand = metod(bas, q, qv)[:20]

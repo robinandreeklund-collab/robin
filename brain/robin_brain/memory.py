@@ -109,6 +109,28 @@ _MAT_CACHE: dict = {}         # (vem, ägare, kategori, gamla) -> (signatur, rad
 _MAT_LOCK = threading.Lock()
 
 
+_RERANK_NERE = {"t": 0.0}
+
+
+def rerank(query: str, texter: list[str], timeout: float = 0.4) -> list[float] | None:
+    """Cross-encoderns poäng (högre = svarar bättre på frågan), eller None om tjänsten inte svarar. Är den nere
+    försöker vi igen först efter 30 s, så att ett svar aldrig väntar på timeouten två gånger i rad."""
+    import json as _json
+    import time as _time
+    import urllib.request
+    if not config.RERANKER_URL or not texter or _time.time() - _RERANK_NERE["t"] < 30:
+        return None
+    try:
+        req = urllib.request.Request(config.RERANKER_URL + "/rerank", headers={"Content-Type": "application/json"},
+                                     data=_json.dumps({"fraga": query, "texter": texter}).encode("utf-8"))
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            p = _json.loads(r.read()).get("poang")
+        return p if isinstance(p, list) and len(p) == len(texter) else None
+    except Exception:  # noqa: BLE001 - utan reranker gäller bge-m3-ordningen
+        _RERANK_NERE["t"] = _time.time()
+        return None
+
+
 class Memory:
     def __init__(self, con, client):
         self.con = con
@@ -240,7 +262,7 @@ class Memory:
     def search(self, query: str, listener: str, is_owner: bool, k: int = config.MEMORY_TOP_K,
                min_score: float = config.MEMORY_MIN_SCORE, kategori: str | None = None, *,
                vec: np.ndarray | None = None, ents: list[int] | None = None, include_old: bool = False,
-               budget_chars: int | None = None, track: bool = False) -> list[dict]:
+               budget_chars: int | None = None, track: bool = False, sortera: bool = True) -> list[dict]:
         rows, mat = self._visible_mat(listener, is_owner, kategori, include_old)
         if not rows:
             return []
@@ -284,10 +306,14 @@ class Memory:
         score = (cos + W["bm25"] * bm + W["entitet"] * ent + W["nyligen"] * rec + W["sakerhet"] * (conf - 0.7)
                  + W["anvand"] * use + W["rattelse"] * corr + W["gammal"] * old)
         ok = (cos >= min_score) | (bm >= 0.6) | ((ent > 0) & (cos >= min_score - 0.1))
+        ordning = [int(i) for i in np.argsort(-score) if ok[i]]
+        if sortera and len(ordning) > 1:  # cross-encodern sorterar om de bästa (mätt: R@1 0,65 -> 0,72, ~15-25 ms)
+            topp = ordning[:config.RERANK_N]
+            p = rerank(query, [rows[i]["text"] for i in topp])
+            if p is not None:
+                ordning = [topp[j] for j in np.argsort(-np.array(p))] + ordning[config.RERANK_N:]
         chosen, used = [], 0
-        for i in np.argsort(-score):
-            if not ok[i]:
-                continue
+        for i in ordning:
             if any(float(mat[i] @ mat[j]) >= MMR_SIM for j in chosen):
                 continue  # nästan samma sak som redan är med
             if budget_chars and chosen and used + len(rows[i]["text"]) > budget_chars:
