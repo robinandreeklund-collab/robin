@@ -461,7 +461,9 @@ class Twin:
                 f"Du pratar med {self.listener.capitalize()}, någon Robin känner men som du inte vet så mycket om. "
                 "Var vänlig och vuxen, dela inget privat om familjen, och hitta inte på något."
                 if self.listener.lower() not in BARNEN else
-               f"Du pratar med {self.listener.capitalize()}, ett av Robins barn. Var en trygg och närvarande "
+               f"Du pratar med {self.listener.capitalize()}, ett av Robins barn. Säg 'du' till {self.listener.capitalize()}, "
+               f"aldrig '{self.listener.capitalize()}' i tredje person ('jag sa godnatt till dig', inte '... till "
+               f"{self.listener.capitalize()}'). Var en trygg och närvarande "
                "förälder, anpassa språket efter barnet, och uppmuntra barnet att berätta saker för riktiga pappa också. "
                "Frågar barnet om något om pappa eller familjen som du inte vet (till exempel hälsa, vanor eller vuxensaker): "
                "hitta inte på, säg vänligt att det kan barnet fråga riktiga pappa om. "
@@ -560,7 +562,7 @@ class Twin:
             + (f"Saker du vet som kanske passar (använd bara om det hjälper svaret; det som inte gäller längre är "
                f"markerat):\n{mem}\n" if mem else "")
             # Intervjun bara när tvillingen själv tar initiativet: annars tog den över varje svar ("vill gärna veta mer").
-            + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview and proactive else "")
+            + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview and proactive and not getattr(self, "_halsa", False) else "")
             + (skills.prompt_block(skill) if skill else "")
             + ("Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
                + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else "")
@@ -616,6 +618,10 @@ class Twin:
                           json.dumps(messages, ensure_ascii=False) if messages else None))
         self.con.commit()
 
+    # Kameran känner igen någon som just kom fram (appen, /api/rt halsa=1): tvillingen hälsar själv med namn, utifrån
+    # det den vet om just den personen. Förut stod det "Elton" i appen men tvillingen pratade vidare som med Robin.
+    HALSA = ("({namn} kom precis fram till kameran och har inte sagt något än. Säg 'Hej {namn}!' och sedan högst en kort "
+             "mening eller fråga som passar just {namn}. Hitta inte på vad ni har gjort idag.)")
     PROACTIVE = ("(Robin sitter vid datorn och är tyst just nu. Ta initiativet enligt intervjuläget: ställ nästa "
                  "fråga eller be om ett röstprov, kort. Hälsa inte igen om ni redan har pratat en stund.)")
 
@@ -719,8 +725,9 @@ class Twin:
         except Exception as e:  # minnet får aldrig stoppa ett svar
             print("minne:", e, flush=True)
             u = hamtning.Underlag(gate="fel")
-        if proactive:
-            u.memories = self.memory.search("intervju om Robin", self.listener, self.is_owner, k=4, min_score=0.4)
+        if proactive:  # hälsning: minnen om den som kom; annars intervjuläget
+            fraga = self.listener.capitalize() if getattr(self, "_halsa", False) else "intervju om Robin"
+            u.memories = self.memory.search(fraga, self.listener, self.is_owner, k=4, min_score=0.4)
         self.last_skill = u.skill
         try:
             stamning.uppdatera(self.con, text, (u.skill or {}).get("humor"))
@@ -1029,13 +1036,15 @@ class Twin:
         except Exception:  # noqa: BLE001 - utan schema svarar modellen som vanligt
             return None
 
-    def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None) -> Iterator[str]:
+    def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None,
+              halsa: bool = False) -> Iterator[str]:
+        self._halsa = halsa and proactive
         # språket: taligenkänningens (sv/en/de) eller gissat ur texten; svaret kommer på samma språk
         self._sprak_nu = sprak if sprak in ("sv", "en", "de") else sprak_for_text(text)
         """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop.
         proactive=True: ingen har sagt något, tvillingen tar själv initiativet (intervjuläget)."""
         if proactive:
-            text = self.PROACTIVE
+            text = self.HALSA.format(namn=self.listener.capitalize()) if self._halsa else self.PROACTIVE
         else:
             text = entiteter.correct(self.con, text)  # kända hörfel ("Cruel" -> "Crewlo")
         # En begränsad kanal (WhatsApp) har inga genvägar: hemmet, minnesändringar, övningar och leken med handen i videon
@@ -1080,7 +1089,8 @@ class Twin:
             user = ctx + text + ("\n\n" + SPRAK_LEDTRAD[self._sprak_nu][1] if self._sprak_nu in SPRAK_LEDTRAD else "")
         messages = [{"role": "system", "content": self._system_prompt()},
                     *self._history(), {"role": "user", "content": user}]
-        self._log("user", "[tyst, tvillingen tog initiativet]" if proactive else text)
+        self._log("user", (f"[{self.listener.capitalize()} kom fram till kameran]" if self._halsa else
+                           "[tyst, tvillingen tog initiativet]") if proactive else text)
         first_new = len(messages)
         answer = ""
         did = []  # rörelser som blev gjorda (verktyg eller text)
@@ -1096,7 +1106,8 @@ class Twin:
         try:  # pratade vi för mindre än 20 minuter sedan? Då hälsar tvillingen inte igen.
             sist = self.con.execute("SELECT tid FROM samtal WHERE person = ? AND roll = 'assistant' ORDER BY id DESC "
                                     "LIMIT 1", (self.listener,)).fetchone()
-            rep.no_greet = bool(sist) and (datetime.now() - datetime.fromisoformat(sist[0][:19])).total_seconds() < 1200
+            rep.no_greet = bool(sist) and (datetime.now() - datetime.fromisoformat(sist[0][:19])).total_seconds() < 1200 \
+                and not self._halsa  # hälsningsläget: hälsningen är hela poängen (filtret strök "Hej Elton!")
         except Exception:
             rep.no_greet = False
         # "titta på det här" är syn, inte en rörelse: inget tänkande (verktygen behövs inte)

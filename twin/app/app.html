@@ -594,12 +594,34 @@
       try {
         const r = await (await fetch('/api/face', { method: 'POST', body: blob })).json();
         seen = r.name || null;
+        personSyns(seen);
         if (r.face) senastAnsikte = Date.now();
         const label = r.name ? r.name.charAt(0).toUpperCase() + r.name.slice(1) : 'Okänd';
         idBadge(!r.face ? 'Ingen i bild' : r.name ? `✓ ${label}` : 'Okänd', !!r.name);
         badge.title = r.face ? `Likhet ${r.score}` : '';
       } catch (e) {}
     }, 3000);
+  }
+
+  // ---- någon ny i bild: tvillingen hälsar själv ("Hej Elton!") och pratar sedan med den personen ----
+  // Kameran kände igen Elton men tvillingen pratade vidare som med Robin. Nu: samma namn två gånger i rad (~6 s), ingen
+  // pratar och han säger inget själv -> en hälsning med det han vet om just den personen. Högst en gång per 10 min.
+  const halsade = {};
+  let kandidat = null, kandidatN = 0;
+  function personSyns(name) {
+    if (!name) { kandidat = null; kandidatN = 0; return; }
+    kandidatN = name === kandidat ? kandidatN + 1 : 1; kandidat = name;
+    if (kandidatN !== 2 || !samtalIgang || busy || playing || recState !== 'idle') return;
+    if (Date.now() - (halsade[name] || 0) < 10 * 60 * 1000) return;
+    halsade[name] = Date.now();
+    halsaPa(name);
+  }
+  async function halsaPa(name) {
+    const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
+    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else gen++;
+    const myGen = gen; busy = true; setStatus('thinking', 'Hälsar');
+    await ask({ text: '', proaktiv: true, halsa: true, vem: name }, myGen);
+    busy = false; if (!playing && myGen === gen) idleStatus();
   }
 
   // ---- intervjuläge: tvillingen tar initiativet när Robin sitter tyst vid datorn ----
@@ -687,6 +709,7 @@
   $('start').onclick = async () => {
     if (!varm) return;
     $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true); refreshProgress(); samtalIgang = true;
+    halsade[vem] = Date.now();  // startfrasen hälsar redan på den som öppnade appen
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
     const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();
     queue.push(r); pump(gen);

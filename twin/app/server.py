@@ -400,8 +400,10 @@ def identify_speaker(audio: bytes, text: str) -> dict:
     v = identity_call("/identify_voice", wav48) or {}
     seen = PRESENCE["name"] if time.time() - PRESENCE["t"] < 8 else None  # vem kameran ser just nu
     face_recent = seen == "robin"
-    # Rösten avgör om det är Robin; annars den kameran ser (barnen, Evelina). Barnens röster sparas aldrig.
-    is_robin = bool(v.get("is_robin")) or face_recent
+    # Rösten avgör om det är Robin, men bara när kameran inte tydligt ser någon annan: en barnröst kunde ge en falsk
+    # träff, och då pratade tvillingen med Elton som med Robin (och yttrandet sparades för röstträning). Barnens och
+    # andras röster sparas aldrig.
+    is_robin = (bool(v.get("is_robin")) and seen in (None, "robin")) or face_recent
     if is_robin and text and len(text) > 3:
         day = SAMTAL / time.strftime("%Y-%m-%d")
         day.mkdir(parents=True, exist_ok=True)
@@ -667,7 +669,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
                             test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"),
-                            kanal=req.get("kanal"), sprak=req.get("sprak"))
+                            kanal=req.get("kanal"), sprak=req.get("sprak"), halsa=bool(req.get("halsa")))
         if url.path == "/api/chat":
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
@@ -691,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"", "text/plain")
 
     def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None,
-            lsid: str | None = None, kanal: str | None = None, sprak: str | None = None):
+            lsid: str | None = None, kanal: str | None = None, sprak: str | None = None, halsa: bool = False):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -861,7 +863,7 @@ class Handler(BaseHTTPRequestHandler):
                         PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())
                         if n == "be_om_rostprov" else None,
                         emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
-                        proactive=proactive):
+                        proactive=proactive or halsa, halsa=halsa):
                     if "first_token" not in marks and not twin.last_skill:  # ingen skill: humöret styr rösten
                         try:
                             from robin_brain import stamning
@@ -885,8 +887,10 @@ class Handler(BaseHTTPRequestHandler):
                         # första skiljetecknet eller efter 7 ord (Chatterbox lät hackigt under 14 ord)
                         m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){6}\S+)\s", buf)
                         if m:
-                            say(m.group(1))
-                            buf, sent_first = buf[m.end():], True
+                            # det som väntar i short ("Hej!", för kort för att vara första fras) kommer FÖRST: förut
+                            # skickades nästa mening före och det blev "Vad kul att du kom fram! Hej!"
+                            say((short + " " + m.group(1)).strip())
+                            buf, sent_first, short = buf[m.end():], True, ""
                     while (m := SENTENCE_END.match(buf)) and len(m.group(1)) > 3:
                         short = (short + " " + m.group(1)).strip()
                         buf = buf[m.end():]
