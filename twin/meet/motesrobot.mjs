@@ -122,9 +122,11 @@ async function ljudIn(pcm, minSid) {
 // Ett ensamt ord som inte är en hälsning är oftast fel hört ("Arkivet.") och besvaras inte heller.
 const INSTAMMER = /^(okej|ok|okej då|jaha|aha|ah|mm+|mhm|hm+|ja|jaa|ja ja|japp|jo|nej|nä|jaså|varsågod|tack|tack så mycket|precis|absolut|bra|vad bra|snyggt|kul|ok då|visst)$/i;
 const HALSNING = /^(hej|hejsan|hallå|tjena|tjenare|hejhej|god morgon|godmorgon)$/i;
+// "Okej, jag förstår dig." gav ett nytt svar om samma sak (sommaren 2018 två gånger): förstå och hålla med räknas också
+const FORSTAR = /^((okej|ok|ja|jaha|aha|mm|jo|men|ah) )*(jag förstår( dig)?|förstår|(det )?låter (bra|kul|skönt|härligt)|vad (bra|kul|skönt)|precis|det stämmer|ja precis|absolut|okej då)$/i;
 function bara_instammer(text) {
-  const t = text.toLowerCase().replace(/[.!?,…]/g, '').replace(/\s+/g, ' ').trim();
-  if (!t || INSTAMMER.test(t)) return true;
+  const t = text.replace(/<\|[^|]*\|>/g, ' ').toLowerCase().replace(/[.!?,…]/g, '').replace(/\s+/g, ' ').trim();
+  if (!t || INSTAMMER.test(t) || FORSTAR.test(t)) return true;
   return t.split(' ').length === 1 && !HALSNING.test(t);
 }
 

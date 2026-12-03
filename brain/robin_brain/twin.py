@@ -88,6 +88,8 @@ class Repeats:
 
     def feed(self, delta: str) -> str:
         """Tar emot text, ger tillbaka hela meningar som inte är upprepningar."""
+        if getattr(self, "lakt", False):  # bakgrunden har börjat läcka: resten av svaret är också läcka
+            return ""
         self.buf = LEAK.sub(" ", self._gestures(self.buf + delta))
         ready = self.buf
         if (m := LEAK_OPEN.search(self.buf)):  # ett internt block har börjat men inte slutat: vänta in slutet
@@ -96,6 +98,9 @@ class Repeats:
         while (m := SENTENCE.match(ready)) and m.group(2):  # hel mening: skiljetecken följt av mellanslag
             s = m.group(1)
             ready, self.buf = ready[m.end():], self.buf[m.end():]
+            if LECK_FORM.search(s):
+                self.lakt, self.buf = True, ""
+                break
             s = " ".join(EMOJI.sub(" ", TAG.sub(" ", s)).split())  # lösa taggar ("</rorelse>") och emojis läses aldrig upp
             if not s or _engelska(s) or _meta(s):  # tvillingen pratar bara svenska (blindtestet: ett helt svar på engelska)
                 continue
@@ -133,6 +138,8 @@ class Repeats:
         return GEST_SLUT.sub(" ", GEST_TAGG.sub(hit, GEST_TEXT.sub(hit, s)))
 
     def flush(self) -> str:
+        if getattr(self, "lakt", False):
+            return ""
         s = LEAK_OPEN.split(LEAK.sub(" ", self._gestures(self.buf)))[0].strip()
         s = re.sub(r"<[^>]*>?", " ", s).strip()  # ofullständiga taggar sist i svaret
         self.buf = ""
@@ -145,7 +152,8 @@ FYLL_FORST = re.compile(r"^\s*(så här|så där|såhär|sådär)\s*[?!.]?\s*$",
 HEHE = re.compile(r"^\s*(hehe+|hihi+)\s*[,!.]?\s*", re.I)
 # Inledningsord som 9B fastnar i ("Jo, då." först i elva svar i rad i Meet-demot 2026-12-03): samma inledning som i
 # något av de tre senaste svaren stryks.
-INLEDNING = re.compile(r"^\s*(jo,?\s*då|ja,?\s*då|japp|jaha|okej|ok|jo|ja|jajamän|absolut|visst|precis|nämen|men)"
+INLEDNING = re.compile(r"^\s*(jo,?\s*då|ja,?\s*då|usch,?\s*då|usch|oj|åh|ja\s+men|nej\s+men|hmm+|japp|jaha|okej|ok|jo|"
+                       r"ja|jajamän|absolut|visst|precis|nämen|men)"
                        r"\s*[,.!]+\s*", re.I)
 
 
@@ -183,6 +191,7 @@ EMOJI = re.compile("[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F000-\U0001
 
 def _meta(s: str) -> bool:
     return bool(META.search(s))
+LECK_FORM = re.compile(r"<\s*/?\s*(bakgrund|tool_\w+|think|function)\b|^\s*bakgrund\s*:", re.I)
 LEAK_OPEN = re.compile(r"<(tool_response|tool_call|tool_code|bakgrund|think)>|<function=|\[(?![^\]\n]*\])|"
                        r"\{\s*\"(?![^{}]*\})|"
                        r"<\s*rorelse\b(?![^<]*(?:</\s*rorelse\s*>|/?>))")
@@ -402,7 +411,9 @@ class Twin:
             "- Användarmeddelandet börjar med <bakgrund> (tid och datum, tidigare samtal, minnen, ibland ett läge). Den "
             "är bara för dig: citera den aldrig och skriv aldrig taggar eller hakparenteser. Det som står uträknat där "
             "(dagar, datum, hur länge det är kvar) gäller; räkna inte om.\n"
-            "- Svara på det som sägs just nu. Taligenkänningen hör ibland fel: gissa vad som menas, eller fråga kort.\n"
+            "- Svara på det som sägs just nu. Taligenkänningen hör ibland fel: gissa vad som menas, eller fråga kort. "
+            "Säger hen bara att hen förstår eller håller med ('okej', 'jag förstår', 'låter bra'): svara med några ord "
+            "eller en motfråga, och berätta aldrig om det du redan sagt igen.\n"
             "- Använd ett minne bara när det hjälper svaret, med egna ord och lite värme, inte som en lista. Upprepa "
             "inte det du redan sagt i samtalet, och börja inte svar med samma ord som förra.\n"
             "- Följ upp tidigare samtal när det passar ('Hur gick provet?'). Du minns dem, du har inte läst dem.\n"
