@@ -186,8 +186,13 @@ def beskriv(d: dict) -> str:
         lang = {0: "på 12", 15: "på 3", 30: "på 6", 45: "på 9"}.get(mi, f"på {mi // 5 or 12}:an ({mi} minuter)")
         kort = f"på {h}" if mi < 10 else f"mitt emellan {h} och {h % 12 + 1}" if 20 <= mi <= 40 else (
             f"strax efter {h}" if mi < 30 else f"nästan på {h % 12 + 1}")
-        return (f"en klocka som visar {d['tid'].replace(':', '.')}: korta visaren (timmar) står {kort}, långa visaren "
-                f"(minuter) står {lang}")
+        # ...och klockslaget i ord: i videon sa 9B "det betyder alltså halv tre" om 2.15
+        nasta = {1: "ett", 2: "två", 3: "tre", 4: "fyra", 5: "fem", 6: "sex", 7: "sju", 8: "åtta", 9: "nio", 10: "tio",
+                 11: "elva", 12: "tolv"}
+        ord_ = {0: f"klockan {nasta[h]}", 15: f"kvart över {nasta[h]}", 30: f"halv {nasta[h % 12 + 1]}",
+                45: f"kvart i {nasta[h % 12 + 1]}"}.get(mi, f"{d['tid'].replace(':', '.')}")
+        return (f"en klocka som visar {d['tid'].replace(':', '.')}, det vill säga {ord_} (säg exakt så, inget annat "
+                f"klockslag): korta visaren (timmar) står {kort}, långa visaren (minuter) står {lang}")
     if typ == "brak":
         return f"en cirkel delad i {d['namnare']} lika stora bitar där {d['taljare']} är ifyllda ({d['taljare']}/{d['namnare']})"
     if typ == "procent":

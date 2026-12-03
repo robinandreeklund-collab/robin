@@ -2,7 +2,11 @@
 // ställer frågorna med röst genom appens mikrofon (VoxCPM:s egen röst, inte Robins: annars tror röstigenkänningen att
 // det är Robin), väntar ut svaret och tar en skärmbild av sidan med tavlan. Tider och hack: analys_lagg.py efteråt.
 //
-//   node twin/app/demo_matte.mjs [--vem elton] [--ut <katalog>]
+//   node twin/app/demo_matte.mjs [--vem elton] [--ut <katalog>] [--video]
+//
+// --video: en MP4 i twin/private/demo/ (gitignorerad). Bilden är sidans egna pixlar (CDP Page.startScreencast: bara
+// den här fliken renderad, aldrig skrivbordet eller andra fönster) och ljudet tappas inne i sidan från appens egen
+// Web Audio-uppspelning plus frågornas ljud. Ingen skärm- eller flikinspelning av operativsystemet.
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -13,6 +17,7 @@ const REPO = resolve(HERE, '..', '..');
 const argv = process.argv.slice(2);
 const flagga = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const VEM = flagga('vem', 'elton');
+const VIDEO = argv.includes('--video');
 const UT = flagga('ut', join(process.env.TEMP, 'matte_demo'));
 const APP = 'http://127.0.0.1:8790', TTS = 'http://127.0.0.1:8797', PORT = 9336;
 mkdirSync(UT, { recursive: true });
@@ -43,13 +48,33 @@ for (const [namn, text] of FRAGOR) {
 logg('frågornas ljud klart');
 
 const INJEKT = `(() => {
+  // inspelningens ljud: allt som sidan kopplar till högtalaren kopplas också till en mixer (bara den här sidans ljud)
+  const rec = new AudioContext({ sampleRate: 48000 }), recDest = rec.createMediaStreamDestination();
+  const tappar = new WeakMap(), connect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (mal, ...r) {
+    const ut = connect.call(this, mal, ...r);
+    try { if (mal instanceof AudioDestinationNode && this.context !== rec) {
+      let t = tappar.get(this.context);
+      if (!t) { t = this.context.createMediaStreamDestination(); tappar.set(this.context, t);
+        rec.createMediaStreamSource(t.stream).connect(recDest); }
+      connect.call(this, t);
+    } } catch (e) { /* */ }
+    return ut;
+  };
   const ac = new AudioContext({ sampleRate: 48000 }), dest = ac.createMediaStreamDestination();
+  const fragaTill = ac.createMediaStreamDestination(); rec.createMediaStreamSource(fragaTill.stream).connect(recDest);
+  let mr = null, bitar = [];
+  window.__inspelning = {
+    async starta() { await rec.resume(); bitar = []; mr = new MediaRecorder(recDest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000 });
+      mr.ondataavailable = (e) => e.data.size && bitar.push(e.data); const t = await new Promise((r) => { mr.onstart = () => r(Date.now()); mr.start(1000); }); return t; },
+    async stoppa() { await new Promise((r) => { mr.onstop = r; mr.stop(); }); const b = new Uint8Array(await new Blob(bitar).arrayBuffer());
+      let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return btoa(s); } };
   const c = document.createElement('canvas'); c.width = 320; c.height = 240; const g = c.getContext('2d');
   g.fillStyle = '#555'; g.fillRect(0, 0, 320, 240); const vtrack = c.captureStream(5).getVideoTracks()[0];
   navigator.mediaDevices.getUserMedia = async (k) => { await ac.resume(); const s = [];
     if (k && k.audio) s.push(dest.stream.getAudioTracks()[0].clone()); if (k && k.video) s.push(vtrack.clone()); return new MediaStream(s); };
   window.__demo = { async spela(b64) { await ac.resume(); const b = Uint8Array.from(atob(b64), (x) => x.charCodeAt(0));
-    const ab = await ac.decodeAudioData(b.buffer); const s = ac.createBufferSource(); s.buffer = ab; s.connect(dest); s.start(); return ab.duration; } };
+    const ab = await ac.decodeAudioData(b.buffer); const s = ac.createBufferSource(); s.buffer = ab; s.connect(dest); s.connect(fragaTill); s.start(); return ab.duration; } };
 })();`;
 
 const profil = join(REPO, 'brain', 'data', 'demo_chrome');
@@ -63,7 +88,13 @@ let mal = null;
 for (let i = 0; i < 60 && !mal; i++) { try { mal = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* */ } if (!mal) await vila(500); }
 const ws = new WebSocket(mal.webSocketDebuggerUrl); await new Promise((r) => { ws.onopen = r; });
 let nid = 0; const vantar = new Map();
-ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && vantar.has(d.id)) { const { r, f } = vantar.get(d.id); vantar.delete(d.id); d.error ? f(new Error(d.error.message)) : r(d.result); } };
+const rutor = [];  // skärmcastens bildrutor: [fil, tid i sekunder]
+const VDIR = join(UT, 'video'); if (VIDEO) mkdirSync(VDIR, { recursive: true });
+ws.onmessage = (m) => { const d = JSON.parse(m.data);
+  if (d.method === 'Page.screencastFrame') { const f = join(VDIR, `f${String(rutor.length).padStart(6, '0')}.jpg`);
+    writeFileSync(f, Buffer.from(d.params.data, 'base64')); rutor.push([f, d.params.metadata.timestamp]);
+    ws.send(JSON.stringify({ id: ++nid, method: 'Page.screencastFrameAck', params: { sessionId: d.params.sessionId } })); return; }
+  if (d.id && vantar.has(d.id)) { const { r, f } = vantar.get(d.id); vantar.delete(d.id); d.error ? f(new Error(d.error.message)) : r(d.result); } };
 const cdp = (method, params = {}) => new Promise((r, f) => { const id = ++nid; vantar.set(id, { r, f }); ws.send(JSON.stringify({ id, method, params })); });
 const kor = async (x) => { const r = await cdp('Runtime.evaluate', { expression: x, returnByValue: true, awaitPromise: true, userGesture: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.text); return r.result.value; };
 const bild = async (namn) => { const r = await cdp('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(UT, namn + '.png'), Buffer.from(r.data, 'base64')); };
@@ -73,6 +104,12 @@ await cdp('Page.addScriptToEvaluateOnNewDocument', { source: INJEKT });
 await cdp('Page.navigate', { url: `${APP}/?vem=${VEM}&test=1` });  // test=1: inget sparas (inga falska minnen)
 await vila(3000);
 for (let i = 0; i < 120; i++) { if (await kor(`!!document.getElementById('start') && !document.getElementById('start').classList.contains('varmer')`).catch(() => false)) break; await vila(1000); }
+let ljudStart = null;
+if (VIDEO) {
+  ljudStart = await kor('__inspelning.starta()');
+  await cdp('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: 1280, maxHeight: 760, everyNthFrame: 1 });
+  logg('spelar in');
+}
 await kor(`document.getElementById('start').click()`);
 logg('startade samtalet');
 const lage = () => kor('document.body.dataset.state || ""').catch(() => '');
@@ -105,6 +142,25 @@ for (const [namn, text] of FRAGOR) {
   logg(`${namn}: hörd "${sub}" | pratade efter ${r.efter_fragan_ms} ms från frågans slut | tavla: ${tavla}`);
 }
 writeFileSync(join(UT, 'resultat.json'), JSON.stringify(resultat, null, 1));
+if (VIDEO) {
+  await vila(1500);
+  await cdp('Page.stopScreencast');
+  const ljud = join(UT, 'ljud.webm'); writeFileSync(ljud, Buffer.from(await kor('__inspelning.stoppa()'), 'base64'));
+  // bildrutorna har egna tider (skärmcasten skickar bara när något ändras): concat med varaktighet per ruta
+  const snedstreck = (f) => f.split('\\').join('/');
+  const lista = rutor.map(([f, t], i) => `file '${snedstreck(f)}'\nduration ${Math.max(0.001, ((rutor[i + 1] || [0, t + 0.04])[1] - t)).toFixed(4)}`).join('\n')
+    + `\nfile '${snedstreck(rutor.at(-1)[0])}'\n`;
+  writeFileSync(join(UT, 'rutor.txt'), lista);
+  const forskjut = ljudStart / 1000 - rutor[0][1];  // ljudet startade så här långt efter första bildrutan
+  const mapp = join(REPO, 'twin', 'private', 'demo'); mkdirSync(mapp, { recursive: true });
+  const fil = join(mapp, `matte_demo_${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace(/[-:T]/g, '')}.mp4`);
+  const ff = ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', join(UT, 'rutor.txt'),
+    ...(forskjut >= 0 ? ['-itsoffset', forskjut.toFixed(3)] : ['-ss', (-forskjut).toFixed(3)]), '-i', ljud,
+    '-map', '0:v', '-map', '1:a', '-vf', 'fps=30,pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-shortest', fil];
+  await new Promise((r) => spawn('ffmpeg', ff, { stdio: 'inherit' }).on('exit', r));
+  logg(`video: ${fil} (${rutor.length} bildrutor, ljudet ${forskjut.toFixed(2)} s efter bilden)`);
+}
 logg('klart:', UT);
 stang();
 process.exit(0);
