@@ -1,10 +1,10 @@
 ---
 name: laxhjalp
 title: Läxhjälp
-description: Hjälp med läxor och skoluppgifter.
+description: Hjälp med läxor och skoluppgifter (matte har en egen skill: laxhjalp_matte).
 humor: neutral
 for: barn
-ord: läxa, läxor, läxan, matte, mattet, matten, glosor, uppgift, fattar inte
+ord: läxa, läxor, läxan, glosor, uppgift, fattar inte
 aktiv: true
 ---
 

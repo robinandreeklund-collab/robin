@@ -136,6 +136,21 @@
     border-radius: 14px; font-size: 14px; opacity: 0; transition: opacity .3s, transform .3s; pointer-events: none; z-index: 30;
     max-width: min(520px, calc(100vw - 40px)); text-align: center; }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
+  /* ---- whiteboarden (mattehjälpen): talet ritat så att barnen ser det, svaret när de räknat rätt ---- */
+  #tavla { position: fixed; right: 24px; top: calc(var(--safe-t) + 70px); width: min(44vw, 540px); z-index: 25;
+    background: #fdfdf8; color: #1d2733; border-radius: 22px; padding: 18px 20px 14px; box-shadow: 0 14px 40px rgba(0,0,0,.35);
+    opacity: 0; transform: translateX(30px); transition: opacity .35s, transform .35s; pointer-events: none;
+    font-family: 'Segoe Print', 'Comic Sans MS', 'Chalkboard SE', cursive; }
+  #tavla.show { opacity: 1; transform: none; pointer-events: auto; }
+  #tavla #tavlaRubrik { font-size: 40px; font-weight: 700; text-align: center; letter-spacing: .02em; margin: 2px 0 10px; }
+  #tavla #tavlaRubrik .svar { color: #1a9a4b; }
+  #tavla #tavlaRubrik .fraga { color: #d9480f; }
+  #tavla svg { width: 100%; height: auto; display: block; }
+  #tavla .tips { font-size: 17px; text-align: center; color: #4b5563; margin-top: 8px; min-height: 22px; }
+  #tavla button { position: absolute; top: 10px; right: 12px; border: 0; background: transparent; font-size: 26px; cursor: pointer;
+    color: #6b7280; line-height: 1; }
+  @media (max-width: 760px) { #tavla { left: 12px; right: 12px; width: auto; top: auto; bottom: calc(var(--safe-b) + 150px); }
+    #tavla #tavlaRubrik { font-size: 30px; } }
 
   /* ---- start ---- */
   #start { position: fixed; inset: 0; display: grid; place-items: center; z-index: 40; cursor: pointer;
@@ -205,6 +220,7 @@
     <h3>Ämnen</h3><div class="topics" id="ivTopics"></div>
   </aside>
   <div id="toast" class="glass"></div>
+  <div id="tavla"><button id="tavlaStang" title="Stäng tavlan">×</button><div id="tavlaRubrik"></div><svg id="tavlaRit"></svg><div class="tips" id="tavlaTips"></div></div>
   <div id="start"><div class="card glass">
     <b id="startName">Robin</b>
     <div class="tagline">AI-version av Robin</div>
@@ -304,6 +320,7 @@
             t.rt.push(ev);  // undertexten visas av live.html när ljudet spelas (onSub), inte när paketet kommer
           } else if (ev.type === 'end') { if (ev.lev) talPagar = false; else t.rt.end(ev.resume); }
           else if (ev.type === 'tool') chip(ev.label, ev.args);
+          else if (ev.type === 'tavla') visaTavla(ev);
           else if (ev.type === 'skill') chip('Skill: ' + ev.titel, { text: 'Humör: ' + ({ neutral: 'neutral', glad: 'glad', lugn: 'lugn', bestamd: 'bestämd', busig: 'busig', berattande: 'berättande' }[ev.humor] || ev.humor) });
           else if (ev.type === 'error') toast('Något gick fel: ' + ev.message);
           else if (ev.type === 'done' && ev.marks) console.log('rt', ev.marks);
@@ -602,6 +619,80 @@
       } catch (e) {}
     }, 3000);
   }
+
+
+  // ---- whiteboarden: talet i mattehjälpen ritat (servern skickar {type:'tavla', a, op, b, svar, ratt}) ----
+  // Gånger: rader med prickar (7 rader med 8). Plus: hundratal, tiotal och ental som klossar. Minus: hopp bakåt på en
+  // tallinje. Delat: prickarna fördelade i grupper. Svaret står som ? tills barnet har räknat rätt.
+  let tavlaT = 0;
+  const NS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; }
+  function svgText(parent, x, y, txt, size = 22, fill = '#1d2733', anchor = 'middle') { const t = svgEl('text', { x, y, 'font-size': size, fill, 'text-anchor': anchor, 'font-family': 'Segoe Print, Comic Sans MS, cursive' }, parent); t.textContent = txt; return t; }
+  const tavlaFarg = ['#3b82f6', '#f97316', '#10b981', '#a855f7'];
+  function ritaGanger(svg, a, b, tips) {
+    const r = Math.min(13, 280 / Math.max(a, b)), gap = r * 2.6, W = b * gap + 40, H = a * gap + 20;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    for (let i = 0; i < a; i++) for (let j = 0; j < b; j++)
+      svgEl('circle', { cx: 30 + j * gap, cy: 18 + i * gap, r, fill: tavlaFarg[i % 2] }, svg);
+    for (let i = 0; i < a; i++) svgText(svg, 10, 18 + i * gap + 6, String(i + 1), 13, '#9ca3af');
+    tips.textContent = `${a} rader med ${b} i varje`;
+  }
+  function klossar(svg, n, x0, y0, farg) {  // hundratal = stor ruta, tiotal = stav, ental = liten ruta
+    const h = Math.floor(n / 100), t = Math.floor((n % 100) / 10), e = n % 10; let x = x0;
+    for (let i = 0; i < h; i++) { svgEl('rect', { x, y: y0, width: 70, height: 70, rx: 4, fill: farg, opacity: .85 }, svg); x += 78; }
+    for (let i = 0; i < t; i++) { svgEl('rect', { x, y: y0, width: 12, height: 70, rx: 3, fill: farg }, svg); x += 18; }
+    for (let i = 0; i < e; i++) { svgEl('rect', { x, y: y0 + 58 - (i % 5) * 14, width: 12, height: 12, rx: 2, fill: farg, opacity: .7 }, svg); if (i % 5 === 4) x += 16; }
+    return { h, t, e };
+  }
+  function ritaPlus(svg, a, b, tips) {
+    svg.setAttribute('viewBox', '0 0 520 200');
+    svgText(svg, 40, 60, String(a), 22, tavlaFarg[0]); const ka = klossar(svg, a, 80, 15, tavlaFarg[0]);
+    svgText(svg, 40, 150, String(b), 22, tavlaFarg[1]); const kb = klossar(svg, b, 80, 105, tavlaFarg[1]);
+    tips.textContent = (ka.h || kb.h ? `hundratal ${ka.h} + ${kb.h}, ` : '') + `tiotal ${ka.t} + ${kb.t}, ental ${ka.e} + ${kb.e}`;
+  }
+  function ritaMinus(svg, a, b, tips) {  // tallinje: från a, hoppa bakåt tiotalen och sedan entalen
+    svg.setAttribute('viewBox', '0 0 520 170');
+    const lo = Math.max(0, a - b - 5), hi = a + 5, X = (v) => 20 + (v - lo) / Math.max(1, hi - lo) * 480;
+    svgEl('line', { x1: 15, y1: 120, x2: 505, y2: 120, stroke: '#1d2733', 'stroke-width': 3 }, svg);
+    const t = Math.floor(b / 10) * 10, e = b - t; let pos = a, k = 0;
+    const hopp = (steg, farg) => { const fr = pos, til = pos - steg, m = (X(fr) + X(til)) / 2;
+      svgEl('path', { d: `M ${X(fr)} 118 Q ${m} ${40 + (k % 2) * 14} ${X(til)} 118`, fill: 'none', stroke: farg, 'stroke-width': 3 }, svg);
+      svgText(svg, m, 52 + (k % 2) * 14, '−' + steg, 18, farg); pos = til; k++; };
+    for (let i = 0; i < t / 10; i++) hopp(10, tavlaFarg[0]);
+    if (e) hopp(e, tavlaFarg[1]);
+    for (const v of [a, a - b]) { svgEl('line', { x1: X(v), y1: 110, x2: X(v), y2: 130, stroke: '#1d2733', 'stroke-width': 3 }, svg); }
+    svgText(svg, X(a), 155, String(a), 18); svgText(svg, X(a - b), 155, '?', 20, '#d9480f');
+    tips.textContent = t ? `hoppa ${t / 10} tiotal bakåt${e ? ` och sedan ${e} till` : ''}` : `hoppa ${e} bakåt`;
+  }
+  function ritaDelat(svg, a, b, tips) {  // a prickar i b grupper
+    const per = Math.floor(a / b), rest = a % b, cols = Math.min(b, 4), rows = Math.ceil(b / cols);
+    const cw = 120, ch = 26 + Math.ceil(per / 5) * 18 + 16;
+    svg.setAttribute('viewBox', `0 0 ${cols * cw + 10} ${rows * ch + (rest ? 40 : 10)}`);
+    for (let g = 0; g < b; g++) { const gx = 8 + (g % cols) * cw, gy = 6 + Math.floor(g / cols) * ch;
+      svgEl('rect', { x: gx, y: gy, width: cw - 14, height: ch - 10, rx: 14, fill: 'none', stroke: '#9ca3af', 'stroke-width': 2, 'stroke-dasharray': '6 5' }, svg);
+      for (let i = 0; i < per; i++) svgEl('circle', { cx: gx + 16 + (i % 5) * 18, cy: gy + 18 + Math.floor(i / 5) * 18, r: 7, fill: tavlaFarg[g % 2] }, svg); }
+    for (let i = 0; i < rest; i++) svgEl('circle', { cx: 20 + i * 20, cy: rows * ch + 20, r: 7, fill: '#d9480f' }, svg);
+    tips.textContent = `${a} delat i ${b} lika stora grupper` + (rest ? `, ${rest} blir över` : '');
+  }
+  function visaTavla(ev) {
+    const a = parseInt(ev.a), b = parseInt(ev.b), op = ev.op, svg = $('tavlaRit'), tips = $('tavlaTips');
+    if (!isFinite(a) || !isFinite(b)) return;
+    svg.replaceChildren(); tips.textContent = '';
+    const tecken = { '·': '·', '+': '+', '−': '−', ':': ':' }[op] || op;
+    $('tavlaRubrik').innerHTML = '';
+    const rub = $('tavlaRubrik'); rub.append(`${a} ${tecken} ${b} = `);
+    const rest = /\((\d+) rest (\d+)\)/.exec(ev.svar || '');  // delat med rest: "5 rest 3", inte 5,75
+    const s = document.createElement('span'); s.className = ev.ratt ? 'svar' : 'fraga'; s.textContent = ev.ratt ? `${rest ? rest[1] + ' rest ' + rest[2] : ev.svar} ✓` : '?'; rub.append(s);
+    if (op === '·' && a <= 12 && b <= 12) ritaGanger(svg, a, b, tips);
+    else if (op === '+' && a + b < 1000) ritaPlus(svg, a, b, tips);
+    else if (op === '−' && a < 1000 && b <= a) ritaMinus(svg, a, b, tips);
+    else if (op === ':' && a <= 100 && b >= 1 && b <= 12) ritaDelat(svg, a, b, tips);
+    else svg.setAttribute('viewBox', '0 0 10 1');
+    $('tavla').classList.add('show');
+    clearTimeout(tavlaT); tavlaT = setTimeout(() => $('tavla').classList.remove('show'), 120000);
+  }
+  $('tavlaStang').onclick = () => $('tavla').classList.remove('show');
+  window.__visaTavla = visaTavla;  // test: rita ett tal från konsolen
 
   // ---- någon ny i bild: tvillingen hälsar själv ("Hej Elton!") och pratar sedan med den personen ----
   // Kameran kände igen Elton men tvillingen pratade vidare som med Robin. Nu: samma namn två gånger i rad (~6 s), ingen

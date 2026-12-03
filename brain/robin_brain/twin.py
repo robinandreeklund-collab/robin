@@ -441,6 +441,27 @@ class Twin:
             t = [x for x in t if x["function"]["name"] in self.verktyg]
         return {"tools": t} if t else {}
 
+    def _matte_rad(self) -> str:
+        """Talen i repliken uträknade, eller om ett svar ("femtiosex") stämmer med talet i förra repliken."""
+        from . import matte
+        t = getattr(self, "_senaste_fraga", "") or ""
+        rad = matte.facit(t)
+        self.matte_ratt = False  # whiteboarden (appen) visar svaret först när barnet har räknat rätt
+        if rad:
+            self.matte_nu = matte.rakna(t)[-1]
+            return rad
+        # Inget tal i repliken: gäller den ett tal från de senaste replikerna (barnets egen fråga "vad är 7 gånger 8?",
+        # eller tvillingens motfråga)? Då facit för det, och kontroll om repliken är ett svar ("femtiosex", "54").
+        senaste = [m["content"] for m in self._history()[-4:] if isinstance(m.get("content"), str)]
+        tidigare = next((x for x in reversed(senaste) if matte.rakna(x)), "")
+        self.matte_nu = matte.rakna(tidigare)[-1] if tidigare else None
+        if not tidigare:
+            return ""
+        k = matte.kontroll(t, tidigare)
+        self.matte_ratt = "är RÄTT" in k
+        return k or (matte.facit(tidigare).replace("Facit", "Facit för talet ni håller på med", 1)
+                     + "Hjälp med ett litet steg i taget, säg inte svaret.\n")
+
     def _system_prompt(self) -> str:
         """Den fasta delen (persona, vem, regler). Den ändras inte mellan replikerna, så att LM Studio kan
         återanvända sin cache för den och historiken. Det som ändras (tid, minnen, intervjuläget) står i _context."""
@@ -564,6 +585,7 @@ class Twin:
             # Intervjun bara när tvillingen själv tar initiativet: annars tog den över varje svar ("vill gärna veta mer").
             + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview and proactive and not getattr(self, "_halsa", False) else "")
             + (skills.prompt_block(skill) if skill else "")
+            + self._matte_rad()  # facit för mattehjälpen (matte.py): 9B räknade ibland fel
             + ("Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
                + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else "")
             + (FAKTA_PAMINNELSE if "?" in (getattr(self, "_senaste_fraga", "") or "") else "")
@@ -1039,6 +1061,7 @@ class Twin:
     def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None,
               halsa: bool = False) -> Iterator[str]:
         self._halsa = halsa and proactive
+        self.matte_nu, self.matte_ratt = None, False  # sätts i _matte_rad (facit och whiteboarden)
         # språket: taligenkänningens (sv/en/de) eller gissat ur texten; svaret kommer på samma språk
         self._sprak_nu = sprak if sprak in ("sv", "en", "de") else sprak_for_text(text)
         """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop.

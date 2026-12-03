@@ -864,6 +864,12 @@ class Handler(BaseHTTPRequestHandler):
                         if n == "be_om_rostprov" else None,
                         emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
                         proactive=proactive or halsa, halsa=halsa):
+                    if "first_token" not in marks and getattr(twin, "matte_nu", None):
+                        # whiteboarden i appen: talet som ritas (prickar, klossar, tallinje), svaret när barnet räknat rätt
+                        mt = re.match(r"(\S+) (\S) (\S+) = (.+)", twin.matte_nu)
+                        if mt:
+                            emit({"type": "tavla", "a": mt.group(1), "op": mt.group(2), "b": mt.group(3),
+                                  "svar": mt.group(4), "ratt": bool(getattr(twin, "matte_ratt", False))})
                     if "first_token" not in marks and not twin.last_skill:  # ingen skill: humöret styr rösten
                         try:
                             from robin_brain import stamning
