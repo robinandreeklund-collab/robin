@@ -22,7 +22,7 @@ const URL_MOTE = argv.find((a) => /^https?:\/\//.test(a));
 const VEM = (flagga('vem', 'gast') || 'gast').toLowerCase();
 const NAMN = flagga('namn', 'Robin (AI)');
 const SERVER = flagga('server', 'http://127.0.0.1:8790');
-const SPRAK = flagga('sprak', 'sv');  // "auto": Whisper väljer språk (engelska frågor översattes annars till svenska)
+const SPRAK = flagga('sprak', 'auto');  // språket avgörs per yttrande (sv/en/de); eller låst: sv, en, de
 const PORT = Number(flagga('port', '9333'));
 const TEST = argv.includes('--test');   // testsidan (test_mote.mjs): ingen anslutningsdialog
 const CHROME = flagga('chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe');
@@ -120,7 +120,7 @@ async function ljudIn(pcm, minSid) {
   else if (st.state === 'done' && st.text) {
     sid = randomUUID();
     if (bara_instammer(st.text)) { logg(`hörde "${st.text}" (instämmer, svarar inte)`); return; }
-    svara(st.text).catch((e) => { logg('svar:', e.message); slappTur(); });
+    svara(st.text, st.sprak).catch((e) => { logg('svar:', e.message); slappTur(); });
   }
 }
 
@@ -185,10 +185,10 @@ async function levSteg() {
 
 function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(true)').catch(() => {}); }
 
-async function svara(text) {
+async function svara(text, sprak = null) {
   tur = true;
   await kor('__tvilling.lyssna(false)');
-  logg(`hörde: "${text}"`);
+  logg(`hörde${sprak && sprak !== 'sv' ? ' (' + sprak + ')' : ''}: "${text}"`);
   const t0 = Date.now();
   if (levPagar) await levPagar;  // lyssnarbilder som redan är på väg ska ligga före talet
   const frame = levIgang ? null : await kor('__tvilling.frys()');
@@ -196,7 +196,7 @@ async function svara(text) {
   const bild = await kor('__tvilling.bild()').catch(() => null);
   const res = await fetch(`${SERVER}/api/rt`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, vem: VEM, ...(levIgang ? { lsid: LSID } : { frame }), kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}) }),
+    body: JSON.stringify({ text, vem: VEM, ...(levIgang ? { lsid: LSID } : { frame }), kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}), ...(sprak ? { sprak } : {}) }),
   });
   const las = res.body.getReader(), dek = new TextDecoder();
   let buf = '', forsta = null, svar = '', resume = 0;

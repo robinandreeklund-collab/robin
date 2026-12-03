@@ -224,8 +224,11 @@ class Session:
 
     def _run(self, audio, upto):
         try:
-            # sprak: "sv" (standard) eller "auto" (Meet-demot: engelska frågor översattes annars till svenska)
-            text = self.transcribe(audio, getattr(self, "sprak", "sv"))
+            # Språket avgörs en gång per yttrande ("auto", standard) och gäller sedan för resten av det: svenska,
+            # engelska eller tyska. Kan också låsas med ?sprak=sv|en|de.
+            text, lang = self.transcribe(audio, getattr(self, "lang", None) or getattr(self, "sprak", "auto"))
+            if len(audio) >= SR_ASR:  # minst en sekund tal: tillräckligt för att lita på språket
+                self.lang = lang
         except Exception as e:  # tolkningen får aldrig fastna
             print("lyssna: tolkning misslyckades:", e, flush=True)
             text = self.text
@@ -260,7 +263,9 @@ class Session:
         speech_s = sum(s["end"] - s["start"] for s in self.speech) / SR_ASR
         if not partial or speech_s < 0.25:
             return {"state": "noise", "partial": partial}
-        return {"state": "done", "text": refine(partial), "raw": partial, "speech_s": round(speech_s, 2)}
+        sprak = getattr(self, "lang", None) or "sv"
+        return {"state": "done", "text": refine(partial) if sprak == "sv" else partial.strip(), "raw": partial,
+                "speech_s": round(speech_s, 2), "sprak": sprak}
 
     def wav(self) -> bytes:
         """Hela yttrandet i mikrofonens takt (48 kHz), som wav: för röstigenkänning och röstträning."""

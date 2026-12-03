@@ -129,29 +129,56 @@ class Ears:
         pcm = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "pipe:0", "-f", "f32le",
                               "-ac", "1", "-ar", "16000", "pipe:1"], input=audio, capture_output=True, check=True).stdout
         samples = np.frombuffer(pcm, dtype=np.float32)
-        with self.lock:
-            # Namn och ord som Whisper annars hör fel ("Crewlo" blev "Cruel").
-            segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=True, initial_prompt=VOCAB)
-            return " ".join(s.text.strip() for s in segs).strip()
+        text, self.senaste_sprak = self.transcribe_sprak(samples, "auto", vad=True)
+        return text
 
-    def transcribe(self, samples, sprak: str = "sv") -> str:
-        """16 kHz float32 (lyssna.py: löpande tolkning medan man pratar). VAD är redan gjord där. sprak="auto": Whisper
-        väljer själv (med "sv" översattes engelska frågor till svenska i Meet-demot)."""
+    def sprak_for(self, samples) -> str:
+        """Vilket språk pratar man? Robin pratar svenska, engelska och lite tyska. Den flerspråkiga modellen avgör (ett
+        kodarpass, ~50 ms); osäkert, eller ett grannspråk som Whisper blandar ihop med svenska: svenska."""
+        m = self._flersprakig()
+        lang, prob, _ = m.detect_language(audio=samples[:16000 * 30])
+        if lang in ("en", "de") and prob >= 0.6:
+            return lang
+        if lang == "sv" and prob >= 0.9:
+            return "sv"
+        # Osäkert: tyska med svensk brytning (VoxCPM-klonen, och troligen Robin själv) gav "sv 0,72, de 0,03". Den tolkning
+        # modellen tror mest på (vägt medel av avg_logprob) avgör: tyska -0,37 mot svenska -0,47 på det provet.
+        basta, bast = "sv", -9.0
+        for l in ("sv", "en", "de"):
+            segs = list(m.transcribe(samples, language=l, beam_size=1, condition_on_previous_text=False)[0])
+            tid = sum(s.end - s.start for s in segs)
+            lp = sum(s.avg_logprob * (s.end - s.start) for s in segs) / tid if tid else -9.0
+            if lp > bast:
+                basta, bast = l, lp
+        return basta
+
+    def transcribe_sprak(self, samples, sprak: str = "auto", vad: bool = False) -> tuple[str, str]:
+        """(text, språk). sprak: "sv", "en", "de" eller "auto" (avgörs per yttrande). Svenska går genom KB-Whisper
+        (bäst på svenska, men den översätter allt annat till svenska, även med language="en"); engelska och tyska genom
+        large-v3-turbo."""
         self.warm()
         with self.lock:
-            if sprak in ("en", "auto"):  # flerspråkig modell, utan den svenska ordlistan som ledtråd
-                segs, _ = self._flersprakig().transcribe(samples, language=None if sprak == "auto" else sprak, beam_size=5,
-                                                         vad_filter=False, condition_on_previous_text=False)
-                return " ".join(x.text.strip() for x in segs).strip()
-            segs, _ = self.model.transcribe(samples, language=sprak, beam_size=5, vad_filter=False,
-                                            initial_prompt=VOCAB, condition_on_previous_text=False)
-            return " ".join(s.text.strip() for s in segs).strip()
+            if sprak == "auto":
+                sprak = self.sprak_for(samples)
+            if sprak in ("en", "de"):
+                segs, _ = self._flersprakig().transcribe(samples, language=sprak, beam_size=5, vad_filter=vad,
+                                                         condition_on_previous_text=False)
+            else:
+                sprak = "sv"
+                # Namn och ord som Whisper annars hör fel ("Crewlo" blev "Cruel").
+                segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=vad,
+                                                initial_prompt=VOCAB, condition_on_previous_text=False)
+            return " ".join(s.text.strip() for s in segs).strip(), sprak
+
+    def transcribe(self, samples, sprak: str = "sv") -> str:
+        """Bara texten (uppvärmningen och äldre anrop)."""
+        return self.transcribe_sprak(samples, sprak)[0]
 
 
 VOICE, EARS = Voice(), Ears()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lyssna  # noqa: E402
-LISTEN = lyssna.Sessions(EARS.transcribe)
+LISTEN = lyssna.Sessions(EARS.transcribe_sprak)
 FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8794")  # Avatar Forcing (af_server.py)
 
 
@@ -221,6 +248,7 @@ def varm_upp():
         try:
             VARM["steg"] = "hörseln"
             EARS.transcribe(np.zeros(16000, dtype=np.float32))
+            EARS.transcribe_sprak(np.zeros(16000, dtype=np.float32), "auto")
             for namn, url in (("hjärnan", "http://127.0.0.1:1234/v1/models"), ("rösten", TTS_URL + "/"),
                               ("ansiktet", FACE_URL + "/info")):
                 VARM["steg"] = f"väntar på {namn}"
@@ -594,7 +622,7 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(url.query)
             sid = q.get("sid", [""])[0]
             sess = LISTEN.get(sid, int(q.get("sr", ["48000"])[0]))
-            if q.get("sprak", [""])[0] in ("auto", "sv", "en"):
+            if q.get("sprak", [""])[0] in ("auto", "sv", "en", "de"):
                 sess.sprak = q["sprak"][0]
             st = sess.add(body, q.get("final", ["0"])[0] == "1")
             # Förhämtning: minnets inbäddning av delresultatet medan personen fortfarande pratar (memory.py cachar
@@ -621,7 +649,8 @@ class Handler(BaseHTTPRequestHandler):
             # bara_text=1 (WhatsApp-bryggan): bara texten. Röstigenkänningen sparar yttrandet för röstträning om den
             # tror att det är Robin, och en systers röstmeddelande får aldrig hamna där.
             who = {} if parse_qs(url.query).get("bara_text") else identify_speaker(body, text)
-            return self._send(200, json.dumps({"text": text, "s": round(time.perf_counter() - t0, 2), **who},
+            return self._send(200, json.dumps({"text": text, "s": round(time.perf_counter() - t0, 2),
+                                               "sprak": getattr(EARS, "senaste_sprak", "sv"), **who},
                                               ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/say":  # fast fras (hälsningen), utan att gå via hjärnan
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
@@ -638,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
                             test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"),
-                            kanal=req.get("kanal"))
+                            kanal=req.get("kanal"), sprak=req.get("sprak"))
         if url.path == "/api/chat":
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
@@ -662,7 +691,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"", "text/plain")
 
     def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None,
-            lsid: str | None = None, kanal: str | None = None):
+            lsid: str | None = None, kanal: str | None = None, sprak: str | None = None):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -826,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
                 VARM["senast"] = time.time()  # ett riktigt svar håller kedjan varm
         try:
             with lock:
-                for part in twin.reply(text, on_tool=lambda n, a, r: (
+                for part in twin.reply(text, sprak=sprak, on_tool=lambda n, a, r: (
                         gestures.append(json.loads(a or "{}").get("namn")) if n == "rorelse" else
                         after.append(json.loads(r or "{}").get("gest")) if n == "sten_sax_pase" else None,
                         PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())

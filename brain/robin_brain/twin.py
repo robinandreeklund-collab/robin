@@ -203,6 +203,32 @@ ENG_I = re.compile(ENG.pattern[:-3] + r"|me|about|your|tell|can|could|would|how|
                    r"wants|build|version|themselves|last|question|not|working|best)\b", re.I)
 
 
+TYSKA = re.compile(r"\b(ich|du|bist|ist|und|nicht|wie|was|das|ein|eine|kannst|sprichst|deutsch|hallo|danke|bitte|mein|dein|"
+                   r"sie|haben|habe|gut|guten|tag|morgen|abend|geht|es|dir|mir|wo|wohnst|arbeitest|heißt|heisst|bin|sind|"
+                   r"auch|sehr|schön|ja|nein|vielleicht|gerne|machen|machst|warum|wer|wann|kinder|familie|mit|von|zu|für)\b", re.I)
+
+
+def pratar_tyska(text: str) -> bool:
+    """Frågan är på tyska (Robin kan lite tyska): då svarar tvillingen på enkel tyska."""
+    ord_ = re.findall(r"[A-Za-zÄÖÜäöüß']+", text)
+    return len(ord_) >= 3 and (bool(re.search(r"[ßü]", text)) or len(TYSKA.findall(text)) / len(ord_) >= 0.4) \
+        and not re.search(r"[åÅ]", text)
+
+
+def sprak_for_text(text: str) -> str:
+    """Skrivna repliker (utan taligenkänningens språk): "en", "de" eller "sv"."""
+    return "de" if pratar_tyska(text) else "en" if pratar_engelska(text) else "sv"  # tyska först: "was" är också engelska
+
+
+SPRAK_LEDTRAD = {
+    "en": ("Hen pratar engelska med dig: svara på engelska, naturligt och kort, som Robin skulle göra.",
+           "(Answer only in English, even though everything above is in Swedish.)"),
+    "de": ("Hen pratar tyska med dig: svara på enkel tyska med korta meningar (Robin kan lite tyska, inte flytande).",
+           "(Antworte nur auf Deutsch, auch wenn alles andere oben auf Schwedisch steht: einfache, kurze Sätze. "
+           "Svara på tyska.)"),
+}
+
+
 def pratar_engelska(text: str) -> bool:
     """Frågan är på engelska ("Hello, what's your name?"): då svarar tvillingen på engelska (Meet-demot)."""
     ord_ = re.findall(r"[A-Za-zÅÄÖåäö']+", text)
@@ -454,7 +480,8 @@ class Twin:
             + ordbok.prompt_section(self.con) + "\n"   # bekräftade uttryck (ordbok.py)
             + f"## Vem du pratar med\n- {who}\n" + (f"- {self.kanal}\n" if self.kanal else "") + "\n"
             "## Regler\n"
-            "- Svara på svenska (på engelska om någon pratar engelska med dig), som Robin, i första person. Svaret läses upp: talspråk, korta meningar, inga listor, "
+            "- Svara på svenska (på engelska om någon pratar engelska med dig, på enkel tyska om någon pratar tyska), som "
+            "Robin, i första person. Svaret läses upp: talspråk, korta meningar, inga listor, "
             "ingen markdown, inga emojis. Oftast en eller två meningar, mer bara när någon vill höra en saga eller "
             "berättelse.\n"
             "- Användarmeddelandet börjar med <bakgrund> (tid och datum, tidigare samtal, minnen, ibland ett läge). Den "
@@ -487,6 +514,11 @@ class Twin:
             "aldrig att något är gjort som du inte har gjort med ett verktyg.\n"
             "- Intervjua inte i vanliga samtal; en motfråga när det är naturligt, inte varje gång.\n"
             "- Sten, sax, påse sköts åt dig: följ exakt det som står i <bakgrund>.\n"
+            # Sist (bara när någon pratar engelska eller tyska): ledtråden i användarmeddelandet räckte inte, 9B svarade
+            # "Hej! Det går bra" på "Hallo Robin, wie geht es dir?". Bara slutet av promptcachen räknas om.
+            + {"en": "\n## Språk just nu\nDen du pratar med pratar ENGELSKA. Hela ditt svar ska vara på engelska.\n",
+               "de": "\n## Språk just nu\nDen du pratar med pratar TYSKA. Hela ditt svar ska vara på enkel tyska "
+                     "(Antworte komplett auf Deutsch), även hälsningen.\n"}.get(getattr(self, "_sprak_nu", "sv"), "")
         )
 
     def _context(self, memories: list[dict], skill: dict | None = None, examples: list[str] | None = None,
@@ -997,7 +1029,9 @@ class Twin:
         except Exception:  # noqa: BLE001 - utan schema svarar modellen som vanligt
             return None
 
-    def reply(self, text: str, on_tool=None, proactive: bool = False) -> Iterator[str]:
+    def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None) -> Iterator[str]:
+        # språket: taligenkänningens (sv/en/de) eller gissat ur texten; svaret kommer på samma språk
+        self._sprak_nu = sprak if sprak in ("sv", "en", "de") else sprak_for_text(text)
         """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop.
         proactive=True: ingen har sagt något, tvillingen tar själv initiativet (intervjuläget)."""
         if proactive:
@@ -1032,8 +1066,8 @@ class Twin:
                               "bara det du faktiskt ser, och gissa inte på detaljer som inte syns tydligt.\n</bakgrund>")
             user = [{"type": "text", "text": ctx + text},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + look}}]
-            if pratar_engelska(text):
-                user[0]["text"] += "\n\n(Answer in English.)"
+            if self._sprak_nu in SPRAK_LEDTRAD:
+                user[0]["text"] += "\n\n" + SPRAK_LEDTRAD[self._sprak_nu][1]
         else:
             if not proactive and SEE.search(text):  # frågan gäller att se, men ingen bild: säg det (hittade på förut)
                 ctx = ctx.replace("</bakgrund>", "Du ser ingen bild av den du pratar med just nu: säg det kort om "
@@ -1041,10 +1075,9 @@ class Twin:
             if AI_FRAGA.search(text):
                 ctx = ctx.replace("</bakgrund>", "Frågan gäller om du är en AI eller den riktiga Robin: svara ärligt att du "
                                   "är Robins digitala tvilling, en AI med hans röst och ansikte, inte Robin själv.\n</bakgrund>")
-            if pratar_engelska(text):
-                ctx = ctx.replace("</bakgrund>", "Hen pratar engelska med dig: svara på engelska, naturligt och kort, "
-                                  "som Robin skulle göra.\n</bakgrund>")
-            user = ctx + text + ("\n\n(Answer in English.)" if pratar_engelska(text) else "")
+            if self._sprak_nu in SPRAK_LEDTRAD:
+                ctx = ctx.replace("</bakgrund>", SPRAK_LEDTRAD[self._sprak_nu][0] + "\n</bakgrund>")
+            user = ctx + text + ("\n\n" + SPRAK_LEDTRAD[self._sprak_nu][1] if self._sprak_nu in SPRAK_LEDTRAD else "")
         messages = [{"role": "system", "content": self._system_prompt()},
                     *self._history(), {"role": "user", "content": user}]
         self._log("user", "[tyst, tvillingen tog initiativet]" if proactive else text)
@@ -1058,7 +1091,7 @@ class Twin:
                 on_tool("rorelse", json.dumps({"namn": name}), json.dumps({"gors": name}))
         bad_om_rorelse = any(p.search(text) for p, _ in GEST_BEGARAN) or bool(re.search(r"\b(visa|gör)\b.*\b(min|ansikte|rörelse)", text, re.I))
         rep = Repeats(messages[1:-1], gesture, drop_lead=not bad_om_rorelse)
-        rep.engelska_ok = pratar_engelska(text)
+        rep.engelska_ok = self._sprak_nu == "en"
         rep.publik = self.listener == PUBLIK
         try:  # pratade vi för mindre än 20 minuter sedan? Då hälsar tvillingen inte igen.
             sist = self.con.execute("SELECT tid FROM samtal WHERE person = ? AND roll = 'assistant' ORDER BY id DESC "
@@ -1070,6 +1103,8 @@ class Twin:
         # 27B tänkte 2-10 s innan verktygen (rörelser, listor, påminnelser) men anropade dem lika bra utan; bara
         # minnesändringar ("kom ihåg", "glöm", "ändra") missades utan tänkande. Så: tänk bara för dem.
         effort = (config.REASONING if (proactive or MINNE_ORD.search(text)) else "none")             if wants_action(text) and not look else config.REASONING_TALK
+        if getattr(self, "_sprak_nu", "sv") != "sv":  # tyska/engelska: kort tänkande först, annars föll 9B tillbaka på svenska
+            effort = config.REASONING
         # Faktafrågor svaras med lägre temperatur (färre påhittade detaljer); lek, sagor och småprat behåller värmen
         gate_nu = getattr(self.last_underlag, "gate", "ingen")
         temp = (config.TEMPERATURE_FAKTA if gate_nu != "ingen" and not proactive and not LEKORD.search(text)

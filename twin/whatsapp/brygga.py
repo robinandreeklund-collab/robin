@@ -108,11 +108,13 @@ def ladda_upp_ogg(ogg: bytes) -> str:
 
 
 # ---------------- tal ----------------
-def tal_till_text(ljud: bytes) -> str:
+def tal_till_text(ljud: bytes) -> tuple[str, str]:
+    """(text, språk sv/en/de): taligenkänningen väljer språk per röstmeddelande."""
     req = urllib.request.Request(APP_URL + "/api/stt?bara_text=1", data=ljud, method="POST",
                                  headers={"Content-Type": "application/octet-stream"})
     with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read()).get("text", "")
+        d = json.loads(r.read())
+        return d.get("text", ""), d.get("sprak", "sv")
 
 
 def text_till_ogg(text: str, humor: str = "neutral") -> bytes:
@@ -145,10 +147,11 @@ def svara(fran: str, lyssnare: str, m: dict):
     t0 = time.perf_counter()
     typ = m.get("type")
     last_och_skriver(m["id"])
+    sprak = None  # text: tvillingen gissar språket ur texten
     if typ == "text":
         text, var_rost = m["text"]["body"], False
     elif typ == "audio":
-        text, var_rost = tal_till_text(hamta_media(m["audio"]["id"])), True
+        (text, sprak), var_rost = tal_till_text(hamta_media(m["audio"]["id"])), True
         if not text:
             skicka(fran, {"type": "text", "text": {"body": "Hörde inte riktigt, kan du säga det igen?"}})
             return
@@ -158,7 +161,7 @@ def svara(fran: str, lyssnare: str, m: dict):
     twin, las = tvilling(lyssnare)
     verktyg = []
     with las:
-        svar = "".join(twin.reply(text, on_tool=lambda n, a, r: verktyg.append(n)))
+        svar = "".join(twin.reply(text, sprak=sprak, on_tool=lambda n, a, r: verktyg.append(n)))
         humor = (twin.last_skill or {}).get("humor", "neutral")
     svar = re.sub(r"\s{2,}", " ", TAGG.sub("", svar)).strip() or "Hmm, jag vet inte riktigt vad jag ska säga."
     satt = K.get("svar_som", "speglar")

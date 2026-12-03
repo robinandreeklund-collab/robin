@@ -266,7 +266,7 @@
 
   // ---- skicka en replik och strömma svaret ----
   let busy = false;
-  async function send(text, speaker) {
+  async function send(text, speaker, sprak) {
     text = text.trim(); if (!text) return;
     // Levande ström (närvaron är igång): svaret fortsätter i samma ström, ansiktet lever medan han tänker
     const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
@@ -275,7 +275,7 @@
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     setSub(''); setStatus('thinking', 'Tänker');
     if (typeof proactiveStreak !== 'undefined') { proactiveStreak = 0; lastActivity = Date.now(); }  // Robin pratade
-    await ask({ text, vem: speaker || seen || vem }, myGen);
+    await ask({ text, vem: speaker || seen || vem, ...(sprak ? { sprak } : {}) }, myGen);
     busy = false; if (!playing && myGen === gen) idleStatus();
     if (typeof refreshProgress === 'function') refreshProgress();
   }
@@ -537,7 +537,7 @@
         else tryReact(Math.random() < 0.6 ? 'lyssna_nick' : 'lyssna_mm', 900);
         resetListen();
         if (r.who === 'robin' && !seen) idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);
-        send(r.text, r.who || null);
+        send(r.text, r.who || null, r.sprak || null);  // språket (sv/en/de) som taligenkänningen hörde
       } else if (r.state === 'noise') {
         lyssnaSlut(); resetListen(); you.classList.remove('show'); idleStatus();
       } else if (final) {  // klar från vår sida (släppt mellanslag): fråga igen tills sista tolkningen är klar
