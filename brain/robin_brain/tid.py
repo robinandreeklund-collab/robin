@@ -88,6 +88,78 @@ def relativ(iso: str, nu: datetime | None = None) -> str:
     return f"för {round(d / 365)} år sedan" if d >= 548 else "för ett år sedan"
 
 
+
+# --- tidpunkter som användaren säger dem ("på lördag kl. tio", "tisdag 14.20", "om en timme") -> datum/tid
+_TAL = {"en": 1, "ett": 1, "två": 2, "tre": 3, "fyra": 4, "fem": 5, "sex": 6, "sju": 7, "åtta": 8, "nio": 9, "tio": 10,
+        "elva": 11, "tolv": 12, "tretton": 13, "fjorton": 14, "femton": 15, "sexton": 16, "sjutton": 17, "arton": 18,
+        "nitton": 19, "tjugo": 20, "tjugoen": 21, "tjugotvå": 22, "tjugotre": 23, "trettio": 30, "fyrtiofem": 45}
+_TALORD = "|".join(sorted(_TAL, key=len, reverse=True))
+
+
+def _tal(x: str) -> int | None:
+    return int(x) if x.isdigit() else _TAL.get(x)
+
+
+def tolka_tid(text: str, nu: datetime | None = None) -> tuple[date | None, tuple[int, int] | None, datetime | None]:
+    """Det datum och klockslag som står i en svensk mening, räknat i kod (modellen räknade fel på veckodagar:
+    "på lördag" blev söndag). -> (datum, (timme, minut), exakt tidpunkt för "om en timme"/"om 20 minuter")."""
+    nu = nu or datetime.now()
+    t = text.lower()
+    m = re.search(rf"\bom\s+(\d+|{_TALORD}|en halv)\s*(minut|minuter|min|timme|timmar|h)\b", t) or \
+        re.search(r"\bom\s+(en\s+)?(halvtimme|kvart)\b", t)
+    if m:
+        if m.group(2) in ("halvtimme", "kvart"):
+            delta = timedelta(minutes=30 if m.group(2) == "halvtimme" else 15)
+        else:
+            n = 0.5 if m.group(1) == "en halv" else (_tal(m.group(1)) or 0)
+            delta = timedelta(minutes=n) if m.group(2).startswith("m") else timedelta(hours=n)
+        x = nu + delta
+        return x.date(), (x.hour, x.minute), x
+    d = None
+    idag = nu.date()
+    if re.search(r"\bi\s*övermorgon\b", t):
+        d = idag + timedelta(2)
+    elif re.search(r"\bimorgon\b|\bi morgon\b", t):
+        d = idag + timedelta(1)
+    elif re.search(r"\bidag\b|\bi kväll\b|\bikväll\b|\bi eftermiddag\b", t):
+        d = idag
+    if d is None and (m := _DATUM.search(t)):
+        dag, man = int(m.group(1)), MANADER.index(m.group(2)) + 1
+        ar = int(m.group(3)) if m.group(3) else idag.year
+        try:
+            d = date(ar, man, dag)
+            if not m.group(3) and d < idag:
+                d = date(ar + 1, man, dag)
+        except ValueError:
+            d = None
+    if d is None and (m := re.search(r"\b(nästa vecka\s+|veckan efter\s+|på\s+|nästa\s+|i\s+)?(" + "|".join(VECKODAGAR)
+                                     + r")(en|s)?\b", t)):
+        if m.group(1) != "i " or m.group(3) != "s":  # "i lördags" är bakåt: inget framtida datum
+            wd = VECKODAGAR.index(m.group(2))
+            n = (wd - idag.weekday()) % 7 or 7
+            if (m.group(1) or "").startswith(("nästa vecka", "veckan efter")):
+                n += 7
+            d = idag + timedelta(n)
+    kl = None
+    if (m := re.search(r"\b(?:kl(?:ockan|\.)?\s*)?(\d{1,2})[.:](\d{2})\b", t)):
+        h, mi = int(m.group(1)), int(m.group(2))
+        if h < 24 and mi < 60:
+            kl = (h, mi)
+    if kl is None and (m := re.search(rf"\b(?:kl(?:ockan|\.)?)\s*(halv\s+)?(\d{{1,2}}|{_TALORD})\b", t)):
+        h = _tal(m.group(2))
+        if h is not None and h < 24:
+            kl = (h - 1, 30) if m.group(1) else (h, 0)
+    if kl is None and (m := re.search(rf"\bhalv\s+(\d{{1,2}}|{_TALORD})\b", t)):  # "halv nio på söndag"
+        h = _tal(m.group(1))
+        if h is not None and 0 < h < 25:
+            kl = (h - 1, 30)
+    return d, kl, None
+
+
+def kommande_dagar(idag: date, n: int = 7) -> str:
+    return ", ".join(f"{VECKODAGAR[(idag + timedelta(i)).weekday()]} {(idag + timedelta(i)).day} "
+                     f"{MANADER[(idag + timedelta(i)).month - 1][:3]}" for i in range(2, n + 2))
+
 _MAN = "|".join(MANADER)
 _DATUM = re.compile(r"\b(\d{1,2})(?::e|:a)?\s+(" + _MAN + r")\b(?:\s+(\d{4}))?")
 _ISO = re.compile(r"\b(19\d\d|20\d\d)-(\d\d)-(\d\d)\b")
@@ -171,7 +243,7 @@ def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) 
     idag = nu.date()
     vecka = idag.isocalendar()[1]
     rader = [f"Det är {datum_text(idag, True)}, kl. {nu:%H:%M} ({dygn(nu.hour)}), vecka {vecka}. "
-             f"Imorgon är det {datum_text(idag + timedelta(1))}."]
+             f"Imorgon är det {datum_text(idag + timedelta(1))}. Sedan: {kommande_dagar(idag)}."]
     alla = hogtider(idag.year) + hogtider(idag.year + 1)
     nyss = [(d, n) for d, n in alla if 0 < (idag - d).days <= 3]
     snart = [(d, n) for d, n in alla if 0 <= (d - idag).days <= 30][:4]

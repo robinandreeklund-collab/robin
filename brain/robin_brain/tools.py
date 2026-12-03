@@ -169,13 +169,23 @@ class ToolRunner:
     # --- påminnelser ---
     def skapa_paminnelse(self, text, nar, for_vem=None):
         when = datetime.fromisoformat(nar)  # kastar om formatet är fel
+        # Modellen räknar själv ut ISO-datumet och räknade fel på veckodagar ("på lördag kl. tio" blev söndag, en
+        # tandläkartid på tisdag blev idag). Står dagen i det användaren sa räknas den i kod och vinner.
+        from . import tid
+        fraga = getattr(getattr(self, "twin", None), "_senaste_fraga", "") or ""
+        d, kl, exakt = tid.tolka_tid(fraga)
+        if exakt:
+            when = exakt.replace(second=0, microsecond=0)
+        elif d and d != when.date():
+            when = datetime.combine(d, when.time()) if kl is None else datetime(d.year, d.month, d.day, *kl)
         who = (for_vem or self.listener).lower()
         if not self.is_owner and who != self.listener:
             who = self.listener  # barn skapar bara påminnelser åt sig själva
         self.con.execute("INSERT INTO paminnelser (text, nar, for_vem, skapad_av) VALUES (?, ?, ?, ?)",
                          (text, when.isoformat(timespec="minutes"), who, self.listener))
         self.con.commit()
-        return {"skapad": {"text": text, "nar": when.isoformat(timespec="minutes"), "for_vem": who}}
+        return {"skapad": {"text": text, "nar": when.isoformat(timespec="minutes"), "for_vem": who,
+                           "sag_sa_har": f"{tid.datum_text(when.date())} klockan {when:%H:%M}"}}
 
     def visa_paminnelser(self):
         q = "SELECT text, nar, for_vem FROM paminnelser WHERE klar = 0 AND nar >= ?"
