@@ -454,10 +454,14 @@ class Twin:
         # eller tvillingens motfråga)? Då facit för det, och kontroll om repliken är ett svar ("femtiosex", "54").
         # Frågar barnet vad något är (bråk, procent, klockan, former): ett exempel ritas på tavlan (matte.tavla_for)
         # bara för barnen, eller när någon uttryckligen frågar vad något är; "vad är klockan?" är ingen matte
-        fragar = bool(re.search(r"\b(vad är|vad betyder|hur funkar|hur fungerar|förklara|hur läser|hur räknar)\b", t, re.I))
+        # "Kan du göra ett annat exempel med bråk?" ritade förut inget (bara "vad är"/"förklara" räknades): också
+        # exempel/visa/rita, och efter en tavla de senaste 5 minuterna gäller följdfrågor utan särskilda ord
+        fragar = bool(re.search(r"\b(vad är|vad betyder|hur funkar|hur fungerar|förklara|hur läser|hur räknar|exempel|"
+                                r"visa|rita|kan du göra)\b", t, re.I))
+        fragar = fragar or __import__("time").time() - getattr(self, "tavla_senast", 0) < 300
         nu_tid = bool(re.search(r"\b(vad|hur mycket) är klockan\b", t, re.I))
         if not nu_tid and (self.listener in BARNEN or fragar) and (ex := matte.tavla_for(t)):
-            self.tavla_exempel = ex
+            self.tavla_exempel, self.tavla_senast = ex, __import__("time").time()
             return (f"På whiteboarden bredvid dig visas nu {matte.beskriv(ex)}. Förklara utifrån den, kort och enkelt, "
                     "som om du pekar på tavlan ('titta här'), och ge sedan ett eget litet exempel att prova. Säg aldrig "
                     "att du använder ett verktyg.\n")

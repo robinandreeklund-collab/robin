@@ -137,9 +137,10 @@ class Ears:
         kodarpass, ~50 ms); osäkert, eller ett grannspråk som Whisper blandar ihop med svenska: svenska."""
         m = self._flersprakig()
         lang, prob, _ = m.detect_language(audio=samples[:16000 * 30])
-        if lang in ("en", "de") and prob >= 0.6:
+        kort = len(samples) < 16000 * 1.5  # "Come to see me." (0,8 s svenska) blev engelska: korta yttranden kräver mer
+        if lang in ("en", "de") and prob >= (0.9 if kort else 0.6):
             return lang
-        if lang == "sv" and prob >= 0.9:
+        if (lang == "sv" and prob >= 0.9) or kort:
             return "sv"
         # Osäkert: tyska med svensk brytning (VoxCPM-klonen, och troligen Robin själv) gav "sv 0,72, de 0,03". Den tolkning
         # modellen tror mest på (vägt medel av avg_logprob) avgör: tyska -0,37 mot svenska -0,47 på det provet.

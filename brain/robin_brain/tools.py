@@ -324,6 +324,9 @@ class ToolRunner:
     # --- kroppen (videon) ---
     def tavla(self, typ, **args):
         """Ritas i appen (servern skickar argumenten vidare som en tavla-händelse); här bara ett kvitto."""
+        import time
+        if getattr(self, "twin", None) is not None:
+            self.twin.tavla_senast = time.time()  # följdfrågor ritar också (twin._matte_rad)
         return {"ritat": typ, "obs": "Tavlan visar det nu. Prata om det du ritade, kort, och fråga barnet något om det."}
 
     def rorelse(self, namn):
