@@ -166,6 +166,31 @@ AUTO_JA = re.compile(r"^\W*(ja|jo|japp|precis|exakt|absolut|visst|självklart|kl
 AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat)\b", re.I)
 AUTO_GEST_PAUS = 2.0  # s mellan två egna gester
 RT_HALL_S = float(os.environ.get("TWIN_RT_HALL_S", "3.0"))  # rösten väntar högst så länge på att hjärnan skriver klart
+RT_AKTIVA = [0]  # svar som räknas just nu (röst/ansikte/hjärna på grafikkortet)
+RT_AKTIVA_LAS = threading.Lock()
+
+
+def hittills_senare(twin, lock, vanta_s: float = 0.5):
+    """Samtalet hittills (brain/robin_brain/samtal_hittills.py) skrivs om när svaret är färdigräknat: röst och ansikte
+    är då klara (webbläsaren spelar bara upp), så hjärnan krockar inte med dem. Räknas ett annat svar väntar den;
+    hinner den inte används förra sammanfattningen."""
+    def kor():
+        time.sleep(vanta_s)
+        for _ in range(4):
+            with RT_AKTIVA_LAS:
+                ledigt = RT_AKTIVA[0] == 0
+            if ledigt and lock.acquire(blocking=False):
+                try:
+                    t = time.perf_counter()
+                    if twin.uppdatera_hittills():
+                        print(f"samtalet hittills ({twin.listener}): {time.perf_counter() - t:.2f} s", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print("samtalet hittills:", e, flush=True)
+                finally:
+                    lock.release()
+                return
+            time.sleep(4)
+    threading.Thread(target=kor, daemon=True, name="hittills").start()
 
 
 AUTO_FUNDERA = re.compile(r"(?<![a-zåäö])(hmm|jag tror|kanske|bra fråga|låt mig tänka|vet inte riktigt|om jag minns|"
@@ -671,6 +696,8 @@ class Handler(BaseHTTPRequestHandler):
 
         def open_tag() -> bool:  # vänta med att dela när en tagg har börjat men inte slutat
             return "<" in buf and ">" not in buf.rsplit("<", 1)[1]
+        with RT_AKTIVA_LAS:
+            RT_AKTIVA[0] += 1
         try:
             with lock:
                 for part in twin.reply(text, on_tool=lambda n, a, r: (
@@ -721,6 +748,8 @@ class Handler(BaseHTTPRequestHandler):
                 w.join()
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()}})
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
+            if not test:
+                hittills_senare(twin, lock)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
             llm_done.set()
             text_q.put(None)
@@ -728,6 +757,9 @@ class Handler(BaseHTTPRequestHandler):
             llm_done.set()
             text_q.put(None)
             emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
+        finally:
+            with RT_AKTIVA_LAS:
+                RT_AKTIVA[0] -= 1
 
     def _chat(self, text: str, who: str, frame: int | None = None, proactive: bool = False):
         self.send_response(200)

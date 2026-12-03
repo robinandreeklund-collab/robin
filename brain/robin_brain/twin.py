@@ -17,7 +17,7 @@ from typing import Iterator
 from openai import OpenAI
 
 from . import llm
-from . import config, db, entiteter, episoder, intervju, ordbok, profil, skills, stamning, tid
+from . import config, db, entiteter, episoder, intervju, ordbok, profil, samtal_hittills, skills, stamning, tid
 from .memory import Memory
 from .tools import ToolRunner, tools_for
 
@@ -456,6 +456,7 @@ class Twin:
             f"<bakgrund>\n{tid.block(self.con, extra=[self.persona])}\n"
             + (f"Det viktigaste just nu:\n{core}\n" if core else "")
             + episoder.prompt_section(eps or [], self.listener)
+            + self._hittills_rad()
             + (f"Dagbok:\n{dag}\n" if dag else "")
             + (f"Saker du vet som kanske passar (använd bara om det hjälper svaret; det som inte gäller längre är "
                f"markerat):\n{mem}\n" if mem else "")
@@ -472,6 +473,19 @@ class Twin:
             + self._krock_fraga()
             + "</bakgrund>\n\n"
         )
+
+    def _hittills_rad(self) -> str:
+        """Samtalet hittills (samtal_hittills.py): det som fallit ur de ordagranna replikerna i pågående samtal."""
+        try:
+            return samtal_hittills.prompt_rad(self.con, self.listener)
+        except Exception:  # noqa: BLE001 - utan sammanfattning svarar tvillingen som förut
+            return ""
+
+    def uppdatera_hittills(self) -> bool:
+        """Körs av appen när det är tyst efter ett svar (aldrig medan röst och ansikte räknar)."""
+        if not self.save:
+            return False
+        return samtal_hittills.uppdatera(self.con, self.client, self.listener)
 
     def _history(self) -> list[dict]:
         rows = self.con.execute(
