@@ -199,3 +199,9 @@ design: Claude Design "Tvillingens träningsrum".
 Robins egen 3D-modell (TalkingGaussian, `twin/gaussian/`) kör som ansiktsserver i WSL. Starta `twin\gaussian\start_3d.ps1`
 och webbservern med `TWIN_FACE_URL=http://127.0.0.1:8793`. Snabbare än MuseTalk (0,15 s per sekund tal), skarpare
 ansikte, inga hack i testet. Gesterna (verktyget rorelse) vrider 3D-huvudet. MuseTalk-servern finns kvar som reserv.
+
+### Starta webbservern mot Avatar Forcing (nuvarande uppsättning, 2026-12-03)
+Utan `TWIN_FACE_URL` och `TWIN_TTS_URL` faller servern tillbaka på gamla MuseTalk (8791) och Piper-rösten.
+```powershell
+cd twin\app; $env:TWIN_HOST='0.0.0.0'; $env:TWIN_FACE_URL='http://127.0.0.1:8794'; $env:TWIN_TTS_URL='http://127.0.0.1:8797'; ..\..\brain\.venv\Scripts\python.exe -u server.py
+```
