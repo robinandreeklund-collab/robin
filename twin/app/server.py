@@ -165,6 +165,7 @@ def ssp_hander() -> list[str] | None:
 AUTO_JA = re.compile(r"^\W*(ja|jo|japp|precis|exakt|absolut|visst|självklart|klart|okej|mm)\b", re.I)
 AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat)\b", re.I)
 AUTO_GEST_PAUS = 2.0  # s mellan två egna gester
+RT_HALL_S = float(os.environ.get("TWIN_RT_HALL_S", "3.0"))  # rösten väntar högst så länge på att hjärnan skriver klart
 
 
 AUTO_FUNDERA = re.compile(r"(?<![a-zåäö])(hmm|jag tror|kanske|bra fråga|låt mig tänka|vet inte riktigt|om jag minns|"
@@ -553,6 +554,7 @@ class Handler(BaseHTTPRequestHandler):
         after: list[str] = []  # gester som ska komma direkt när talet är slut (sten, sax, påse: handen efter "påse!")
         text_q: "queue.Queue[str | None]" = queue.Queue()
         pcm_q: "queue.Queue[tuple[bytes, str | None] | None]" = queue.Queue()
+        llm_done, t_first_piece = threading.Event(), {}  # hjärnan klar / när första frasen kom (se voice_worker)
 
         def recv_exact(r, n):
             b = b""
@@ -568,6 +570,12 @@ class Handler(BaseHTTPRequestHandler):
         def voice_worker():  # text -> ljudbitar (strömmande röst)
             vu = urllib.parse.urlparse(TTS_URL)
             while (piece := text_q.get()) is not None:
+                # Hjärnan skriver klart först (högst RT_HALL_S): när språkmodell, röst och ansikte delade grafikkortet
+                # samtidigt (Windows tidsdelar mellan processerna) gick rösten 0,4x och ansiktet 0,5 s/block, dvs
+                # långsammare än realtid: 27 avbrott på ett svar om 39 s. Ensam skriver modellen ~110 token/s, så ett
+                # långt svar är klart på 2-3 s och sedan hinner röst och ansikte med 2x marginal. Första ljudet blev
+                # lika tidigt som förut (då 4,3 s), nu utan avbrott.
+                llm_done.wait(max(0.0, t_first_piece.setdefault("t", time.perf_counter()) + RT_HALL_S - time.perf_counter()))
                 conn = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
                 conn.request("POST", "/say_stream?humor=" + style["humor"], piece.encode("utf-8"))
                 r = conn.getresponse()
@@ -706,14 +714,18 @@ class Handler(BaseHTTPRequestHandler):
                 rest = (short + " " + buf).strip()
                 if rest:
                     say(rest)
+            marks.setdefault("llm_klar", time.perf_counter() - t0)
+            llm_done.set()
             text_q.put(None)
             for w in workers:
                 w.join()
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()}})
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
+            llm_done.set()
             text_q.put(None)
         except Exception as e:
+            llm_done.set()
             text_q.put(None)
             emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
 

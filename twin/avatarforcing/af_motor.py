@@ -79,6 +79,7 @@ KAK_STANGD = 0.02        # hakan (jawOpen) i tystnad
 LAPP_STANGD = 0.0        # läppöppningen (inre läppar / ansiktshöjd) i tystnad (sikta på stängd; 0,008 landade på 0,022)
 TYST_NIVA = 0.012        # ljudets RMS (-1..1) under det: tyst
 TYST_FORE, TYST_EFTER = 2, 2  # munnen öppnas 2 bilder före ljudet och stängs 2 bilder efter
+TYST_RAMP = 3            # ... och glider stängd/öppen över 3 bilder (inte på en bild)
 AV_SKIFT = 2             # bilder: modellen lägger munnen 120 ms före ljudet (uppmätt); ljudet förskjuts 2 bilder -> ca 40 ms
 KONTAKT = 0.7            # ögonkontakt: så mycket av blicken som dras mot kameran (resten: modellens egna blickar)
 BLICK_K_YAW = -0.0914    # Robins ögon mot huvudets vridning (blick per grad, uppmätt i hans video, r = -0,73)
@@ -915,16 +916,23 @@ class Session:
     def _tyst(self, k0: int, n: int = BLOCK) -> np.ndarray:
         """Hur tyst (0..1) det är kring varje bild k0..k0+n i talet: munnen ska vara stängd i tystnad och öppnas
         strax innan ljudet kommer (TYST_FORE bilder före, TYST_EFTER efter)."""
+        # Mjuk övergång (TYST_RAMP bilder, cosinus): den var 0/1, och när ljudet tystnade stängdes käken på EN bild
+        # (bild-till-bild-skillnaden 2,8x medianen exakt där talet slutade, och vid varje paus mitt i en mening).
+        # Räckvidden framåt (TYST_FORE + TYST_RAMP = 5) ryms i motorns framförhållning (LA_F), så ljudet finns redan.
         a = self.avatar
         nf = len(a) // HOP
-        rms = np.array([np.sqrt(np.mean(a[i * HOP:(i + 1) * HOP] ** 2)) if i < nf else 0.0
-                        for i in range(max(0, k0 - TYST_EFTER), k0 + n + TYST_FORE)])
-        out = np.zeros(n, np.float32)
+        fore, efter = TYST_FORE + TYST_RAMP, TYST_EFTER + TYST_RAMP
+        lo = max(0, k0 - efter)
+        hogt = [i for i in range(lo, k0 + n + fore)
+                if i < nf and np.sqrt(np.mean(a[i * HOP:(i + 1) * HOP] ** 2)) >= TYST_NIVA]
+        out = np.ones(n, np.float32)
         for j in range(n):
             k = k0 + j
-            lo = k - TYST_EFTER - max(0, k0 - TYST_EFTER)
-            w = rms[max(0, lo):lo + TYST_EFTER + TYST_FORE + 1]
-            out[j] = 1.0 if (len(w) == 0 or w.max() < TYST_NIVA) else 0.0
+            t = 1.0
+            for i in hogt:
+                d = (k - i - TYST_EFTER) if i <= k else (i - k - TYST_FORE)  # bilder utanför hållzonen
+                t = min(t, max(0.0, d / TYST_RAMP) if TYST_RAMP else (0.0 if d <= 0 else 1.0))
+            out[j] = 0.5 - 0.5 * math.cos(math.pi * min(1.0, t))
         return out
 
     def gest_kvar(self) -> int:
