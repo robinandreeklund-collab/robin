@@ -34,7 +34,7 @@ from robin_brain import Twin  # noqa: E402
 
 PORT = int(os.environ.get("TWIN_PORT", "8790"))
 VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")  # igenkänning (ansikte, röst)
-TTS_URL = os.environ.get("TWIN_TTS_URL", VOICE_URL)  # talet (voice_server_vox.py på 8797 med VoxCPM2)
+TTS_URL = os.environ.get("TWIN_TTS_URL", "http://127.0.0.1:8797")  # talet (voice_server_vox.py på 8797 med VoxCPM2)
 VOCAB = ("Robin, Evelina, Elton, Ellie, Tula, Fröjd, Hjo, Vättern, Crewlo, Vättaporten, Kupatana, "
          "Sven Fridén, Fredrik Åberg, Marie, Kerstin, Agnes, Bergboms, Blekinge Tekniska Högskola.")  # Robins klonade röst (Chatterbox)
 SENTENCE_END = re.compile(r"(.+?[.!?…:])(\s+|$)", re.S)
@@ -53,12 +53,17 @@ class Voice:
     Byts mot Robins egen klonade röst när den finns (research §4)."""
 
     def __init__(self, name: str = os.environ.get("TWIN_VOICE", "nst")):
-        from huggingface_hub import hf_hub_download
-        from piper import PiperVoice
-        base = f"sv/sv_SE/{name}/medium/sv_SE-{name}-medium.onnx"
-        hf_hub_download("rhasspy/piper-voices", base + ".json")
-        self.voice = PiperVoice.load(hf_hub_download("rhasspy/piper-voices", base))
+        self.name, self.voice = name, None  # Piper laddas först när VoxCPM inte svarar (reserv, tar annars RAM)
         self.lock = threading.Lock()
+
+    def _piper(self):
+        if self.voice is None:
+            from huggingface_hub import hf_hub_download
+            from piper import PiperVoice
+            base = f"sv/sv_SE/{self.name}/medium/sv_SE-{self.name}-medium.onnx"
+            hf_hub_download("rhasspy/piper-voices", base + ".json")
+            self.voice = PiperVoice.load(hf_hub_download("rhasspy/piper-voices", base))
+        return self.voice
 
     def say(self, text: str) -> bytes:
         """Robins klonade röst från röstservern (twin/voice/voice_server.py) om den kör, annars Piper."""
@@ -73,8 +78,10 @@ class Voice:
         except Exception:
             pass
         buf = io.BytesIO()
-        with self.lock, wave.open(buf, "wb") as w:
-            self.voice.synthesize_wav(text, w)
+        with self.lock:
+            v = self._piper()
+            with wave.open(buf, "wb") as w:
+                v.synthesize_wav(text, w)
         return buf.getvalue()
 
 # ---------------- tal till text (KB-Whisper) ----------------
@@ -129,7 +136,7 @@ VOICE, EARS = Voice(), Ears()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lyssna  # noqa: E402
 LISTEN = lyssna.Sessions(EARS.transcribe)
-FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8791")
+FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8794")  # Avatar Forcing (af_server.py)
 
 
 def face_info() -> dict | None:

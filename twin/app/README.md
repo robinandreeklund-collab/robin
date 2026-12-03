@@ -201,7 +201,7 @@ och webbservern med `TWIN_FACE_URL=http://127.0.0.1:8793`. Snabbare än MuseTalk
 ansikte, inga hack i testet. Gesterna (verktyget rorelse) vrider 3D-huvudet. MuseTalk-servern finns kvar som reserv.
 
 ### Starta webbservern mot Avatar Forcing (nuvarande uppsättning, 2026-12-03)
-Utan `TWIN_FACE_URL` och `TWIN_TTS_URL` faller servern tillbaka på gamla MuseTalk (8791) och Piper-rösten.
+Standard är nu Avatar Forcing (8794) och VoxCPM (8797); Piper laddas bara som reserv om VoxCPM inte svarar.
 ```powershell
-cd twin\app; $env:TWIN_HOST='0.0.0.0'; $env:TWIN_FACE_URL='http://127.0.0.1:8794'; $env:TWIN_TTS_URL='http://127.0.0.1:8797'; ..\..\brain\.venv\Scripts\python.exe -u server.py
+cd twin\app; $env:TWIN_HOST='0.0.0.0'; ..\..\brain\.venv\Scripts\python.exe -u server.py
 ```
