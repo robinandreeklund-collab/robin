@@ -16,11 +16,15 @@ from transformers import AutoModelForSequenceClassification, AutoTokenizer
 MODELL = os.environ.get("RERANKER_MODELL", "BAAI/bge-reranker-v2-m3")
 PORT = int(os.environ.get("RERANKER_PORT", "8799"))
 MAX_LEN = 320  # minnena är korta (högst ~400 tecken); kort längd håller VRAM nere bredvid LM Studio
-DEV = "cuda" if torch.cuda.is_available() else "cpu"
+# CPU som standard: på GPU:n tog den 1,4 GB VRAM, och då spillde språkmodellen över i delat minne och röst och ansikte
+# blev långsammare än realtid (osynkat). På CPU i bf16 tar 10 kandidater ~0,1 s. RERANKER_ENHET=cuda för GPU.
+DEV = os.environ.get("RERANKER_ENHET", "cpu")
+if DEV == "cuda" and not torch.cuda.is_available():
+    DEV = "cpu"
 
 tok = AutoTokenizer.from_pretrained(MODELL)
 model = AutoModelForSequenceClassification.from_pretrained(
-    MODELL, dtype=torch.float16 if DEV == "cuda" else torch.float32).to(DEV).eval()
+    MODELL, dtype=torch.float16 if DEV == "cuda" else torch.bfloat16).to(DEV).eval()
 LAS = threading.Lock()  # en GPU-körning i taget
 
 

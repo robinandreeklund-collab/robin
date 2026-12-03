@@ -157,10 +157,14 @@ class H(BaseHTTPRequestHandler):
             print(f"fel i {u.path}: {type(ex).__name__}: {ex}", flush=True)
             SESS.pop(sid, None)
             return self._send(500, b"", "text/plain")
+        fore = len(SESS)
         if final and not (lev and not lyssna):
             SESS.pop(sid, None)
         for k in [k for k, v in SESS.items() if time.time() - v.t > 300]:
             SESS.pop(k, None)
+        if len(SESS) < fore:  # sessionernas KV-minne är fritt: lämna tillbaka det till kortet, som delas med hjärnan och
+            import torch      # rösten (annars växte servern 4,2 -> 5,4 GB och tryckte ut dem i delat minne: osynkat)
+            gpu_run(torch.cuda.empty_cache)
         jpgs = list(_JPEG.map(lambda f: jpg(f, w, qual), frames))  # parallellt: 22 ms -> 3 ms per block
         if jpgs:
             print(f"{'lyssna' if lyssna else 'ström'} {sid[:6]}: {len(jpgs)} bilder på {time.perf_counter() - t0:.2f} s",

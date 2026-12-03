@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force $LOGG | Out-Null
 # namn, port, mapp, python, argument, miljö, matchning för -Stoppa
 $TJANSTER = @(
     @{ Namn = 'Reranker (minnet)';      Port = 8799; Mapp = $ROT;                          Py = 'twin\voice\.venv\Scripts\python.exe';
-       Arg = @('-u', 'brain\reranker_server.py');  Env = @{ HF_HUB_OFFLINE = '1' };         Match = 'reranker_server.py' },
+       Arg = @('-u', 'brain\reranker_server.py');  Env = @{ HF_HUB_OFFLINE = '1'; CUDA_VISIBLE_DEVICES = '' };  Match = 'reranker_server.py' },
     @{ Namn = 'Igenkänning (ansikte/röst)'; Port = 8792; Mapp = "$ROT\twin\voice";        Py = '.venv\Scripts\python.exe';
        Arg = @('-u', 'voice_server.py', '--bara-igenkanning'); Env = @{ HF_HUB_DISABLE_SYMLINKS_WARNING = '1' }; Match = 'voice_server.py' },
     @{ Namn = 'Rösten (VoxCPM)';        Port = 8797; Mapp = "$ROT\twin\voice";             Py = 'prov_modeller\.venv_voxcpm\Scripts\python.exe';
@@ -59,7 +59,7 @@ if ($Status) { Show-Status; return }
 if ($Stoppa) {
     foreach ($t in $TJANSTER) {
         Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match $t.Match } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false; Write-Host "stoppade $($t.Namn) ($($_.ProcessId))" }
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false -ErrorAction SilentlyContinue; Write-Host "stoppade $($t.Namn) ($($_.ProcessId))" }
     }
     return
 }
