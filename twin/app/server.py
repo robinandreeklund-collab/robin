@@ -185,6 +185,49 @@ def rt_logg(obj: dict):
         pass
 
 
+# Uppvärmning: hela kedjan (hörsel, hjärna, röst, ansikte) körs en gång innan man kan börja prata, så att första
+# riktiga svaret inte laggar. Sidan (app.html) låser "Starta samtal" tills redo. Efter en paus på VARM_PAUS s utan
+# svar värms den igen när sidan öppnas (grafikminnet kan ha flyttats ut av Windows under tiden).
+VARM = {"redo": False, "steg": "startar", "senast": 0.0, "pagar": False}
+VARM_LAS = threading.Lock()
+VARM_PAUS = float(os.environ.get("TWIN_VARM_PAUS", "300"))
+
+
+def varm_upp():
+    with VARM_LAS:
+        if VARM["pagar"]:
+            return
+        VARM.update(pagar=True, redo=False)
+
+    def kor():
+        import numpy as np
+        t = time.perf_counter()
+        try:
+            VARM["steg"] = "hörseln"
+            EARS.transcribe(np.zeros(16000, dtype=np.float32))
+            for namn, url in (("hjärnan", "http://127.0.0.1:1234/v1/models"), ("rösten", TTS_URL + "/"),
+                              ("ansiktet", FACE_URL + "/info")):
+                VARM["steg"] = f"väntar på {namn}"
+                for _ in range(300):  # högst 10 min: servrarna kan fortfarande starta
+                    try:
+                        urllib.request.urlopen(url, timeout=2).read()
+                        break
+                    except Exception:  # noqa: BLE001
+                        time.sleep(2)
+            for i, fraga in enumerate(("Hej! Hur mår du idag?", "Vad ska du göra i helgen?")):
+                VARM["steg"] = f"hela kedjan ({i + 1}/2)"
+                req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/rt", method="POST",
+                                             data=json.dumps({"text": fraga, "vem": "robin", "test": True}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    r.read()
+            print(f"uppvärmd på {time.perf_counter() - t:.1f} s", flush=True)
+        except Exception as e:  # noqa: BLE001  uppvärmningen får aldrig låsa appen
+            print("uppvärmning:", e, flush=True)
+        VARM.update(redo=True, steg="redo", pagar=False, senast=time.time())
+    threading.Thread(target=kor, daemon=True, name="varm").start()
+
+
 RT_AKTIVA = [0]  # svar som räknas just nu (röst/ansikte/hjärna på grafikkortet)
 RT_AKTIVA_LAS = threading.Lock()
 
@@ -411,6 +454,11 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/media/"):
             item = MEDIA.pop(p[7:], None)
             return self._send(200, *item) if item else self._send(404, b"", "text/plain")
+        if p == "/api/redo":  # sidan väntar på uppvärmningen innan man kan prata; ?vakna=1 värmer efter en paus
+            if parse_qs(url.query).get("vakna") and VARM["redo"] and time.time() - VARM["senast"] > VARM_PAUS:
+                varm_upp()
+            return self._send(200, json.dumps({"redo": VARM["redo"], "steg": VARM["steg"]}, ensure_ascii=False).encode("utf-8"),
+                              "application/json")
         if p == "/face/info":  # gesterna och lyssnarreaktionernas längd (lyssnarläget i live.html)
             info = face_info()
             return self._send(200 if info else 503, json.dumps(info or {}).encode(), "application/json")
@@ -729,6 +777,8 @@ class Handler(BaseHTTPRequestHandler):
             return "<" in buf and ">" not in buf.rsplit("<", 1)[1]
         with RT_AKTIVA_LAS:
             RT_AKTIVA[0] += 1
+            if not test:
+                VARM["senast"] = time.time()  # ett riktigt svar håller kedjan varm
         try:
             with lock:
                 for part in twin.reply(text, on_tool=lambda n, a, r: (
@@ -1083,6 +1133,7 @@ def main():
         import inspelning
         for ip in inspelning.lan_ips():
             print(f"Inspelningsläget i mobilen: https://{ip}:{PORT}/inspelning", flush=True)
+    varm_upp()  # körs mot den egna servern, som lyssnar från raden ovan
     srv.serve_forever()
 
 

@@ -146,6 +146,7 @@
   #start .go { margin-top: 26px; display: inline-flex; align-items: center; gap: 10px; padding: 14px 26px; border-radius: 999px;
     border: 0; background: var(--green); color: #fff; font-size: 17px; font-weight: 600; cursor: pointer; box-shadow: 0 10px 30px rgba(52,199,89,.35); }
   #start .go svg { width: 20px; height: 20px; }
+  #start.varmer { cursor: progress; } #start.varmer .go { opacity: .55; pointer-events: none; }
   #start .fine { margin-top: 18px; font-size: 12px; color: var(--muted); line-height: 1.45; }
 
   /* ---- dölj allt (h) ---- */
@@ -207,7 +208,7 @@
   <div id="start"><div class="card glass">
     <b id="startName">Robin</b>
     <div class="tagline">AI-version av Robin</div>
-    <button class="go"><svg><use href="#i-mic"/></svg>Starta samtal</button>
+    <button class="go"><svg><use href="#i-mic"/></svg><span id="startText">Starta samtal</span></button>
     <div class="fine">Mikrofonen och kameran används för att höra och känna igen dig.<br>Allt stannar på datorn hemma.</div>
   </div></div>
 </div>
@@ -289,6 +290,7 @@
       else body.frame = t.freeze ? t.freeze() : (t.frame ? t.frame() : null);
       if (window.__camGrab && !body.proaktiv) body.bild = window.__camGrab();  // vad kameran ser just nu
       body.skarm = { w: innerWidth, h: innerHeight, dpr: devicePixelRatio };  // bildstorleken anpassas efter skärmen
+      if (t.rt.onSub) t.rt.onSub(setSub);
       const res = await fetch('/api/rt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', started = false;
       for (;;) {
@@ -299,8 +301,7 @@
           const ev = JSON.parse(line); if (myGen !== gen) continue;
           if (ev.type === 'av') {
             if (!started) { started = true; playing = true; if (lev) talPagar = true; setStatus('speaking', 'Pratar'); }
-            if (ev.text) setSub(ev.text);
-            t.rt.push(ev);
+            t.rt.push(ev);  // undertexten visas av live.html när ljudet spelas (onSub), inte när paketet kommer
           } else if (ev.type === 'end') { if (ev.lev) talPagar = false; else t.rt.end(ev.resume); }
           else if (ev.type === 'tool') chip(ev.label, ev.args);
           else if (ev.type === 'skill') chip('Skill: ' + ev.titel, { text: 'Humör: ' + ({ neutral: 'neutral', glad: 'glad', lugn: 'lugn', bestamd: 'bestämd', busig: 'busig', berattande: 'berättande' }[ev.humor] || ev.humor) });
@@ -671,7 +672,20 @@
     $('startName').textContent = `Hej ${Name}!`; document.querySelector('#start .tagline').textContent = 'Prata med AI-pappa';
   }
   setStatus('', 'Redo');
+  // Uppvärmning (server.py, /api/redo): knappen öppnas först när hela kedjan har körts en gång, så att första svaret
+  // inte laggar. vakna=1: har tvillingen stått oanvänd en stund värms den igen innan man kan prata.
+  let varm = false;
+  (async function vantaVarm(forsta = true) {
+    try {
+      const r = await (await fetch('/api/redo' + (forsta ? '?vakna=1' : ''))).json();
+      varm = r.redo;
+      $('start').classList.toggle('varmer', !varm);
+      $('startText').textContent = varm ? 'Starta samtal' : `Värmer upp … (${r.steg})`;
+    } catch (e) { varm = true; $('start').classList.remove('varmer'); $('startText').textContent = 'Starta samtal'; return; }
+    if (!varm) setTimeout(() => vantaVarm(false), 1000);
+  })();
   $('start').onclick = async () => {
+    if (!varm) return;
     $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true); refreshProgress(); samtalIgang = true;
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
     const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();

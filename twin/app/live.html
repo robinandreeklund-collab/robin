@@ -180,6 +180,24 @@
   let stat = null;
   const newStat = () => ({ t0: performance.now(), uppehall: 0, uppehall_ms: 0, minsta_marginal_ms: 1e9, ritade: 0, hoppade: 0,
     avkodning_ms: 0, bitar: 0, bytes: 0, buffert_s: BUFFER_S, forsta_bild_ms: null, ankomst: [], stopp: [] });
+  // Undertexten följer uppspelningen, inte nätet: servern ligger före talet, så texten syntes förut innan han sa
+  // orden. Varje fras får sin starttid när dess ljud schemaläggs, och orden fylls i ett i taget i takt med ljudet
+  // (andel av frasens längd; tills frasens slut är känt med ungefär 14 tecken per sekund).
+  let subs = [], subVisad = '', subFn = null, subSlut = 0;
+  const TECKEN_S = 14;
+  function subVisa(t) { if (t !== subVisad) { subVisad = t; if (subFn) subFn(t); } }
+  function subTick(now) {
+    let c = null;
+    for (const x of subs) if (x.t0 <= now) c = x;
+    if (!c) { if (subVisad && now > subSlut + 2.5) subVisa(''); return; }
+    if (c.t1 !== null && now > c.t1) { subSlut = c.t1; if (now > c.t1 + 2.5 && c === subs[subs.length - 1]) { subs = []; subVisa(''); return; } }
+    const len = c.text.length;
+    const andel = c.t1 !== null ? (now - c.t0) / Math.max(0.2, c.t1 - c.t0) : (now - c.t0) * TECKEN_S / Math.max(1, len);
+    const upp = Math.min(len, andel * len * 1.05 + 1);  // ordet visas när det börjar sägas
+    const ord = c.text.split(' '); let pos = 0, n = 0;
+    for (const w of ord) { if (pos <= upp) n++; pos += w.length + 1; }
+    subVisa(ord.slice(0, n).join(' '));
+  }
   function schedule(item) {
     const now = actx.currentTime;
     if (started && tNext > 0 && tNext < now + 0.03) { stat.uppehall++; stat.uppehall_ms += Math.round((now + 0.03 - tNext) * 1000);
@@ -196,6 +214,10 @@
     const step = item.blobs.length ? item.dur / item.blobs.length : 0;
     item.blobs.forEach((blob, k) => frames.push({ t: start + k * step, blob, bmp: null, p: null }));
     tNext = start + item.dur;
+    if (item.text) {
+      if (subs.length && subs[subs.length - 1].t1 === null) subs[subs.length - 1].t1 = start;
+      subs.push({ t0: start, t1: null, text: item.text });
+    }
   }
   // Startbild: en ny ström som börjar i tomgångsbild startVid tar över först när tomgångsvideon visar just den
   // bilden (kom bilderna tidigare väntar de; förut gissades fördröjningen och huvudet hoppade vid starten).
@@ -256,7 +278,7 @@
   function rtPush0(ev) {
     chain = chain.then(async () => {
       actx = actx || new AudioContext(); if (actx.state !== 'running') await actx.resume();
-      if (!active) { active = true; endResume = null; frames.forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); }); frames = []; shown = false; started = false; pend = []; pendDur = 0; tNext = 0; stat = newStat(); }
+      if (!active) { active = true; endResume = null; frames.forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); }); frames = []; shown = false; started = false; pend = []; pendDur = 0; tNext = 0; stat = newStat(); subs = []; }
       stat.bitar++; stat.bytes += (ev.audio || '').length + (ev.frames || []).reduce((a, f) => a + f.length, 0);
       const nBilder = ev.blobs ? ev.blobs.length : ev.frames.length;
       const td = performance.now();
@@ -273,15 +295,17 @@
       stat.avkodning_ms += performance.now() - td;
       // analys_lagg.py: när paketet kom (s från frågan), dess ljudlängd och hur mycket som låg köat före det
       stat.ankomst.push([+((td - stat.t0) / 1000).toFixed(3), +dur.toFixed(3), started ? Math.round((tNext - actx.currentTime) * 1000) : null]);
-      const item = { buf, dur, blobs };
+      const item = { buf, dur, blobs, text: ev.text || null };
       if (started) schedule(item);
       else { pend.push(item); pendDur += dur; if (pendDur >= BUFFER_S) flush(); }
     });
     return chain;
   }
-  function rtEnd(resume) { chain = chain.then(() => { if (!started) flush(); endResume = resume; nextK = null; vantK.clear(); }); return chain; }
+  function rtEnd(resume) { chain = chain.then(() => { if (!started) flush(); endResume = resume;
+    if (subs.length && subs[subs.length - 1].t1 === null) subs[subs.length - 1].t1 = tNext; nextK = null; vantK.clear(); }); return chain; }
   function rtDone() { return new Promise(r => { doneCb = r; if (!active) { doneCb = null; r(); } }); }
   function rtStop() {
+    subs = []; subVisa('');
     sources.splice(0).forEach(s => { try { s.stop(); } catch (e) {} });
     frames.forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); }); frames = []; active = false; endResume = null; cv.classList.remove('on'); shown = false; idle.play().catch(() => {});
     nextK = null; vantK.clear(); if (vantT) { clearTimeout(vantT); vantT = null; } marks.splice(0).forEach(m => m.res()); startVid = null;
@@ -290,6 +314,7 @@
   }
   (function loop() {
     reactTick();
+    if (actx) subTick(actx.currentTime);
     if (active && actx) {
       const now = actx.currentTime;
       // avkoda bilderna för den närmaste halvsekunden i förväg (högst ett fåtal bilder i minnet)
@@ -349,7 +374,7 @@
   window.__twin = { play, stop() { stop(); rtStop(); }, frame, freeze, react, reacting: () => !!reacting, ensureCtx() { idle.play().catch(() => {}); actx = actx || new AudioContext(); actx.resume(); },
     rt: { push: rtPush, end: rtEnd, done: rtDone, active: () => active, mark: rtMark,
       ahead: () => (active && actx ? Math.max(0, tNext - actx.currentTime) + pendDur : 0),
-      startVid(c) { startVid = c; } } };
+      startVid(c) { startVid = c; }, onSub(fn) { subFn = fn; } } };
   addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
 })();
 </script>
