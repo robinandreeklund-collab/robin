@@ -67,6 +67,8 @@ class Repeats:
         self.first = True
         self.gestures: list[str] = []
         self.said: list[set[str]] = []
+        svar = [m["content"] for m in history if m.get("role") == "assistant" and isinstance(m.get("content"), str)]
+        self.inledningar = {i for i in map(_inledning, svar[-3:]) if i}
         for m in history:
             if m.get("role") == "assistant" and isinstance(m.get("content"), str):
                 for s, _ in SENTENCE.findall(m["content"] + " "):
@@ -114,6 +116,10 @@ class Repeats:
             s = HALSNING.sub("", s).strip()
             if not s:
                 return ""  # nästa mening blir den första
+        if (i := _inledning(s)) and i in self.inledningar:  # samma "Jo, då." som förra svaret: bort
+            s = INLEDNING.sub("", s, count=1).strip()
+            if not s:
+                return ""  # nästa mening blir den första
         self.first = False
         s = HEHE.sub("", s).strip()
         return s[:1].upper() + s[1:] if s else s
@@ -137,6 +143,15 @@ class Repeats:
 # Interna block som 9B-modellen ibland skriver som text i stället för att anropa verktyget: läses aldrig upp.
 FYLL_FORST = re.compile(r"^\s*(så här|så där|såhär|sådär)\s*[?!.]?\s*$", re.I)
 HEHE = re.compile(r"^\s*(hehe+|hihi+)\s*[,!.]?\s*", re.I)
+# Inledningsord som 9B fastnar i ("Jo, då." först i elva svar i rad i Meet-demot 2026-12-03): samma inledning som i
+# något av de tre senaste svaren stryks.
+INLEDNING = re.compile(r"^\s*(jo,?\s*då|ja,?\s*då|japp|jaha|okej|ok|jo|ja|jajamän|absolut|visst|precis|nämen|men)"
+                       r"\s*[,.!]+\s*", re.I)
+
+
+def _inledning(s: str) -> str | None:
+    m = INLEDNING.match(s)
+    return re.sub(r"\W", "", m.group(1).lower()) if m else None
 HALSNING = re.compile(r"^\s*(hej\s*hej|hejsan|hej|hallå|tjena|tjenare|god\s+(morgon|kväll|eftermiddag|dag))"
                       r"(\s+[A-ZÅÄÖ][a-zåäö]+)?\s*[!.,]+\s*", re.I)
 # [anropade verktyget ...] och andra hakparenteser (blindtestet 2026-12-02) läses aldrig upp
@@ -958,6 +973,9 @@ class Twin:
             user = [{"type": "text", "text": ctx + text},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + look}}]
         else:
+            if not proactive and SEE.search(text):  # frågan gäller att se, men ingen bild: säg det (hittade på förut)
+                ctx = ctx.replace("</bakgrund>", "Du ser ingen bild av den du pratar med just nu: säg det kort om "
+                                  "frågan gäller vad du ser, och hitta inte på något.\n</bakgrund>")
             user = ctx + text
         messages = [{"role": "system", "content": self._system_prompt()},
                     *self._history(), {"role": "user", "content": user}]

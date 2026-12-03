@@ -111,7 +111,21 @@ async function ljudIn(pcm, minSid) {
   const st = await r.json();
   if (minSid !== sid || tur) return;
   if (st.state === 'noise') sid = randomUUID();
-  else if (st.state === 'done' && st.text) { sid = randomUUID(); svara(st.text).catch((e) => { logg('svar:', e.message); slappTur(); }); }
+  else if (st.state === 'done' && st.text) {
+    sid = randomUUID();
+    if (bara_instammer(st.text)) { logg(`hörde "${st.text}" (instämmer, svarar inte)`); return; }
+    svara(st.text).catch((e) => { logg('svar:', e.message); slappTur(); });
+  }
+}
+
+// "Okej.", "Jaha.", "Mm." efter ett svar är att lyssna, inte en fråga: förut återberättade han då hela förra svaret.
+// Ett ensamt ord som inte är en hälsning är oftast fel hört ("Arkivet.") och besvaras inte heller.
+const INSTAMMER = /^(okej|ok|okej då|jaha|aha|ah|mm+|mhm|hm+|ja|jaa|ja ja|japp|jo|nej|nä|jaså|varsågod|tack|tack så mycket|precis|absolut|bra|vad bra|snyggt|kul|ok då|visst)$/i;
+const HALSNING = /^(hej|hejsan|hallå|tjena|tjenare|hejhej|god morgon|godmorgon)$/i;
+function bara_instammer(text) {
+  const t = text.toLowerCase().replace(/[.!?,…]/g, '').replace(/\s+/g, ' ').trim();
+  if (!t || INSTAMMER.test(t)) return true;
+  return t.split(' ').length === 1 && !HALSNING.test(t);
 }
 
 function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(true)').catch(() => {}); }
@@ -122,9 +136,11 @@ async function svara(text) {
   logg(`hörde: "${text}"`);
   const t0 = Date.now();
   const frame = await kor('__tvilling.frys()');
+  // stillbild av den man pratar med (bara i minnet); hjärnan tittar på den när frågan gäller att se ("ser du mig?")
+  const bild = await kor('__tvilling.bild()').catch(() => null);
   const res = await fetch(`${SERVER}/api/rt`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, vem: VEM, frame, kanal: 'meet', skarm: { w: 600, h: 600 } }),
+    body: JSON.stringify({ text, vem: VEM, frame, kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}) }),
   });
   const las = res.body.getReader(), dek = new TextDecoder();
   let buf = '', forsta = null, svar = '', resume = 0;

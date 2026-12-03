@@ -16,6 +16,13 @@
   let nivaMax = 0;              // högsta nivån i blandningen sedan senaste status()
   const fjarrspar = [];         // håller kvar ljud-elementen för mötesljudet (Chrome tystar annars WebAudio-källan)
   let pcm16 = [], pcmLen = 0;
+  const egna = [];              // våra kameraspår (kloner av canvasens), så att de skiljs från de andras video
+  let senastBild = 0;
+  const rit = { n: 0, sena: 0, max: 0, hopp: 0, t: 0 };  // ritmätning: bilder, sena (>60 ms), längsta glapp, överhoppade
+  function skickaBild() {
+    senastBild = performance.now();
+    for (const t of [vtrack, ...egna]) if (t && t.readyState === 'live' && typeof t.requestFrame === 'function') t.requestFrame();
+  }
 
   function init() {
     if (actx) return;
@@ -23,7 +30,10 @@
     dest = actx.createMediaStreamDestination();
     canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
     g = canvas.getContext('2d'); g.fillStyle = '#e9e7e2'; g.fillRect(0, 0, W, H);
-    vtrack = canvas.captureStream(FPS).getVideoTracks()[0];
+    // captureStream(0) + requestFrame efter varje ritad bild: med captureStream(25) tog webbläsaren bilder på sin egen
+    // klocka, i otakt med ritningen, så vissa bilder kom två gånger och andra inte alls (små tickar i tomgången).
+    vtrack = canvas.captureStream(0).getVideoTracks()[0];
+    setInterval(() => { if (performance.now() - senastBild > 250) skickaBild(); }, 250);  // stilla bild: ändå några per sekund
     // Mötesljudet: alla fjärrspår blandas, tas ner till 16 kHz och skickas i bitar om 200 ms.
     mix = actx.createGain();
     const sp = actx.createScriptProcessor(4096, 1, 1);
@@ -53,7 +63,7 @@
   if (md) md.getUserMedia = async (c) => {
     init(); if (actx.state !== 'running') await actx.resume().catch(() => {});
     const spar = [];
-    if (c && c.video) spar.push(vtrack.clone());
+    if (c && c.video) { const k = vtrack.clone(); egna.push(k); spar.push(k); }
     if (c && c.audio) spar.push(dest.stream.getAudioTracks()[0].clone());
     if (!spar.length && origGUM) return origGUM(c);
     return new MediaStream(spar);
@@ -123,8 +133,10 @@
     let i = -1; while (i + 1 < kö.length && kö[i + 1].t <= now) i++;
     if (i >= 0 && kö[i].bmp) {
       for (let j = 0; j < i; j++) { const b = kö[j].bmp; if (b && b !== 'fel') b.close(); }
+      rit.hopp += i;
+      const pn = performance.now(); if (rit.t) { const dt = pn - rit.t; rit.max = Math.max(rit.max, dt); if (dt > 60) rit.sena++; } rit.t = pn; rit.n++;
       const f = kö[i]; kö.splice(0, i + 1);
-      if (f.bmp !== 'fel') { g.drawImage(f.bmp, 0, 0, W, H); if (cur && cur.bmp && cur.bmp !== 'fel') cur.bmp.close(); cur = f; if (f.idx !== undefined) visadIdx = f.idx; }
+      if (f.bmp !== 'fel') { g.drawImage(f.bmp, 0, 0, W, H); skickaBild(); if (cur && cur.bmp && cur.bmp !== 'fel') cur.bmp.close(); cur = f; if (f.idx !== undefined) visadIdx = f.idx; }
     }
     if (talar && slutResume !== null && !kö.length && now >= tNext) {  // klart: tillbaka till tomgången där talet slutade
       talar = false; fryst = false; idleNasta = slutResume % Math.max(1, idle.length); idleT = now; slutResume = null;
@@ -158,6 +170,22 @@
       return Math.round((tNext - actx.currentTime) * 1000);
     },
     slut(resume) { slutResume = Number(resume) || 0; if (!talar) { fryst = false; idleNasta = slutResume; ut({ typ: 'klar' }); } },
+    bild() {  // stillbild av den största videon som inte är vår egen (den man pratar med), JPEG base64, eller null
+      const vara = new Set([vtrack, ...egna].filter(Boolean).map((t) => t.id));
+      let basta = null, yta = 0;
+      for (const v of document.querySelectorAll('video')) {
+        const t = v.srcObject && v.srcObject.getVideoTracks ? v.srcObject.getVideoTracks()[0] : null;
+        if (!t || vara.has(t.id) || t.readyState !== 'live' || !v.videoWidth) continue;
+        const r = v.getBoundingClientRect(), a = r.width * r.height;
+        if (a > yta) { yta = a; basta = v; }
+      }
+      if (!basta) return null;
+      const sk = Math.min(1, 640 / Math.max(basta.videoWidth, basta.videoHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(basta.videoWidth * sk); c.height = Math.round(basta.videoHeight * sk);
+      c.getContext('2d').drawImage(basta, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.8).split(',')[1];
+    },
+    rit() { const r = { ...rit }; delete r.t; rit.n = rit.sena = rit.max = rit.hopp = 0; r.max = Math.round(r.max); return r; },
     status() { const n = nivaMax; nivaMax = 0; return { actx: actx && actx.state, idle: idle.length, talar, fryst, lyssnar, ljudspar: fjarrspar.length, kö: kö.length, niva: +n.toFixed(4), pcs: pcs.map((p) => p.connectionState) }; },
     async mottaget() {  // ljudnivå per mottaget spår enligt WebRTC (inbound-rtp), och om spåret är kopplat till blandningen
       const ut_ = [];
