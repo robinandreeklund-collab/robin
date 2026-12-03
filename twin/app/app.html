@@ -450,7 +450,7 @@
       const n = lpend.reduce((a, b) => a + b.length, 0), pcm = new Int16Array(n); let o = 0;
       for (const b of lpend) { pcm.set(b, o); o += b.length; }
       lpend = [];
-      const q = `sid=${mySid}&state=${encodeURIComponent(JSON.stringify({ c: lstate }))}`;
+      const q = `sid=${mySid}&state=${encodeURIComponent(JSON.stringify({ c: lstate }))}&skw=${innerWidth}&skh=${innerHeight}`;  // samma bildstorlek som talet
       const nu = performance.now(), bild = !final && window.__camGrab && nu - lsistaBild > 600 ? window.__camGrab() : null;
       if (bild) { lsistaBild = nu; await fetch(`/face/lyssna?${q}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' },
         body: Uint8Array.from(atob(bild), c => c.charCodeAt(0)) }).catch(() => {}); }

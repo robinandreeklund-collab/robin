@@ -389,15 +389,24 @@ def twin_for(who: str, test: bool = False) -> tuple[Twin, threading.Lock]:
         return TWINS[key]
 
 
-def jpeg_for(screen) -> dict:
+FJARR_W = os.environ.get("TWIN_FJARR_W", "1024")  # bildbredd till andra datorer i nätet (laptopen)
+
+
+def jpeg_for(screen, ip: str | None = None) -> dict:
     """Bildstorlek i strömmen efter webbläsarens skärm. Mobilen (smal skärm) får 600 px och lite lägre kvalitet:
     med datorstorleken (832 px, kvalitet 90, ca 350 kB per bild) hoppade den över hälften av bildrutorna och
-    ljudet hackade (diag 2026-11-30: 100-280 MB per svar)."""
+    ljudet hackade (diag 2026-11-30: 100-280 MB per svar). Andra datorer i nätet får FJARR_W px: laptopen hoppade
+    över 2-3 % av 1280-bilderna (avkodningen hann inte, analys_lagg.py 2026-12-03). Samma val för tal och lyssnande,
+    annars byter bilden storlek mitt i strömmen."""
     try:
         w, h = float(screen["w"]), float(screen["h"])
+        if min(w, h) < 700:
+            return {"w": "600", "q": "82"}
     except (TypeError, KeyError, ValueError):
-        return {}
-    return {"w": "600", "q": "82"} if min(w, h) < 700 else {}
+        pass
+    if ip and not ip.startswith("127.") and ip != "::1" and FJARR_W:
+        return {"w": FJARR_W, "q": "86"}
+    return {}
 
 
 PREFETCHED: dict = {}  # lyssningssession -> senast förhämtade delresultat (minnets inbäddning)
@@ -522,7 +531,11 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in ("/face/react", "/face/lyssna"):  # lyssnarläget: Ditto /react, Avatar Forcing /lyssna
             import urllib.request
             try:
-                req = urllib.request.Request(f"{FACE_URL}{url.path[5:]}?{url.query}", data=body, method="POST",
+                import urllib.parse
+                fq = parse_qs(url.query)
+                extra = jpeg_for({"w": fq.get("skw", [""])[0], "h": fq.get("skh", [""])[0]}, self.client_address[0])
+                query = url.query + ("&" + urllib.parse.urlencode(extra) if extra else "")
+                req = urllib.request.Request(f"{FACE_URL}{url.path[5:]}?{query}", data=body, method="POST",
                                              headers={"Content-Type": self.headers.get("Content-Type",
                                                                                        "application/octet-stream")})
                 with urllib.request.urlopen(req, timeout=5) as r:
@@ -763,7 +776,7 @@ class Handler(BaseHTTPRequestHandler):
         twin, lock = twin_for(who, test)
         twin.camera = dict(CAMERA)
         twin.ssp_hander = ssp_hander()
-        jpeg = jpeg_for(screen)
+        jpeg = jpeg_for(screen, self.client_address[0])
         buf, sent_first, full, short = "", False, [], ""
 
         def say(phrase: str):
