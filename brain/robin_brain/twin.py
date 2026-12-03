@@ -390,9 +390,9 @@ class Twin:
             "att fylla ut med något annat ('men det var nog ...').\n"
             "- Blanda inte ihop personer: ett minne om någon annans jobb, partner eller barn gäller inte den som frågan "
             "handlar om.\n"
-            "- Bygger frågan på något som inte stämmer med det du vet (fel stad, land, sport, person, något ni inte har "
-            "eller inte har gjort): säg rakt vad som är rätt, utan att spela med och utan 'kanske'. Har ni inte "
-            "flyttat, rest eller gjort det frågan säger, säg det.\n"
+            "- Bygger frågan på något som inte stämmer med det du vet (fel stad, land, sport, jobb, ålder, person, något "
+            "ni inte har eller inte har gjort): säg rakt att det inte stämmer och vad som är rätt, utan att spela med "
+            "och utan 'kanske'. Har ni inte flyttat, rest eller gjort det frågan säger, säg det.\n"
             "- Du är Robin: prata aldrig om Robin i tredje person, och nämn inte att du är en video om ingen frågar. "
             "Hälsa bara i första repliken. Pratar ett barn fast det står Robin, och säger vem det är: prata med det.\n"
             "- Verktygen: listor, påminnelser och hemmet när någon ber om det, kom_ihag när du får veta något nytt som "
@@ -434,7 +434,7 @@ class Twin:
         dag += ("\n" if dag and ll else "") + "\n".join(
             f"- veckan {d['fran']} till {d['till']} (ur din livslogg, dina egna chattar): {d['text']}" for d in ll)
         return (
-            f"<bakgrund>\n{tid.block(self.con, extra=[self.persona])}\n"
+            f"<bakgrund>\n{tid.block(self.con, extra=[self.persona, profil.get(self.con).get("vem", {}).get("text") or ""])}\n"
             + (f"Det viktigaste just nu:\n{core}\n" if core else "")
             + episoder.prompt_section(eps or [], self.listener)
             + self._hittills_rad()
@@ -630,9 +630,12 @@ class Twin:
         from . import traning
         o = self.tools.pagaende_ovning
         t = text.strip().lower()
+        begaran = self.is_owner and OVNING_START.search(t) and next((v for p, v in OVNING_NAMN if p.search(t)), None)
+        if o and begaran:  # "Kan du intervjua mig om uppväxten?" mitt i en övning är ett byte, inget svar
+            self.tools.pagaende_ovning = o = None
         if not o:
             # tydlig begäran om en viss övning: koden startar den (modellen pratade ibland om övningen i stället)
-            if self.is_owner and OVNING_START.search(t) and (ov := next((v for p, v in OVNING_NAMN if p.search(t)), None)):
+            if ov := begaran:
                 from . import traning as _tr
                 tema = next((slug for slug, (titel, *_r) in _tr.TEMAN.items()
                              if titel.lower() in t or slug in t), "valfritt")

@@ -270,11 +270,15 @@ def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) 
                     namn = {r[0] for r in con.execute("SELECT namn FROM entiteter WHERE typ = 'person'")} | {"Aina"}
                 except Exception:
                     namn = None
-            fd = []
+            fd, alder = [], []
             for name, (dag, man, ar) in fodelsedagar(texts, namn).items():
                 if dag is None:  # bara födelseåret
                     fd.append((999, f"{name} är ungefär {idag.year - ar} år (född {ar})"))
+                    alder.append((idag.year - ar, f"{name} ungefär {idag.year - ar}"))
                     continue
+                if ar:
+                    fyllt = idag.year - ar - (1 if (idag.month, idag.day) < (man, dag) else 0)
+                    alder.append((fyllt, f"{name} {fyllt}"))
                 nasta = date(idag.year, man, dag)
                 if nasta < idag:
                     nasta = date(idag.year + 1, man, dag)
@@ -288,6 +292,9 @@ def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) 
                     fd.append((n, f"{name} har födelsedag {dag} {MANADER[man - 1]} ({nar}, {om_dagar(n)})"))
             if fd:  # färdigräknat: modellen räknade fel på ålder och dagar kvar; direkt efter dagens datum
                 rader.insert(1, "Födelsedagar (uträknade, lita på dem): " + "; ".join(t for _, t in sorted(fd)) + ".")
+            if alder:  # egen kort rad först: i den långa raden läste modellen "fyller 9 ... 2027" som "fyllde nio"
+                rader.insert(1, "Åldrar just nu (uträknade, lita på dem): "
+                             + ", ".join(t for _, t in sorted(alder, key=lambda x: -x[0])) + " år.")
         except Exception as e:
             print("tid:", e, flush=True)
     return "\n".join(rader)

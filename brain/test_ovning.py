@@ -51,7 +51,7 @@ def main():
         for t in tools:
             print(f"    [{t[:160]}]")
     efter = twin.con.execute("SELECT COUNT(*) FROM traning WHERE besvarad IS NOT NULL").fetchone()[0]
-    print(f"\nbesvarade övningar: {fore} -> {efter} (väntat +3)")
+    print(f"\nbesvarade övningar: {fore} -> {efter} (väntat +2: den andra rätta-övningen avbryts av intervjun)")
     shutil.rmtree(tmp, ignore_errors=True)
 
 
