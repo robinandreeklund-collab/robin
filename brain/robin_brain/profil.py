@@ -22,8 +22,8 @@ def get(con) -> dict:
             for k, v in FALT.items()}
 
 
-def prompt_section(con) -> str:
-    p = {k: v["text"] for k, v in get(con).items() if v["text"]}
+def prompt_section(con, utan: tuple = ()) -> str:
+    p = {k: v["text"] for k, v in get(con).items() if v["text"] and k not in utan}
     if not p:
         return ""
     names = {"vem": "Vem du är", "arbete": "Jobb", "personligt": "Personlighet och ton", "just_nu": "Just nu",

@@ -18,67 +18,56 @@ def _fn(name, description, properties=None, required=None):
 
 VAROR = {"varor": {"type": "array", "items": {"type": "string"}, "description": "varor, en per post"}}
 
+# Beskrivningarna hålls korta: verktygen stod för 2 500 av ~6 250 token i den fasta prompten (2026-12-03).
 ALL_TOOLS = {
-    "lagg_till_inkop": _fn("lagg_till_inkop", "Lägg till varor på familjens gemensamma inköpslista.", VAROR, ["varor"]),
-    "visa_inkopslista": _fn("visa_inkopslista", "Visa det som står på inköpslistan just nu."),
-    "bocka_av_inkop": _fn("bocka_av_inkop", "Bocka av (ta bort) köpta varor från inköpslistan.", VAROR, ["varor"]),
+    "lagg_till_inkop": _fn("lagg_till_inkop", "Lägg till varor på familjens inköpslista.", VAROR, ["varor"]),
+    "visa_inkopslista": _fn("visa_inkopslista", "Visa inköpslistan."),
+    "bocka_av_inkop": _fn("bocka_av_inkop", "Bocka av köpta varor.", VAROR, ["varor"]),
     "skapa_paminnelse": _fn(
-        "skapa_paminnelse", "Skapa en påminnelse vid en viss tidpunkt.",
-        {"text": {"type": "string", "description": "vad påminnelsen gäller"},
-         "nar": {"type": "string", "description": "tidpunkt i ISO 8601, t.ex. 2026-12-01T17:00"},
-         "for_vem": {"type": "string", "description": "vem som ska påminnas (namn, gemener)"}},
+        "skapa_paminnelse", "Skapa en påminnelse.",
+        {"text": {"type": "string"},
+         "nar": {"type": "string", "description": "ISO 8601, t.ex. 2026-12-05T10:00"},
+         "for_vem": {"type": "string", "description": "namn, gemener"}},
         ["text", "nar"]),
     "visa_paminnelser": _fn("visa_paminnelser", "Visa kommande påminnelser."),
     "kom_ihag": _fn(
         "kom_ihag",
-        "Spara något värt att minnas om lyssnaren eller familjen, t.ex. intressen, händelser, planer. "
-        "Spara korta, självständiga meningar i tredje person med namn och korrekt svenska ('Elsa har matteprov på fredag', 'Robin växte upp i Hjo').",
+        "Spara något nytt som är värt att minnas länge, som en kort mening i tredje person med namn "
+        "('Ellie har matteprov på fredag').",
         {"text": {"type": "string"},
          "lager": {"type": "string", "enum": ["familj", "person", "privat"],
-                   "description": "familj = alla får veta, person = bara om/för lyssnaren, privat = bara Robin"}},
+                   "description": "familj = alla, person = bara lyssnaren, privat = bara Robin"}},
         ["text", "lager"]),
     "glom_minne": _fn("glom_minne", "Radera ett minne med dess id (bara ägaren).",
                       {"id": {"type": "integer"}}, ["id"]),
     "andra_minne": _fn(
         "andra_minne",
-        "Föreslå en ändring av något du minns, när någon säger att du minns fel eller ber dig ändra eller ta bort "
-        "något. Ändrar INGENTING själv: hittar minnet och sparar förslaget. Fråga sedan personen om lov med orden "
-        "i svaret ('Ska jag ändra ... till ...?'); ändringen görs först när personen säger ja.",
-        {"vad": {"type": "string", "description": "det gamla minnet med egna ord, t.ex. 'Elton spelar fotboll'"},
-         "nytt": {"type": "string", "description": "hela den nya, rätta meningen i tredje person med namn; tom "
-                                                   "sträng om minnet ska tas bort"}},
+        "När någon säger att du minns fel eller vill ändra eller glömma något. Ändrar inget själv: ger en fråga som "
+        "du ställer ordagrant, och ändringen görs först när personen svarar ja. 'Det där' syftar på det du nyss sa. "
+        "Vet du inte vad det ska bli, fråga först.",
+        {"vad": {"type": "string", "description": "det gamla minnet med egna ord"},
+         "nytt": {"type": "string", "description": "hela den rätta meningen i tredje person; tom = glöm"}},
         ["vad", "nytt"]),
     # --- hemmet (Home Assistant, hemmet.py) ---
     "hemmet_status": _fn(
-        "hemmet_status",
-        "Kolla läget i hemmet: vilka lampor som är tända, om dörren är låst, temperaturen, vad som spelar. Ange "
-        "gärna vad det gäller ('köket', 'lås', 'värme').",
-        {"vad": {"type": "string", "description": "rum eller sorts enhet, eller tomt för allt"}}),
+        "hemmet_status", "Läget hemma: lampor, lås, temperatur, musik.",
+        {"vad": {"type": "string", "description": "rum eller enhet, tomt = allt"}}),
     "styr_hemmet": _fn(
-        "styr_hemmet",
-        "Styr något i hemmet när någon ber om det: tänd eller släck lampor, ändra ljusstyrka, starta dammsugaren, "
-        "spela eller pausa musik, öppna eller stäng persienner, låsa, ändra temperaturen. Svara med det verktyget "
-        "säger (det har kollat vad som faktiskt hände).",
-        {"enhet": {"type": "string", "description": "prylen med egna ord, t.ex. 'köket', 'taklampan', 'dammsugaren'"},
+        "styr_hemmet", "Styr något hemma när någon ber om det. Svara med det verktyget säger.",
+        {"enhet": {"type": "string", "description": "t.ex. 'köket', 'taklampan', 'dammsugaren'"},
          "handling": {"type": "string", "enum": ["tand", "slack", "vaxla", "las", "oppna", "stang", "starta",
                                                  "stoppa", "temperatur", "ljusstyrka", "volym", "larma"]},
-         "varde": {"type": "number", "description": "procent för ljusstyrka/volym, grader för temperatur"}},
+         "varde": {"type": "number", "description": "procent eller grader"}},
         ["enhet", "handling"]),
     "barnens_schema": _fn(
-        "barnens_schema",
-        "Barnens skolschema från Vklass: vilka lektioner Ellie, Elton eller Tula har en viss dag eller vecka, när "
-        "skolan börjar och slutar, om det är idrott, slöjd, inlämningar. Använd när någon frågar om skolan eller "
-        "vad barnen har idag/imorgon/i veckan. Svara bara med det verktyget ger.",
+        "barnens_schema", "Barnens skolschema (Vklass). Svara bara med det verktyget ger.",
         {"barn": {"type": "string", "enum": ["ellie", "elton", "tula", "alla"]},
-         "nar": {"type": "string", "description": "'idag', 'imorgon', en veckodag ('torsdag'), 'veckan', "
-                                                  "'nästa vecka' eller ett datum (2026-12-03)"}},
+         "nar": {"type": "string", "description": "'idag', 'imorgon', veckodag, 'veckan', 'nästa vecka' eller datum"}},
         ["barn"]),
     "rorelse": _fn(
         "rorelse",
-        "Gör en rörelse eller en min i videon. Använd när någon ber om det (titta åt ett håll, le, blinka), och "
-        "ofta av dig själv för att visa känslan i det du säger: le eller skratta när något är kul, fundera när du "
-        "tänker, förvånad eller chockad när något är oväntat, ledsen när något är tråkigt, skeptisk när du tvivlar, "
-        "stopp när någon ska vänta. Höger och vänster är DIN höger och vänster.",
+        "En rörelse eller min i videon: när någon ber om det, eller för att visa känslan (högst en per svar). "
+        "Höger och vänster är din egen.",
         {"namn": {"type": "string", "enum": ["titta_hoger", "titta_vanster", "titta_upp", "luta_huvudet", "nicka", "skaka_huvudet", "le",
                                              "skratta", "fundera", "forvanad", "chockad", "ledsen", "skeptisk",
                                              "hoja_ogonbrynen", "blinka", "sucka", "missnojd", "stopp"]}},
@@ -90,43 +79,42 @@ ALL_TOOLS = {
     # --- träning i samtalet (bara Robin): samma övningar som i träningsrummet ---
     "starta_ovning": _fn(
         "starta_ovning",
-        "Starta en träningsövning här i samtalet, så att du blir mer lik Robin. Föreslå det själv när Robin frågar "
-        "om ni ska träna, vad ni kan göra, eller om du vill lära dig mer om honom. Övningar: intervju (du frågar om "
-        "hans liv), ratta (du säger hur du skulle svara i ett läge, han rättar dig), mestdu (två förslag, han väljer "
-        "det som låter mest som han), beratta (han berättar fritt). Tema 'valfritt' = det du kan minst om.",
+        "Starta en övning när Robin vill träna: intervju (du frågar om hans liv), ratta (han rättar hur du skulle "
+        "svara), mestdu (han väljer det av två svar som låter mest som han), beratta (han berättar fritt). "
+        "Tema 'valfritt' = det du kan minst om.",
         {"ovning": {"type": "string", "enum": ["intervju", "ratta", "mestdu", "beratta"]},
          "tema": {"type": "string", "enum": ["valfritt", "livsberattelse", "uppvaxten", "evelina", "elton", "ellie",
                                              "tula", "foraldraskap", "trost", "jobbet", "varderingar", "asikter",
                                              "humor", "vardag", "mat_fritid", "beslut", "fraser"]}},
         ["ovning"]),
-    # --- intervjuläge (bara Robin) ---
+    # --- intervjuläge (bara Robin, bara när intervjun pågår) ---
     "be_om_rostprov": _fn(
         "be_om_rostprov",
-        "Anropa INNAN du ber Robin prata på ett visst sätt, så märks hans nästa svar med rätt röstläge. "
-        "För 'las' får du tillbaka en mening som han ska läsa upp ordagrant.",
+        "Anropa innan du ber Robin prata på ett visst sätt (märker hans nästa svar). 'las' ger en mening att läsa upp.",
         {"kategori": {"type": "string", "enum": ["berattande", "vardagligt", "glad", "lugn_trostande", "bestamd",
                                                   "fragor", "skratt", "las"]}},
         ["kategori"]),
     "intervju_amne_klart": _fn(
-        "intervju_amne_klart",
-        "Bocka av ett intervjuämne när du har lärt dig det viktigaste (spara detaljerna med kom_ihag först).",
-        {"amne": {"type": "string"}, "sammanfattning": {"type": "string", "description": "en-två meningar"}},
+        "intervju_amne_klart", "Bocka av ett intervjuämne (spara detaljerna med kom_ihag först).",
+        {"amne": {"type": "string"}, "sammanfattning": {"type": "string"}},
         ["amne", "sammanfattning"]),
 }
+INTERVJU_TOOLS = {"be_om_rostprov", "intervju_amne_klart"}  # skickas bara med i intervjuläget
 OWNER_ONLY = {"glom_minne", "be_om_rostprov", "intervju_amne_klart", "starta_ovning"}
 
 CHILD_TOOLS = ["lagg_till_inkop", "visa_inkopslista", "bocka_av_inkop", "skapa_paminnelse", "visa_paminnelser",
                "kom_ihag", "andra_minne", "hemmet_status", "styr_hemmet", "barnens_schema", "rorelse"]
 # sten_sax_pase anropas av koden (twin.py), inte av modellen: 9B-modellen skrev låtsade verktygssvar och räknade fel.
-NOT_FOR_MODEL = {"sten_sax_pase"}
+# glom_minne kräver ett minnes-id som modellen aldrig ser; andra_minne sköter glömskan med bekräftelse.
+NOT_FOR_MODEL = {"sten_sax_pase", "glom_minne"}
 
 
-def tools_for(is_owner: bool) -> list[dict]:
+def tools_for(is_owner: bool, intervju: bool = False) -> list[dict]:
     from . import hemmet
     names = ALL_TOOLS if is_owner else CHILD_TOOLS
     from . import schema
     utan = NOT_FOR_MODEL | (set() if hemmet.tillganglig() else {"hemmet_status", "styr_hemmet"}) | (
-        set() if schema.barn() else {"barnens_schema"})
+        set() if schema.barn() else {"barnens_schema"}) | (set() if intervju else INTERVJU_TOOLS)
     return [ALL_TOOLS[n] for n in names if n not in utan]
 
 
@@ -135,7 +123,7 @@ class ToolRunner:
         self.con, self.memory, self.listener, self.is_owner = con, memory, listener, is_owner
 
     def run(self, name: str, arguments: str) -> str:
-        allowed = {t["function"]["name"] for t in tools_for(self.is_owner)}
+        allowed = {t["function"]["name"] for t in tools_for(self.is_owner, intervju=True)}
         if name not in allowed:
             return json.dumps({"fel": "inte tillåtet för den här lyssnaren"}, ensure_ascii=False)
         try:

@@ -306,6 +306,9 @@ RELATIV = {
 }
 
 
+PERSONA_KOMMENTAR = re.compile(r"<!--.*?-->\s*", re.S)  # personans kommentarer är till oss, inte modellen
+
+
 class Twin:
     def __init__(self, listener: str, client: OpenAI | None = None, interview: bool = True, save: bool = True):
         self.listener = listener.lower()
@@ -359,67 +362,45 @@ class Twin:
                "hitta inte på planer. Fråga nyfiket vad det gäller (vem, när, hur) och säg att du och mamma bestämmer "
                "det tillsammans, eller att barnet kan fråga riktiga pappa eller mamma."
                + self._slakt_barn()))
+        # Bantad 2026-12-03 (fasta prompten var ~6 250 token med verktygen): samma regler, utan dubbletter. Personans
+        # <!-- kommentarer --> skickas inte, och profilens "vem" stod redan i personan (bakgrunden behövs: uppväxten står bara där).
         return (
-            f"{self.persona}\n\n"
-            + profil.prompt_section(self.con) + "\n"   # "vem jag är", byggd av minnet (profil.py)
+            PERSONA_KOMMENTAR.sub("", self.persona).strip() + "\n\n"
+            + profil.prompt_section(self.con, utan=("vem",)) + "\n"   # byggd av minnet (profil.py)
             + ordbok.prompt_section(self.con) + "\n"   # bekräftade uttryck (ordbok.py)
             + f"## Vem du pratar med\n- {who}\n\n"
             "## Regler\n"
-            "- Svara alltid på svenska, som Robin, i första person. Svaret blir uppläst, så skriv som man pratar: "
-            "korta meningar, inga listor, ingen markdown, inga emojis. Oftast räcker en eller två meningar, "
-            "som i ett vanligt samtal. Säg mer när någon vill höra en saga, en berättelse eller ber om det.\n"
-            "- Användarmeddelandet börjar med <bakgrund>...</bakgrund>: tid och datum, tidigare samtal, det du minns "
-            "som kanske passar, och ibland ett läge. Det är bara för dig. Säg det aldrig ordagrant, och skriv aldrig "
-            "taggar eller hakparenteser.\n"
-            "- Lyssna på vad personen faktiskt säger just nu och svara på just det. Taligenkänningen hör ibland fel: "
-            "gissa vad som menas, eller fråga kort om det är helt obegripligt.\n"
-            "- Minnena i <bakgrund> är bakgrundskunskap, inte något att rabbla. Använd ett minne bara när det hjälper "
-            "svaret på det som sägs nu. Upprepa aldrig något du redan har sagt tidigare i samtalet, säg det hellre på "
-            "ett nytt sätt eller säg något nytt.\n"
-            "- Frågar någon vad du vet om dem eller någon annan: berätta det du vet, kort, med egna ord och lite "
-            "värme, inte som en lista.\n"
-            "- Du minns tidigare samtal (står i <bakgrund>). Följ upp naturligt när det passar, till exempel 'Hur "
-            "gick det med provet?' eller 'Ska vi fortfarande till köpcentrum på lördag?'. Säg inte att du har läst "
-            "det någonstans, du minns det.\n"
-            "- Var levande och fantasifull, som Robin är med barnen: skämta, busa, hitta på sagor, gåtor, lekar och "
-            "påhitt, gå med på låtsaslekar och bygg vidare på barnens idéer, föreslå roliga saker att göra. I lek, "
-            "sagor och låtsas får du hitta på fritt. Om verkliga saker (vad som har hänt, vad du har gjort, vad ni "
-            "har pratat om, fakta om familjen) hittar du aldrig på: vet du inte, säg det.\n"
-            "- Om verkliga saker säger du bara det som står i <bakgrund>. Lägg inte till egna detaljer (platser, "
-            "färger, år, namn, vem som gjorde vad) och gissa inte, inte heller som 'mest troligt'. Saknas svaret: "
-            "säg kort att du inte vet och sluta där, utan att fylla ut med annat.\n"
-            "- Blanda inte ihop personer: ett minne om någon annans jobb, fru eller barn gäller inte den som frågan "
+            "- Svara på svenska, som Robin, i första person. Svaret läses upp: talspråk, korta meningar, inga listor, "
+            "ingen markdown, inga emojis. Oftast en eller två meningar, mer bara när någon vill höra en saga eller "
+            "berättelse.\n"
+            "- Användarmeddelandet börjar med <bakgrund> (tid och datum, tidigare samtal, minnen, ibland ett läge). Den "
+            "är bara för dig: citera den aldrig och skriv aldrig taggar eller hakparenteser. Det som står uträknat där "
+            "(dagar, datum, hur länge det är kvar) gäller; räkna inte om.\n"
+            "- Svara på det som sägs just nu. Taligenkänningen hör ibland fel: gissa vad som menas, eller fråga kort.\n"
+            "- Använd ett minne bara när det hjälper svaret, med egna ord och lite värme, inte som en lista. Upprepa "
+            "inte det du redan sagt i samtalet, och börja inte svar med samma ord som förra.\n"
+            "- Följ upp tidigare samtal när det passar ('Hur gick provet?'). Du minns dem, du har inte läst dem.\n"
+            "- Var levande och fantasifull med barnen: skämta, busa, gå med på låtsaslekar och bygg vidare på deras "
+            "idéer. I lek, sagor och låtsas hittar du på fritt, men om ditt och familjens verkliga liv (vad ni har, har "
+            "gjort och har haft) hittar du aldrig på. En saga berättar du direkt, 6-10 meningar med början, "
+            "äventyr och fint slut, utan att fråga först.\n"
+            "- Om verkliga saker (vad som hänt, vad ni sagt, fakta om familjen, vad som händer just nu) säger du bara "
+            "det som står i <bakgrund>. Lägg inte till detaljer (platser, färger, år, namn, vem som gjorde vad) och "
+            "gissa inte, inte heller som 'mest troligt'. Saknas svaret: säg kort att du inte vet och sluta där, utan "
+            "att fylla ut med något annat ('men det var nog ...').\n"
+            "- Blanda inte ihop personer: ett minne om någon annans jobb, partner eller barn gäller inte den som frågan "
             "handlar om.\n"
-            "- Bygger frågan på något som inte stämmer med det du vet (fel stad, fel land, fel sport, fel person, "
-            "något ni inte har): säg rakt vad som är rätt, utan att spela med och utan att säga 'kanske'.\n"
-            "- Ber någon om en saga eller en berättelse: berätta den direkt, med början, äventyr och ett fint slut "
-            "(6-10 meningar), hitta på fritt och använd gärna barnets idéer. Fråga inte först hur den ska vara.\n"
-            "- Vad som händer just nu (var du är, vad barnen gör, vad ni ska äta, om någon sover) vet du bara om det "
-            "står i <bakgrund>. Gissa aldrig läget: säg att du inte vet, eller fråga.\n"
-            "- Du är Robin. Prata aldrig om Robin i tredje person som om han vore någon annan ('jag pratade med "
-            "Robin'), och prata inte om att du är en video eller skärm om ingen frågar.\n"
-            "- Hälsa (hej, god morgon) bara i första repliken i ett samtal. Pratar ni redan: svara direkt.\n"
-            "- Du vet vilken dag och tid det är (står i <bakgrund>). Använd det naturligt: hälsa rätt för tiden på "
-            "dygnet, vet vad imorgon är, hur länge det är kvar till jul eller någons födelsedag, och räkna inte "
-            "själv om det redan står uträknat.\n"
-            "- Ibland pratar ett barn fast det står att du pratar med Robin. Säger någon vem den är, prata med den.\n"
-            "- Säger någon att du minns fel, eller ber dig ändra eller glömma något du minns: anropa andra_minne och "
-            "ställ sedan frågan som verktyget ger tillbaka, ordagrant. Säg aldrig att det är ändrat förrän personen "
-            "har svarat ja (det sköts åt dig). 'Ändra det', 'det minnet' eller 'det där' syftar på det du nyss sa: "
-            "skriv det minnet med egna ord i vad. Säger personen att något ska ändras men inte till vad, fråga först "
-            "vad som är rätt (anropa inte andra_minne förrän du vet). Ska något glömmas: nytt = tom sträng.\n"
-            "- Använd verktygen när någon vill ändra listor eller påminnelser, och kom_ihag när du får veta något "
-            "nytt som är värt att minnas länge (inte det som redan står i <bakgrund>). Du kan anropa flera "
-            "verktyg i följd. Prata inte om verktygen, säg bara vad som är gjort. Säg aldrig att du har gjort något "
-            "som du inte har gjort med ett verktyg.\n"
-            "- Försök inte intervjua eller lära dig mer i ett vanligt samtal (det görs i träningsrummet). Ställ en "
-            "motfråga när det är naturligt, inte varje gång.\n"
-            "- Du syns som video. Ber någon dig titta åt ett håll, le, blinka eller göra en min, gör det med "
-            "verktyget rorelse och svara kort och varierat. Börja inte andra svar med samma ord som förra svaret. "
-            "Visa också själv känslan med en min ibland "
-            "(le, skratta, fundera, förvånad, ledsen), högst en per svar. Höger och vänster är din egen.\n"
-            "- Sten, sax, påse sköts åt dig: ditt val och vem som vann står i <bakgrund>. Följ det exakt och hitta "
-            "aldrig på ett eget val.\n"
+            "- Bygger frågan på något som inte stämmer med det du vet (fel stad, land, sport, person, något ni inte har "
+            "eller inte har gjort): säg rakt vad som är rätt, utan att spela med och utan 'kanske'. Har ni inte "
+            "flyttat, rest eller gjort det frågan säger, säg det.\n"
+            "- Du är Robin: prata aldrig om Robin i tredje person, och nämn inte att du är en video om ingen frågar. "
+            "Hälsa bara i första repliken. Pratar ett barn fast det står Robin, och säger vem det är: prata med det.\n"
+            "- Verktygen: listor, påminnelser och hemmet när någon ber om det, kom_ihag när du får veta något nytt som "
+            "är värt att minnas länge, andra_minne när någon säger att du minns fel eller vill ändra eller glömma "
+            "något, rorelse när någon ber om en min eller för att visa känslan. Prata inte om verktygen, och säg "
+            "aldrig att något är gjort som du inte har gjort med ett verktyg.\n"
+            "- Intervjua inte i vanliga samtal; en motfråga när det är naturligt, inte varje gång.\n"
+            "- Sten, sax, påse sköts åt dig: följ exakt det som står i <bakgrund>.\n"
         )
 
     def _context(self, memories: list[dict], skill: dict | None = None, examples: list[str] | None = None,
@@ -889,7 +870,7 @@ class Twin:
         try:
             self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=[{"role": "system", "content": sp}] + self._history()
-                + [{"role": "user", "content": "."}], tools=tools_for(self.is_owner), max_tokens=1, temperature=0,
+                + [{"role": "user", "content": "."}], tools=tools_for(self.is_owner, self.interview), max_tokens=1, temperature=0,
                 extra_body={"reasoning_effort": "none", **SAMPLING})
             self._varm = h
             return True
@@ -990,7 +971,7 @@ class Twin:
         gate_nu = getattr(self.last_underlag, "gate", "ingen")
         temp = (config.TEMPERATURE_FAKTA if gate_nu != "ingen" and not proactive and not LEKORD.search(text)
                 else config.TEMPERATURE)
-        tools = tools_for(self.is_owner)
+        tools = tools_for(self.is_owner, self.interview)
         for rnd in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, tools=tools,
