@@ -12,6 +12,8 @@
   let kö = [];                  // bilder att visa: {t (ljudklockan), blob, bmp, p, idx}
   let talar = false, fryst = false, lyssnar = false, tNext = 0, slutResume = null;
   let idleNasta = 0, idleT = 0, visadIdx = 0, cur = null;
+  const pcs = [];               // alla anslutningar (felsökning: ljudnivå per mottaget spår)
+  let nivaMax = 0;              // högsta nivån i blandningen sedan senaste status()
   const fjarrspar = [];         // håller kvar ljud-elementen för mötesljudet (Chrome tystar annars WebAudio-källan)
   let pcm16 = [], pcmLen = 0;
 
@@ -28,8 +30,10 @@
     const tyst = actx.createGain(); tyst.gain.value = 0;
     mix.connect(sp); sp.connect(tyst); tyst.connect(actx.destination);
     sp.onaudioprocess = (e) => {
+      const x = e.inputBuffer.getChannelData(0);
+      for (let i = 0; i < x.length; i += 16) nivaMax = Math.max(nivaMax, Math.abs(x[i]));
       if (!lyssnar || talar) return;
-      const x = e.inputBuffer.getChannelData(0), n = Math.floor(x.length / 3), y = new Int16Array(n);
+      const n = Math.floor(x.length / 3), y = new Int16Array(n);
       for (let i = 0; i < n; i++) { const v = (x[3 * i] + x[3 * i + 1] + x[3 * i + 2]) / 3; y[i] = Math.max(-32768, Math.min(32767, v * 32767)); }
       pcm16.push(y); pcmLen += n;
       if (pcmLen >= SR_UT * 0.2) {
@@ -60,13 +64,40 @@
   if (RPC) {
     const Ny = function (...a) {
       const pc = new RPC(...a);
+      pcs.push(pc);
       pc.addEventListener('track', (e) => { if (e.track && e.track.kind === 'audio') koppla(e.track); });
       return pc;
     };
     Ny.prototype = RPC.prototype; Object.setPrototypeOf(Ny, RPC);
     window.RTCPeerConnection = Ny;
   }
+  // Meet 2026 spelar upp mötesljudet själv med Web Audio (inga ljudelement; WebRTC-spåret mätte nivå 0 medan någon
+  // pratade). Allt som kopplas till en annan ljudkontexts högtalare kopplas därför också hit, via en MediaStream.
+  const origConnect = AudioNode.prototype.connect;
+  const hogtalare = new WeakMap();  // Meets ljudkontext -> vår avtappning
+  AudioNode.prototype.connect = function (mal, ...rest) {
+    const r = origConnect.call(this, mal, ...rest);
+    try {
+      if (mal instanceof AudioDestinationNode && this.context !== actx) {
+        let d = hogtalare.get(this.context);
+        if (!d) {
+          d = this.context.createMediaStreamDestination(); hogtalare.set(this.context, d);
+          init(); actx.createMediaStreamSource(d.stream).connect(mix);
+          ut({ typ: 'logg', text: 'mötesljud: avtappning av sidans högtalare (Web Audio)' });
+        }
+        origConnect.call(this, d);
+      }
+    } catch (e) { /* aldrig störa Meets eget ljud */ }
+    return r;
+  };
+  setInterval(() => {  // skyddsnät: alla mottagna ljudspår kopplas, även om ingen track-händelse kom
+    for (const p of pcs) {
+      if (p.connectionState === 'closed') continue;
+      for (const r of p.getReceivers()) if (r.track && r.track.kind === 'audio') koppla(r.track);
+    }
+  }, 2000);
   function koppla(track) {
+    if (fjarrspar.some((a) => a.srcObject.getAudioTracks()[0] === track)) return;
     init();
     const ms = new MediaStream([track]);
     const a = new Audio(); a.srcObject = ms; a.muted = true; a.play().catch(() => {}); fjarrspar.push(a);
@@ -127,6 +158,15 @@
       return Math.round((tNext - actx.currentTime) * 1000);
     },
     slut(resume) { slutResume = Number(resume) || 0; if (!talar) { fryst = false; idleNasta = slutResume; ut({ typ: 'klar' }); } },
-    status() { return { actx: actx && actx.state, idle: idle.length, talar, fryst, lyssnar, ljudspar: fjarrspar.length, kö: kö.length }; },
+    status() { const n = nivaMax; nivaMax = 0; return { actx: actx && actx.state, idle: idle.length, talar, fryst, lyssnar, ljudspar: fjarrspar.length, kö: kö.length, niva: +n.toFixed(4), pcs: pcs.map((p) => p.connectionState) }; },
+    async mottaget() {  // ljudnivå per mottaget spår enligt WebRTC (inbound-rtp), och om spåret är kopplat till blandningen
+      const ut_ = [];
+      for (const p of pcs) {
+        if (p.connectionState === 'closed') continue;
+        const st = await p.getStats();
+        st.forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') ut_.push({ id: r.trackIdentifier, niva: r.audioLevel, bytes: r.bytesReceived, kopplat: fjarrspar.some((a) => a.srcObject.getAudioTracks()[0].id === r.trackIdentifier) }); });
+      }
+      return ut_;
+    },
   };
 })();

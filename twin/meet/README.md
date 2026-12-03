@@ -40,4 +40,4 @@ En lokal sida gör som Meet (getUserMedia och två WebRTC-anslutningar). "Syster
 och sidan spelar in det hon skulle se och höra (webm i %TEMP%). 2026-12-03: frågan hördes rätt, svaret började efter
 1,3 s, bild och röst kom fram.
 
-Riktigt Meet 2026-12-03: gästanslutningen fungerar (Meet visar numera "Continue as guest" före namnfältet), värden släppte in, ansiktet syntes och Meet visade talarikonen när han svarade på en fråga via styrporten. Inte testat än: en riktig persons röst i mötet.
+Riktigt Meet 2026-12-03: gästanslutningen fungerar (Meet visar numera "Continue as guest" före namnfältet), värden släppte in, ansiktet syntes och Meet visade talarikonen när han svarade på en fråga via styrporten. Riktig röst: Meet 2026 spelar upp mötesljudet med Web Audio, inte via WebRTC-spåren (de mätte nivå 0 medan någon pratade). sida.js tappar därför av allt som kopplas till sidans högtalare. Med det hörde han "Hejsan." och svarade efter 1,4 s.
