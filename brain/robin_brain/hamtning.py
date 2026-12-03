@@ -46,6 +46,22 @@ def sokfraga(text: str, forra: str = "", ents: list | None = None) -> str:
     return f"{f} {t}"
 
 
+def personlig(text: str, lyssnare: str) -> str:
+    """Pronomen i sökfrågan blir namn: minnena är skrivna med namn ('Elton tycker om hamburgare'), så Eltons 'Vad
+    gillar jag för mat?' hittade förut Tulas och Evelinas matminnen. jag/mig -> lyssnaren, min/mitt/mina ->
+    lyssnarens; för alla utom Robin själv blir du/dig -> Robin (tvillingen). Mätt på de handskrivna frågorna med
+    frågeställare: barnen R@1 0,57 -> 0,67 och R@5 0,80 -> 0,97, vuxna R@5 0,93 -> 0,97."""
+    n = (lyssnare or "").strip().capitalize()
+    if not n or not text:
+        return text
+    t = re.sub(r"(?<![\wåäö])(jag|mig)(?![\wåäö])", n, text, flags=re.I)
+    t = re.sub(r"(?<![\wåäö])(min|mitt|mina)(?![\wåäö])", n + "s", t, flags=re.I)
+    if n.lower() != "robin":
+        t = re.sub(r"(?<![\wåäö])(du|dig)(?![\wåäö])", "Robin", t, flags=re.I)
+        t = re.sub(r"(?<![\wåäö])(din|ditt|dina)(?![\wåäö])", "Robins", t, flags=re.I)
+    return t
+
+
 @dataclass
 class Underlag:
     gate: str = "vanlig"
@@ -89,7 +105,8 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
     u.ents = entiteter.mentions(con, text)
     t = lap("entiteter", t)
     if u.gate != "ingen":
-        sok = sokfraga(text, forra_replik(twin), u.ents)  # följdfrågor: förra repliken säger vem/vad det gäller
+        # följdfrågor: förra repliken säger vem/vad det gäller; pronomen blir namn ("jag" = den som pratar)
+        sok = personlig(sokfraga(text, forra_replik(twin), u.ents), twin.listener)
         vec = mem.embed_one(sok)  # en gång, delas av allt nedan (och cachad om förhämtningen redan gjort den)
         t = lap("inbaddning", t)
         if u.gate == "om":

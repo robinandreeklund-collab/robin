@@ -26,7 +26,8 @@ REASONING_TALK = os.environ.get("ROBIN_REASONING_TALK", "none")  # vanligt prat:
 TEMPERATURE = float(os.environ.get("ROBIN_TEMPERATURE", "0.85"))
 # faktafrågor (repliker som hämtar minnen, inte lek eller sagor): mätt i påhittstestet, 0,85 -> 0,5 gav rätt svar
 # 16 -> 19 av 22, påhittade detaljer 4 -> 2 av 24, rättade felaktiga premisser 10 -> 12 av 14
-TEMPERATURE_FAKTA = float(os.environ.get("ROBIN_TEMPERATURE_FAKTA", "0.5"))
+# 0,5 -> 0,3 (andra mätningen): vid 0,5 blandades födelsedagar ihop med helgdagarna ("fyller på julafton")
+TEMPERATURE_FAKTA = float(os.environ.get("ROBIN_TEMPERATURE_FAKTA", "0.3"))
 REPEAT_PENALTY = float(os.environ.get("ROBIN_REPEAT_PENALTY", "1.12"))
 
 # Sömnen (somn.py) kör på natten när grafikkortet är ledigt och får använda en större modell (t.ex. Qwen 27B).

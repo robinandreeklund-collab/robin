@@ -271,7 +271,9 @@ OM_MIG = Path(__file__).with_name("om_mig.md")
 
 FAKTA_PAMINNELSE = ("Gäller frågan något verkligt (familjen, vad som hänt, namn, datum, platser): svara bara med det som "
                     "står ovan. Står det inte där, säg ärligt att du inte vet eller inte minns, och gissa aldrig. Är ett "
-                    "minne märkt osäkert, säg att du inte är helt säker. Lek, sagor och åsikter får du hitta på fritt.\n")
+                    "minne märkt osäkert, säg att du inte är helt säker. Svara på just det som frågas och lägg inte "
+                    "till beskrivningar (utseende, ras, storlek, läge, färg, årtal) som inte står ovan. Lek, sagor och "
+                    "åsikter får du hitta på fritt.\n")
 
 
 def wants_action(text: str) -> bool:
@@ -855,8 +857,9 @@ class Twin:
                 rattad = entiteter.correct(c, partial)
                 self.memory.embed_one(rattad)
                 from . import hamtning
-                sok = hamtning.sokfraga(rattad, hamtning.forra_replik(self), entiteter.mentions(c, rattad))
-                if sok != rattad:  # följdfråga: den sammanslagna sökfrågan också
+                sok = hamtning.personlig(hamtning.sokfraga(rattad, hamtning.forra_replik(self),
+                                                           entiteter.mentions(c, rattad)), self.listener)
+                if sok != rattad:  # följdfråga eller pronomen: samma sökfråga som hamtning.prepare bygger
                     self.memory.embed_one(sok)
             except Exception:
                 pass

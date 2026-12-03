@@ -185,7 +185,7 @@ def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) 
         rader.append("Nyss: " + ", ".join(f"{n} ({ {1: 'igår', 2: 'i förrgår'}.get((idag - d).days, 'för tre dagar sedan')})"
                                           for d, n in nyss) + ".")
     if snart:
-        rader.append("Snart: " + ", ".join(f"{n} {d.day} {MANADER[d.month - 1]} ({om_dagar((d - idag).days)})"
+        rader.append("Högtider snart (inte födelsedagar): " + ", ".join(f"{n} {d.day} {MANADER[d.month - 1]} ({om_dagar((d - idag).days)})"
                                            for d, n in snart) + ".")
     if con is not None or extra:
         try:
@@ -214,8 +214,8 @@ def block(con=None, nu: datetime | None = None, extra: list[str] | None = None) 
                 else:
                     nar = "i år" if nasta.year == idag.year else "nästa år"
                     fd.append((n, f"{name} har födelsedag {dag} {MANADER[man - 1]} ({nar}, {om_dagar(n)})"))
-            if fd:  # färdigräknat: modellen räknade fel på ålder och dagar kvar
-                rader.append("Födelsedagar (uträknade, lita på dem): " + "; ".join(t for _, t in sorted(fd)) + ".")
+            if fd:  # färdigräknat: modellen räknade fel på ålder och dagar kvar; direkt efter dagens datum
+                rader.insert(1, "Födelsedagar (uträknade, lita på dem): " + "; ".join(t for _, t in sorted(fd)) + ".")
         except Exception as e:
             print("tid:", e, flush=True)
     return "\n".join(rader)

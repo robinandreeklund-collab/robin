@@ -38,6 +38,8 @@ SYSTEM = (
     "hände, kort, i jag-form från tvillingens håll, som man minns ett samtal: vem jag pratade med, vad vi pratade om, "
     "vad som bestämdes, lovades eller planerades, och hur stämningen var. Skriv om relativa tider till riktiga datum "
     "('imorgon' -> 'tisdag 1 december'). Hitta inte på något som inte sades. Hoppa över småprat utan innehåll. "
+    "Det jag (tvillingen) själv påstod om fakta skriver du inte som fakta, för det kan ha varit fel: skriv vad "
+    "personen frågade om eller berättade ('Robin frågade vilka sporter Elton håller på med'), inte mina svar. "
     "folj_upp: sådant jag bör ta upp eller komma ihåg nästa gång (löften, planer, något som skulle hända, en fråga "
     "som inte blev besvarad), annars tomt. amnen: några korta ämnesord."
 )
@@ -173,7 +175,8 @@ def prompt_section(eps: list[dict], person: str) -> str:
         if e.get("folj_upp"):
             line += f" Att följa upp: {e['folj_upp']}"
         lines.append(line)
-    return "Tidigare samtal (det här minns du själv; ta gärna upp det om det passar, särskilt sådant att följa upp):\n" + "\n".join(lines) + "\n"
+    return ("Tidigare samtal (det här minns du själv; ta gärna upp det om det passar, särskilt sådant att följa upp. "
+            "Fakta om familjen tar du från 'Saker du vet', inte härifrån):\n" + "\n".join(lines) + "\n")
 
 
 def lista(con, person: str | None = None, limit: int = 50) -> list[dict]:
