@@ -1,0 +1,187 @@
+// Mötesroboten: tvillingen går med i ett Google Meet-möte som gäst ("Robin (AI)") och pratar med sitt ansikte och sin röst.
+//
+//   node twin/meet/motesrobot.mjs <möteslänk> [--vem penelope] [--namn "Robin (AI)"]
+//
+// Startar en egen Chrome (egen profil i brain/data/meet_chrome, ingen inloggning), injicerar sida.js före Meets kod
+// (kamera = ansiktet, mikrofon = rösten, mötesljudet ut), fyller i namnet och ber om att få gå med. Någon i mötet
+// släpper in. Sedan: mötesljudet -> /api/listen (Whisper, test=1: sparas aldrig för röstträning) -> /api/rt med
+// kanal=meet (inga verktyg) -> ljud och bilder tillbaka in i sidan. Kräver webbappen (8790) med ansikte och röst.
+// Bara Node 24 (inbyggd WebSocket och fetch) och Chrome; inga paket.
+import { spawn } from 'node:child_process';
+import { readFileSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, '..', '..');
+const argv = process.argv.slice(2);
+const flagga = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
+const URL_MOTE = argv.find((a) => /^https?:\/\//.test(a));
+const VEM = (flagga('vem', 'gast') || 'gast').toLowerCase();
+const NAMN = flagga('namn', 'Robin (AI)');
+const SERVER = flagga('server', 'http://127.0.0.1:8790');
+const PORT = Number(flagga('port', '9333'));
+const TEST = argv.includes('--test');   // testsidan (test_mote.mjs): ingen anslutningsdialog
+const CHROME = flagga('chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe');
+if (!URL_MOTE) { console.error('Ange möteslänken: node twin/meet/motesrobot.mjs https://meet.google.com/abc-defg-hij'); process.exit(1); }
+
+const logg = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
+const vila = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------- Chrome och DevTools-protokollet ----------------
+const profil = join(REPO, 'brain', 'data', 'meet_chrome');
+mkdirSync(profil, { recursive: true });
+const chrome = spawn(CHROME, [
+  `--remote-debugging-port=${PORT}`, `--user-data-dir=${profil}`, '--lang=en-US', '--no-first-run',
+  '--no-default-browser-check', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+  '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
+  '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--window-size=1280,860',
+  'about:blank'], { stdio: 'ignore' });
+chrome.on('exit', () => { logg('Chrome stängdes'); process.exit(0); });
+process.on('SIGINT', () => { chrome.kill(); process.exit(0); });
+
+let mal = null;
+for (let i = 0; i < 60 && !mal; i++) {
+  try { mal = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* startar */ }
+  if (!mal) await vila(500);
+}
+if (!mal) { logg('Fick ingen kontakt med Chrome'); chrome.kill(); process.exit(1); }
+const ws = new WebSocket(mal.webSocketDebuggerUrl);
+await new Promise((r, f) => { ws.onopen = r; ws.onerror = f; });
+let nid = 0;
+const vantar = new Map();
+const lyssnare = [];
+ws.onmessage = (m) => {
+  const d = JSON.parse(m.data);
+  if (d.id && vantar.has(d.id)) { const { r, f } = vantar.get(d.id); vantar.delete(d.id); d.error ? f(new Error(d.error.message)) : r(d.result); }
+  else if (d.method) for (const l of lyssnare) l(d.method, d.params);
+};
+const cdp = (method, params = {}) => new Promise((r, f) => { const id = ++nid; vantar.set(id, { r, f }); ws.send(JSON.stringify({ id, method, params })); });
+const kor = async (uttryck) => {
+  const r = await cdp('Runtime.evaluate', { expression: uttryck, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  return r.result.value;
+};
+
+await cdp('Page.enable');
+await cdp('Runtime.enable');
+await cdp('Runtime.addBinding', { name: '__tvillingUt' });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(join(HERE, 'sida.js'), 'utf8') });
+
+// ---------------- tomgångsbilderna (600 px JPEG ur ansiktsserverns loop) ----------------
+async function idleBilder() {
+  const ff = spawn('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', `${SERVER}/face/idle.mp4`, '-vf', 'scale=600:600',
+    '-q:v', '4', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1']);
+  const delar = [];
+  for await (const d of ff.stdout) delar.push(d);
+  const allt = Buffer.concat(delar), bilder = [];
+  let s = allt.indexOf(Buffer.from([0xff, 0xd8]));
+  while (s >= 0) {
+    const e = allt.indexOf(Buffer.from([0xff, 0xd9]), s + 2);
+    if (e < 0) break;
+    bilder.push(allt.subarray(s, e + 2).toString('base64'));
+    s = allt.indexOf(Buffer.from([0xff, 0xd8]), e + 2);
+  }
+  return bilder;
+}
+const idleP = idleBilder();
+
+// ---------------- turerna ----------------
+let sid = randomUUID(), skickar = Promise.resolve(), tur = false, klarCb = null;
+lyssnare.push((metod, p) => {
+  if (metod === 'Runtime.bindingCalled' && p.name === '__tvillingUt') {
+    const m = JSON.parse(p.payload);
+    if (m.typ === 'ljud' && !tur) skickar = skickar.then(() => ljudIn(Buffer.from(m.b64, 'base64'), sid)).catch((e) => logg('lyssna:', e.message));
+    else if (m.typ === 'klar') { if (klarCb) { const c = klarCb; klarCb = null; c(); } }
+    else if (m.typ === 'logg') logg('sidan:', m.text);
+  } else if (metod === 'Runtime.consoleAPICalled' && p.type === 'error') {
+    const t = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+    if (/tvilling/i.test(t)) logg('sidan (fel):', t.slice(0, 200));
+  }
+});
+
+async function ljudIn(pcm, minSid) {
+  if (tur || minSid !== sid) return;
+  const r = await fetch(`${SERVER}/api/listen?sid=${minSid}&sr=16000&test=1`, { method: 'POST', body: pcm });
+  const st = await r.json();
+  if (minSid !== sid || tur) return;
+  if (st.state === 'noise') sid = randomUUID();
+  else if (st.state === 'done' && st.text) { sid = randomUUID(); svara(st.text).catch((e) => { logg('svar:', e.message); slappTur(); }); }
+}
+
+function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(true)').catch(() => {}); }
+
+async function svara(text) {
+  tur = true;
+  await kor('__tvilling.lyssna(false)');
+  logg(`hörde: "${text}"`);
+  const t0 = Date.now();
+  const frame = await kor('__tvilling.frys()');
+  const res = await fetch(`${SERVER}/api/rt`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, vem: VEM, frame, kanal: 'meet', skarm: { w: 600, h: 600 } }),
+  });
+  const las = res.body.getReader(), dek = new TextDecoder();
+  let buf = '', forsta = null, svar = '', resume = 0;
+  const klar = new Promise((r) => { klarCb = r; });
+  for (;;) {
+    const { value, done } = await las.read();
+    if (done) break;
+    buf += dek.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const rad = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!rad) continue;
+      const ev = JSON.parse(rad);
+      if (ev.type === 'av') {
+        forsta ??= Date.now() - t0;
+        if (ev.text) svar += (svar ? ' ' : '') + ev.text;
+        await kor(`__tvilling.push(${JSON.stringify({ audio: ev.audio, sr: ev.sr, frames: ev.frames })})`);
+      } else if (ev.type === 'end') resume = ev.resume || 0;
+      else if (ev.type === 'error') logg('fel från servern:', ev.message);
+    }
+  }
+  await kor(`__tvilling.slut(${Number(resume)})`);
+  logg(`svarade på ${(forsta ?? 0) / 1000} s: "${svar.slice(0, 160)}"`);
+  await Promise.race([klar, vila(120000)]);
+  slappTur();
+}
+
+// ---------------- gå med i mötet ----------------
+const GA_MED = `(() => {
+  const knapp = (re) => [...document.querySelectorAll('button, [role=button]')].find((b) => re.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
+  if (knapp(/^(Leave call|Lämna samtalet)/i) || document.querySelector('[aria-label^="Leave call"], [data-tvilling-test="i-mote"]')) return 'i-mote';
+  if (/You can't join|denied your request|Någon i samtalet nekade/i.test(document.body.innerText)) return 'nekad';
+  const stang = knapp(/^(Got it|Dismiss|OK|Förstått)$/i); if (stang) stang.click();
+  const namn = document.querySelector('input[aria-label="Your name"], input[placeholder="Your name"], input[type=text]');
+  if (namn && !namn.value) {
+    const satt = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    satt.call(namn, ${JSON.stringify(NAMN)}); namn.dispatchEvent(new Event('input', { bubbles: true }));
+    return 'namn';
+  }
+  const in_ = knapp(/^(Ask to join|Join now|Join anyway|Be om att få gå med|Gå med nu)$/i);
+  if (in_ && !in_.disabled) { in_.click(); return 'bad-om'; }
+  return /Asking to be let in|ber om att få komma in|waiting for someone/i.test(document.body.innerText) ? 'vantar' : 'laddar';
+})()`;
+
+await cdp('Page.navigate', { url: URL_MOTE });
+await new Promise((r) => { const l = (m) => { if (m === 'Page.loadEventFired') { lyssnare.splice(lyssnare.indexOf(l), 1); r(); } }; lyssnare.push(l); });
+const bilder = await idleP;
+for (let i = 0; i < bilder.length; i += 40) await kor(`__tvilling.idle(${JSON.stringify(bilder.slice(i, i + 40))})`);
+logg(`${bilder.length} tomgångsbilder i sidan`);
+
+let lage = '', forra = '';
+for (let i = 0; i < 600 && lage !== 'i-mote'; i++) {
+  lage = await kor(GA_MED).catch(() => 'laddar');
+  if (lage !== forra) { logg('mötet:', { namn: 'skrev namnet', 'bad-om': 'bad om att få gå med', vantar: 'väntar på att bli insläppt', 'i-mote': 'inne i mötet', nekad: 'nekad', laddar: 'laddar' }[lage] || lage); forra = lage; }
+  if (lage === 'nekad') { chrome.kill(); process.exit(1); }
+  await vila(1000);
+}
+if (lage !== 'i-mote') { logg('Kom inte in i mötet på 10 minuter'); chrome.kill(); process.exit(1); }
+await kor('__tvilling.lyssna(true)');
+logg(`lyssnar (pratar med "${VEM}"). Stäng Chrome eller tryck Ctrl+C för att avsluta.`);
+setInterval(async () => {
+  const st = await kor('__tvilling.status()').catch(() => null);
+  if (st && !st.ljudspar && !tur) logg('obs: inget mötesljud kopplat än (ingen annan i mötet?)');
+}, 30000);

@@ -379,13 +379,24 @@ TWINS: dict[str, tuple[Twin, threading.Lock]] = {}
 TWINS_LOCK = threading.Lock()
 
 
-def twin_for(who: str, test: bool = False) -> tuple[Twin, threading.Lock]:
-    """test=True (twin/app/test_rt.py): samma person och historik, men repliken sparas inte i samtalshistoriken."""
+KANALER = {  # begränsade kanaler (twin/meet/motesrobot.mjs): en rad i systemprompten och inga verktyg
+    "meet": "Ni pratar i ett videomöte (Google Meet): hen ser ditt ansikte och hör din röst. Prata som i ett vanligt "
+            "videosamtal, kort och vardagligt. Du kan inte göra något åt hen (hemmet, listor, påminnelser).",
+}
+
+
+def twin_for(who: str, test: bool = False, kanal: str | None = None) -> tuple[Twin, threading.Lock]:
+    """test=True (twin/app/test_rt.py): samma person och historik, men repliken sparas inte i samtalshistoriken.
+    kanal: en egen tvilling för kanalen (KANALER), utan verktyg och utan kodens genvägar."""
     who = (who or "robin").lower()
-    key = who + (":test" if test else "")
+    kanal = kanal if kanal in KANALER else None
+    key = who + (":test" if test else "") + (f":{kanal}" if kanal else "")
     with TWINS_LOCK:
         if key not in TWINS:
-            TWINS[key] = (Twin(who, save=not test), threading.Lock())
+            t = Twin(who, save=not test, interview=not kanal)
+            if kanal:
+                t.kanal, t.verktyg = KANALER[kanal], set()
+            TWINS[key] = (t, threading.Lock())
         return TWINS[key]
 
 
@@ -608,7 +619,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     pass
             return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
-                            test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"))
+                            test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"),
+                            kanal=req.get("kanal"))
         if url.path == "/api/chat":
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
             return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
@@ -632,7 +644,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"", "text/plain")
 
     def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None,
-            lsid: str | None = None):
+            lsid: str | None = None, kanal: str | None = None):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -775,7 +787,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # Hjärnan: dela svaret i fraser. Första frasen så tidigt som möjligt (efter 2-3 ord eller ett skiljetecken),
         # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
-        twin, lock = twin_for(who, test)
+        twin, lock = twin_for(who, test, kanal)
         twin.camera = dict(CAMERA)
         twin.ssp_hander = ssp_hander()
         jpeg = jpeg_for(screen, self.client_address[0])
