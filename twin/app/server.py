@@ -589,7 +589,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/stt":
             t0 = time.perf_counter()
             text = EARS.hear(body)
-            who = identify_speaker(body, text)
+            # bara_text=1 (WhatsApp-bryggan): bara texten. Röstigenkänningen sparar yttrandet för röstträning om den
+            # tror att det är Robin, och en systers röstmeddelande får aldrig hamna där.
+            who = {} if parse_qs(url.query).get("bara_text") else identify_speaker(body, text)
             return self._send(200, json.dumps({"text": text, "s": round(time.perf_counter() - t0, 2), **who},
                                               ensure_ascii=False).encode("utf-8"), "application/json")
         if url.path == "/api/say":  # fast fras (hälsningen), utan att gå via hjärnan

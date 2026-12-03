@@ -124,6 +124,9 @@ class ToolRunner:
 
     def run(self, name: str, arguments: str) -> str:
         allowed = {t["function"]["name"] for t in tools_for(self.is_owner, intervju=True)}
+        kanal = getattr(getattr(self, "twin", None), "verktyg", None)
+        if kanal is not None:  # kanalen (WhatsApp) begränsar ytterligare
+            allowed &= kanal
         if name not in allowed:
             return json.dumps({"fel": "inte tillåtet för den här lyssnaren"}, ensure_ascii=False)
         try:

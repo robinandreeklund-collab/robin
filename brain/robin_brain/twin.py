@@ -323,6 +323,10 @@ class Twin:
         # Den riktiga personan ligger i data/ (gitignorerad: familj och vänner). Mallen i repot är reserv.
         real = config.DATA / "persona.md"
         self.persona = (real if real.exists() else config.ROOT / "persona.md").read_text(encoding="utf-8")
+        # Kanal (t.ex. WhatsApp, twin/whatsapp/brygga.py): en rad om hur ni pratar, och vilka verktyg som får användas.
+        # verktyg=None: alla som lyssnaren får; set(): inga (systern på WhatsApp ska inte styra hemmet eller skriva minnen).
+        self.kanal: str | None = None
+        self.verktyg: set[str] | None = None
         self.last_skill: dict | None = None  # skill (med humör) för senaste repliken; servern skickar humöret till rösten
         self.ssp: dict | None = None  # pågående sten-sax-påse: {"val": "sten", "t": tid}
         self.camera: dict = {"jpg": None, "t": 0.0}  # senaste kamerabilden (sätts av webbservern före varje replik)
@@ -335,6 +339,13 @@ class Twin:
             return " " + (config.DATA / "slakt_barn.md").read_text(encoding="utf-8").strip().replace("\n", " ")
         except OSError:
             return ""
+
+    def _tools_arg(self) -> dict:
+        """tools-argumentet till modellen: lyssnarens verktyg, begränsade av kanalen. Inga verktyg = inget argument."""
+        t = tools_for(self.is_owner, self.interview)
+        if self.verktyg is not None:
+            t = [x for x in t if x["function"]["name"] in self.verktyg]
+        return {"tools": t} if t else {}
 
     def _system_prompt(self) -> str:
         """Den fasta delen (persona, vem, regler). Den ändras inte mellan replikerna, så att LM Studio kan
@@ -368,7 +379,7 @@ class Twin:
             PERSONA_KOMMENTAR.sub("", self.persona).strip() + "\n\n"
             + profil.prompt_section(self.con, utan=("vem",)) + "\n"   # byggd av minnet (profil.py)
             + ordbok.prompt_section(self.con) + "\n"   # bekräftade uttryck (ordbok.py)
-            + f"## Vem du pratar med\n- {who}\n\n"
+            + f"## Vem du pratar med\n- {who}\n" + (f"- {self.kanal}\n" if self.kanal else "") + "\n"
             "## Regler\n"
             "- Svara på svenska, som Robin, i första person. Svaret läses upp: talspråk, korta meningar, inga listor, "
             "ingen markdown, inga emojis. Oftast en eller två meningar, mer bara när någon vill höra en saga eller "
@@ -873,7 +884,7 @@ class Twin:
         try:
             self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=[{"role": "system", "content": sp}] + self._history()
-                + [{"role": "user", "content": "."}], tools=tools_for(self.is_owner, self.interview), max_tokens=1, temperature=0,
+                + [{"role": "user", "content": "."}], **self._tools_arg(), max_tokens=1, temperature=0,
                 extra_body={"reasoning_effort": "none", **SAMPLING})
             self._varm = h
             return True
@@ -918,7 +929,8 @@ class Twin:
             text = self.PROACTIVE
         else:
             text = entiteter.correct(self.con, text)  # kända hörfel ("Cruel" -> "Crewlo")
-        game = "" if proactive else (self._ovning(text, on_tool) or self._bekrafta(text, on_tool)
+        # En begränsad kanal (WhatsApp) har inga genvägar: hemmet, minnesändringar, övningar och leken med handen i videon
+        game = "" if proactive or self.verktyg is not None else (self._ovning(text, on_tool) or self._bekrafta(text, on_tool)
                                      or self._andra_pek(text, on_tool)
                                      or self._hem(text, on_tool) or self._ssp(text, on_tool))
         if game:  # leken och minnesbekräftelsen: koden har replikerna, ingen språkmodell
@@ -974,10 +986,10 @@ class Twin:
         gate_nu = getattr(self.last_underlag, "gate", "ingen")
         temp = (config.TEMPERATURE_FAKTA if gate_nu != "ingen" and not proactive and not LEKORD.search(text)
                 else config.TEMPERATURE)
-        tools = tools_for(self.is_owner, self.interview)
+        tools = self._tools_arg()
         for rnd in range(5):  # högst fem rundor verktygsanrop per replik
             stream = self.client.chat.completions.create(
-                model=config.CHAT_MODEL, messages=messages, tools=tools,
+                model=config.CHAT_MODEL, messages=messages, **tools,
                 temperature=temp, stream=True,
                 max_tokens=900 if effort not in (None, "none") and rnd == 0 else 600,  # ett svar som fastnar i en
                 # upprepning fyllde annars hela kontexten (12k) och gav "Context size has been exceeded"
