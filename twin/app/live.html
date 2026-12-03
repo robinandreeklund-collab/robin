@@ -179,10 +179,11 @@
   // Mätning per svar, skickas till servern (/api/diag) så att hack på laptopen syns där.
   let stat = null;
   const newStat = () => ({ t0: performance.now(), uppehall: 0, uppehall_ms: 0, minsta_marginal_ms: 1e9, ritade: 0, hoppade: 0,
-    avkodning_ms: 0, bitar: 0, bytes: 0, buffert_s: BUFFER_S, forsta_bild_ms: null });
+    avkodning_ms: 0, bitar: 0, bytes: 0, buffert_s: BUFFER_S, forsta_bild_ms: null, ankomst: [], stopp: [] });
   function schedule(item) {
     const now = actx.currentTime;
-    if (started && tNext > 0 && tNext < now + 0.03) { stat.uppehall++; stat.uppehall_ms += Math.round((now + 0.03 - tNext) * 1000); }
+    if (started && tNext > 0 && tNext < now + 0.03) { stat.uppehall++; stat.uppehall_ms += Math.round((now + 0.03 - tNext) * 1000);
+      stat.stopp.push([+((performance.now() - stat.t0) / 1000).toFixed(3), Math.round((now + 0.03 - tNext) * 1000)]); }
     else if (started && tNext > 0) stat.minsta_marginal_ms = Math.min(stat.minsta_marginal_ms, Math.round((tNext - now) * 1000));
     const start = Math.max(tNext, now + 0.03);
     // Elastisk kö: bilder utan ljud (lyssnande, närvaro) spelas lite långsammare när kön håller på att ta slut.
@@ -270,6 +271,8 @@
       // motorn går snabbare än realtid låg hundratals färdiga 1280-bilder i minnet (flera GB) och det ryckte.
       const blobs = ev.blobs || ev.frames.map(f => new Blob([b64bytes(f)], { type: 'image/jpeg' }));
       stat.avkodning_ms += performance.now() - td;
+      // analys_lagg.py: när paketet kom (s från frågan), dess ljudlängd och hur mycket som låg köat före det
+      stat.ankomst.push([+((td - stat.t0) / 1000).toFixed(3), +dur.toFixed(3), started ? Math.round((tNext - actx.currentTime) * 1000) : null]);
       const item = { buf, dur, blobs };
       if (started) schedule(item);
       else { pend.push(item); pendDur += dur; if (pendDur >= BUFFER_S) flush(); }

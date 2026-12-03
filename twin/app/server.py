@@ -173,6 +173,18 @@ AUTO_JA = re.compile(r"^\W*(ja|jo|japp|precis|exakt|absolut|visst|självklart|kl
 AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat)\b", re.I)
 AUTO_GEST_PAUS = 2.0  # s mellan två egna gester
 RT_HALL_S = float(os.environ.get("TWIN_RT_HALL_S", "3.0"))  # rösten väntar högst så länge på att hjärnan skriver klart
+RT_LOGG = REPO / "brain" / "data" / "rt_logg.jsonl"  # tidslinje per svar och bakgrundsjobb (analys_lagg.py)
+RT_LOGG_LAS = threading.Lock()
+
+
+def rt_logg(obj: dict):
+    try:
+        with RT_LOGG_LAS, open(RT_LOGG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 RT_AKTIVA = [0]  # svar som räknas just nu (röst/ansikte/hjärna på grafikkortet)
 RT_AKTIVA_LAS = threading.Lock()
 
@@ -188,9 +200,10 @@ def hittills_senare(twin, lock, vanta_s: float = 0.5):
                 ledigt = RT_AKTIVA[0] == 0
             if ledigt and lock.acquire(blocking=False):
                 try:
-                    t = time.perf_counter()
+                    t, w0 = time.perf_counter(), time.time()
                     if twin.uppdatera_hittills():
                         print(f"samtalet hittills ({twin.listener}): {time.perf_counter() - t:.2f} s", flush=True)
+                        rt_logg({"typ": "bakgrund", "jobb": "samtal_hittills", "start": w0, "slut": time.time()})
                 except Exception as e:  # noqa: BLE001
                     print("samtalet hittills:", e, flush=True)
                 finally:
@@ -572,6 +585,7 @@ class Handler(BaseHTTPRequestHandler):
         lock_out = threading.Lock()
         t0 = time.perf_counter()
         marks = {}
+        paket = []  # per av-paket: när ljudet kom från rösten, ansiktets tid, när det skickades och hur länge det tog
 
         def emit(obj):
             with lock_out:
@@ -663,15 +677,23 @@ class Handler(BaseHTTPRequestHandler):
                         senast_gest = time.perf_counter()
                 marks.setdefault("first_face_call", round(time.perf_counter() - t0, 2))
                 sent_audio[0] += len(pcm)
+                t_in = time.perf_counter() - t0
                 frames, resume = face_call(pcm, False)
+                t_face = time.perf_counter() - t0
                 if not frames:
                     continue
                 marks.setdefault("first_av", time.perf_counter() - t0)
                 marks.setdefault("ljud_fore_bild_s", round(sent_audio[0] / 48000, 2))
                 take = min(len(pend), len(frames) * BPF)
                 audio, pend = pend[:take], pend[take:]
-                emit({"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames, "k": kk[0],
-                      **({"text": text_pend} if text_pend else {})})
+                pkt = {"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames, "k": kk[0],
+                       **({"text": text_pend} if text_pend else {})}
+                rad = json.dumps(pkt, ensure_ascii=False)
+                t_ut = time.perf_counter() - t0
+                emit(pkt)
+                paket.append({"in": round(t_in, 3), "face_ms": round((t_face - t_in) * 1000), "ut": round(t_ut, 3),
+                              "skick_ms": round((time.perf_counter() - t0 - t_ut) * 1000), "ljud_s": round(len(audio) / 48000, 3),
+                              "bilder": len(frames), "kB": len(rad) // 1024})
                 text_pend = None
             gestures[:0] = ["!" + g for g in after]  # direkt efter sista ordet, utan att vänta på en startpunkt
             frames, resume = face_call(b"", True)  # sista bildrutorna och eventuell gest som ska bli klar
@@ -755,6 +777,9 @@ class Handler(BaseHTTPRequestHandler):
                 w.join()
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()}})
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
+            rt_logg({"typ": "svar", "start": time.time() - (time.perf_counter() - t0), "fran": self.client_address[0],
+                     "text": text[:80], "marks": {k: round(v, 3) for k, v in marks.items()},
+                     "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket})
             if not test:
                 hittills_senare(twin, lock)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
