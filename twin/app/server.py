@@ -860,11 +860,14 @@ class Handler(BaseHTTPRequestHandler):
                 for part in twin.reply(text, sprak=sprak, on_tool=lambda n, a, r: (
                         gestures.append(json.loads(a or "{}").get("namn")) if n == "rorelse" else
                         after.append(json.loads(r or "{}").get("gest")) if n == "sten_sax_pase" else None,
+                        emit({"type": "tavla", "modell": True, **json.loads(a or "{}")}) if n == "tavla" else None,
                         PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())
                         if n == "be_om_rostprov" else None,
                         emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
                         proactive=proactive or halsa, halsa=halsa):
-                    if "first_token" not in marks and getattr(twin, "matte_nu", None):
+                    if "first_token" not in marks and getattr(twin, "tavla_exempel", None):  # begrepp: ett exempel
+                        emit({"type": "tavla", **twin.tavla_exempel})
+                    elif "first_token" not in marks and getattr(twin, "matte_nu", None):
                         # whiteboarden i appen: talet som ritas (prickar, klossar, tallinje), svaret när barnet räknat rätt
                         mt = re.match(r"(\S+) (\S) (\S+) = (.+)", twin.matte_nu)
                         if mt:

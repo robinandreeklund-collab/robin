@@ -104,3 +104,87 @@ def kontroll(text: str, forra: str) -> str:
         return f"Facit: barnets svar {_visa(svar)} är RÄTT ({tal[-1]}). Beröm, fråga gärna hur hen tänkte.\n"
     return (f"Facit: barnets svar {_visa(svar)} är FEL, rätt är {tal[-1].split('= ')[1]} ({tal[-1]}). Säg snällt att det "
             "inte riktigt stämmer och hjälp med ett mindre steg, ge inte svaret direkt.\n")
+
+
+# ---- begrepp: ett exempel på whiteboarden när barnet frågar vad något är ----
+# 9B anropade verktyget tavla i bara ett av fyra fall (och sa "med hjälp av mitt verktyg"), så vanliga begrepp ritas
+# här i kod; tvillingen får veta vad tavlan visar och förklarar utifrån det.
+BRAK_ORD = {"halv": 2, "halva": 2, "halvor": 2, "hälften": 2, "tredjedel": 3, "tredjedelar": 3, "fjärdedel": 4,
+            "fjärdedelar": 4, "femtedel": 5, "femtedelar": 5, "sjättedel": 6, "sjättedelar": 6, "åttondel": 8,
+            "åttondelar": 8, "tiondel": 10, "tiondelar": 10}
+TIMME = {"ett": 1, "en": 1, "två": 2, "tre": 3, "fyra": 4, "fem": 5, "sex": 6, "sju": 7, "åtta": 8, "nio": 9, "tio": 10,
+         "elva": 11, "tolv": 12}
+
+
+def _timme(w: str) -> int | None:
+    return int(w) if w.isdigit() else TIMME.get(w)
+
+
+def klocktid(text: str) -> str | None:
+    """'kvart över två' -> '2:15', 'halv tre' -> '2:30', 'kvart i fyra' -> '3:45', 'fem över sju', 'klockan 14.30'."""
+    t = text.lower()
+    if m := re.search(r"\b(\d{1,2})[:.](\d{2})\b", t):
+        return f"{int(m.group(1))}:{m.group(2)}"
+    if m := re.search(r"\bkvart\s+(över|i)\s+(\w+)", t):
+        if (h := _timme(m.group(2))):
+            return f"{h}:15" if m.group(1) == "över" else f"{(h - 1) or 12}:45"
+    if m := re.search(r"\b(fem|tio|tjugo)\s+(över|i)\s+(halv\s+)?(\w+)", t):
+        mi, h = {"fem": 5, "tio": 10, "tjugo": 20}[m.group(1)], _timme(m.group(4))
+        if h:
+            if m.group(3):  # fem i halv tre = 2:25, fem över halv tre = 2:35
+                return f"{(h - 1) or 12}:{30 + mi if m.group(2) == 'över' else 30 - mi:02d}"
+            return f"{h}:{mi:02d}" if m.group(2) == "över" else f"{(h - 1) or 12}:{60 - mi:02d}"
+    if m := re.search(r"\bhalv\s+(\w+)", t):  # efter "fem i halv tre", som annars blev 2:30
+        if (h := _timme(m.group(1))):
+            return f"{(h - 1) or 12}:30"
+    if m := re.search(r"\bklockan\s+(\w+)\b", t):
+        if (h := _timme(m.group(1))):
+            return f"{h}:00"
+    return None
+
+
+def tavla_for(text: str) -> dict | None:
+    """Ett exempel att rita när repliken handlar om ett begrepp (och inte innehåller ett tal att räkna)."""
+    t = text.lower()
+    if re.search(r"\bklocka|klockan|kvart (över|i)|halv \w+|vad är klockan", t):
+        tid = klocktid(t)
+        if tid or re.search(r"klocka", t):
+            return {"typ": "klocka", "tid": tid or "3:00", "rubrik": "Klockan " + (tid or "3:00").replace(":", ".")}
+    if re.search(r"\bbråk|fjärdedel|tredjedel|femtedel|åttondel|tiondel|hälften|halvor\b", t):
+        n = next((v for w, v in BRAK_ORD.items() if re.search(rf"\b{w}\b", t)), 4)
+        tal = next((v for w, v in ENHET.items() if 0 < v <= 12 and re.search(rf"\b{w}\s+\w*del", t)), None)
+        taljare = tal if tal and tal <= n * 2 else max(1, n - 1)
+        return {"typ": "brak", "taljare": taljare, "namnare": n, "rubrik": f"{taljare}/{n}"}
+    if re.search(r"\bprocent|%", t):
+        m = re.search(r"(\d{1,3})\s*(procent|%)", t)
+        v = int(m.group(1)) if m and int(m.group(1)) <= 100 else 25
+        return {"typ": "procent", "varde": v, "rader": [f"{v} procent = {v} av 100"]}
+    if re.search(r"\bomkrets|area\b|\byta\b", t):
+        return {"typ": "form", "form": "rektangel", "bredd": 6, "hojd": 4, "rubrik": "Omkrets och area"}
+    for form in ("kvadrat", "rektangel", "triangel", "cirkel"):
+        if re.search(rf"\b{form}", t):
+            return {"typ": "form", "form": form, "bredd": 6 if form != "kvadrat" else 4, "hojd": 4, "rubrik": form.capitalize()}
+    if re.search(r"tallinje", t):
+        return {"typ": "tallinje", "fran": 0, "till": 20, "markera": [5, 12], "rubrik": "Tallinjen"}
+    if re.search(r"\b(vad är|hur funkar|hur fungerar|förklara)\b.*\b(gånger|multiplikation)", t):
+        return {"typ": "uttryck", "a": 3, "op": "*", "b": 4}
+    if re.search(r"\b(vad är|hur funkar|hur fungerar|förklara)\b.*\b(delat|division|dela)", t):
+        return {"typ": "uttryck", "a": 12, "op": "/", "b": 3}
+    return None
+
+
+def beskriv(d: dict) -> str:
+    typ = d.get("typ")
+    if typ == "klocka":
+        return f"en klocka som visar {d['tid'].replace(':', '.')} (korta visaren timmar, långa minuter)"
+    if typ == "brak":
+        return f"en cirkel delad i {d['namnare']} lika stora bitar där {d['taljare']} är ifyllda ({d['taljare']}/{d['namnare']})"
+    if typ == "procent":
+        return f"ett rutnät med 100 rutor där {d['varde']} är ifyllda ({d['varde']} procent)"
+    if typ == "form":
+        return f"en {d['form']} {d.get('bredd')} gånger {d.get('hojd')} med omkrets och area uträknade"
+    if typ == "tallinje":
+        return f"en tallinje från {d['fran']} till {d['till']} med {', '.join(map(str, d['markera']))} markerade"
+    if typ == "uttryck":
+        return f"{d['a']} {'gånger' if d['op'] == '*' else 'delat med'} {d['b']} ritat som prickar"
+    return "ett exempel"

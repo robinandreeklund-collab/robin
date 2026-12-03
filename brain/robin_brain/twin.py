@@ -452,6 +452,15 @@ class Twin:
             return rad
         # Inget tal i repliken: gäller den ett tal från de senaste replikerna (barnets egen fråga "vad är 7 gånger 8?",
         # eller tvillingens motfråga)? Då facit för det, och kontroll om repliken är ett svar ("femtiosex", "54").
+        # Frågar barnet vad något är (bråk, procent, klockan, former): ett exempel ritas på tavlan (matte.tavla_for)
+        # bara för barnen, eller när någon uttryckligen frågar vad något är; "vad är klockan?" är ingen matte
+        fragar = bool(re.search(r"\b(vad är|vad betyder|hur funkar|hur fungerar|förklara|hur läser|hur räknar)\b", t, re.I))
+        nu_tid = bool(re.search(r"\b(vad|hur mycket) är klockan\b", t, re.I))
+        if not nu_tid and (self.listener in BARNEN or fragar) and (ex := matte.tavla_for(t)):
+            self.tavla_exempel = ex
+            return (f"På whiteboarden bredvid dig visas nu {matte.beskriv(ex)}. Förklara utifrån den, kort och enkelt, "
+                    "som om du pekar på tavlan ('titta här'), och ge sedan ett eget litet exempel att prova. Säg aldrig "
+                    "att du använder ett verktyg.\n")
         senaste = [m["content"] for m in self._history()[-4:] if isinstance(m.get("content"), str)]
         tidigare = next((x for x in reversed(senaste) if matte.rakna(x)), "")
         self.matte_nu = matte.rakna(tidigare)[-1] if tidigare else None
@@ -1061,7 +1070,7 @@ class Twin:
     def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None,
               halsa: bool = False) -> Iterator[str]:
         self._halsa = halsa and proactive
-        self.matte_nu, self.matte_ratt = None, False  # sätts i _matte_rad (facit och whiteboarden)
+        self.matte_nu, self.matte_ratt, self.tavla_exempel = None, False, None  # _matte_rad: facit och whiteboarden
         # språket: taligenkänningens (sv/en/de) eller gissat ur texten; svaret kommer på samma språk
         self._sprak_nu = sprak if sprak in ("sv", "en", "de") else sprak_for_text(text)
         """Strömmar svaret som textbitar. on_tool(name, args, result) anropas för varje verktygsanrop.

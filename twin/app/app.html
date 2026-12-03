@@ -145,7 +145,7 @@
   #tavla #tavlaRubrik { font-size: 40px; font-weight: 700; text-align: center; letter-spacing: .02em; margin: 2px 0 10px; }
   #tavla #tavlaRubrik .svar { color: #1a9a4b; }
   #tavla #tavlaRubrik .fraga { color: #d9480f; }
-  #tavla svg { width: 100%; height: auto; display: block; }
+  #tavla svg { width: 100%; height: auto; max-height: 42vh; display: block; }
   #tavla .tips { font-size: 17px; text-align: center; color: #4b5563; margin-top: 8px; min-height: 22px; }
   #tavla button { position: absolute; top: 10px; right: 12px; border: 0; background: transparent; font-size: 26px; cursor: pointer;
     color: #6b7280; line-height: 1; }
@@ -674,13 +674,115 @@
     for (let i = 0; i < rest; i++) svgEl('circle', { cx: 20 + i * 20, cy: rows * ch + 20, r: 7, fill: '#d9480f' }, svg);
     tips.textContent = `${a} delat i ${b} lika stora grupper` + (rest ? `, ${rest} blir över` : '');
   }
+  // ---- tavlans egna exempel (verktyget tavla: tvillingen förklarar bråk, procent, klockan, former, tallinjen) ----
+  const tal = (x, d = 0) => { const v = Number(x); return isFinite(v) ? v : d; };
+  const sv = (x) => String(Math.round(x * 100) / 100).replace('.', ',');
+  function ritaBrak(svg, t, n, rader) {
+    n = Math.max(1, Math.min(24, Math.round(n))); t = Math.max(0, Math.min(n * 3, Math.round(t)));
+    svg.setAttribute('viewBox', '0 0 520 230');
+    const helar = Math.max(1, Math.ceil(t / n));
+    for (let h = 0; h < Math.min(helar, 3); h++) {
+      const antal = Math.min(helar, 3), cx = 260 - (antal - 1) * 85 + h * 170, cy = 105, r = 80;  // centrerat
+      for (let i = 0; i < n; i++) {
+        const v0 = -Math.PI / 2 + i * 2 * Math.PI / n, v1 = v0 + 2 * Math.PI / n, ifylld = h * n + i < t;
+        const d = n === 1 ? `M ${cx - r} ${cy} a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0`
+          : `M ${cx} ${cy} L ${cx + r * Math.cos(v0)} ${cy + r * Math.sin(v0)} A ${r} ${r} 0 0 1 ${cx + r * Math.cos(v1)} ${cy + r * Math.sin(v1)} Z`;
+        svgEl('path', { d, fill: ifylld ? tavlaFarg[0] : '#fff', stroke: '#1d2733', 'stroke-width': 2.5 }, svg);
+      }
+    }
+    rader.push(`${t} av ${n} lika stora bitar`);
+  }
+  function ritaProcent(svg, v, rader) {
+    v = Math.max(0, Math.min(100, Math.round(v)));
+    svg.setAttribute('viewBox', '0 0 260 260');
+    for (let i = 0; i < 100; i++) svgEl('rect', { x: 10 + (i % 10) * 24, y: 10 + Math.floor(i / 10) * 24, width: 22, height: 22, rx: 3,
+      fill: i < v ? tavlaFarg[1] : '#eef0f3' }, svg);
+    rader.push(`${v} av 100 rutor`);
+  }
+  function ritaKlocka(svg, tid, rader) {
+    const m = /^(\d{1,2})[:.](\d{2})$/.exec(String(tid || '').trim()); if (!m) return;
+    const h = Number(m[1]) % 12, min = Number(m[2]);
+    svg.setAttribute('viewBox', '0 0 260 260');
+    svgEl('circle', { cx: 130, cy: 130, r: 115, fill: '#fff', stroke: '#1d2733', 'stroke-width': 5 }, svg);
+    for (let i = 1; i <= 12; i++) { const v = i * Math.PI / 6 - Math.PI / 2; svgText(svg, 130 + 92 * Math.cos(v), 130 + 92 * Math.sin(v) + 8, String(i), 22); }
+    for (let i = 0; i < 60; i++) { const v = i * Math.PI / 30, l = i % 5 ? 6 : 12;
+      svgEl('line', { x1: 130 + (113 - l) * Math.cos(v), y1: 130 + (113 - l) * Math.sin(v), x2: 130 + 113 * Math.cos(v), y2: 130 + 113 * Math.sin(v), stroke: '#1d2733', 'stroke-width': i % 5 ? 1.5 : 3 }, svg); }
+    const vm = min * Math.PI / 30 - Math.PI / 2, vh = (h + min / 60) * Math.PI / 6 - Math.PI / 2;
+    svgEl('line', { x1: 130, y1: 130, x2: 130 + 58 * Math.cos(vh), y2: 130 + 58 * Math.sin(vh), stroke: tavlaFarg[1], 'stroke-width': 9, 'stroke-linecap': 'round' }, svg);
+    svgEl('line', { x1: 130, y1: 130, x2: 130 + 88 * Math.cos(vm), y2: 130 + 88 * Math.sin(vm), stroke: tavlaFarg[0], 'stroke-width': 6, 'stroke-linecap': 'round' }, svg);
+    svgEl('circle', { cx: 130, cy: 130, r: 7, fill: '#1d2733' }, svg);
+    rader.push('korta visaren = timmar, långa visaren = minuter');
+  }
+  function ritaForm(svg, form, b, h, rader) {  // omkrets och area räknas här (stämmer alltid), inte av modellen
+    b = Math.max(1, tal(b, 4)); h = Math.max(1, tal(h, form === 'rektangel' || form === 'triangel' ? 3 : b));
+    const sk = Math.min(320 / b, 170 / h), W = b * sk, H = h * sk, x = (520 - W) / 2, y = 20;
+    svg.setAttribute('viewBox', '0 0 520 240');
+    const stil = { fill: '#dbeafe', stroke: '#1d2733', 'stroke-width': 3 };
+    if (form === 'cirkel') {
+      const r = Math.min(100, 100); svgEl('circle', { cx: 260, cy: 120, r, ...stil }, svg);
+      svgEl('line', { x1: 160, y1: 120, x2: 360, y2: 120, stroke: tavlaFarg[1], 'stroke-width': 3, 'stroke-dasharray': '8 6' }, svg);
+      svgText(svg, 260, 110, `${sv(b)} (diameter)`, 18, tavlaFarg[1]);
+      rader.push(`omkrets ≈ 3,14 · ${sv(b)} ≈ ${sv(3.14 * b)}`, `area ≈ 3,14 · ${sv(b / 2)} · ${sv(b / 2)} ≈ ${sv(3.14 * b * b / 4)}`);
+      return;
+    }
+    if (form === 'triangel') {
+      svgEl('path', { d: `M ${x} ${y + H} L ${x + W} ${y + H} L ${x + W / 2} ${y} Z`, ...stil }, svg);
+      svgEl('line', { x1: x + W / 2, y1: y, x2: x + W / 2, y2: y + H, stroke: tavlaFarg[1], 'stroke-width': 2, 'stroke-dasharray': '6 5' }, svg);
+      svgText(svg, x + W / 2, y + H + 26, `${sv(b)} (bas)`, 18); svgText(svg, x + W / 2 + 12, y + H / 2, `${sv(h)} (höjd)`, 18, tavlaFarg[1], 'start');
+      rader.push(`area = ${sv(b)} · ${sv(h)} / 2 = ${sv(b * h / 2)}`);
+      return;
+    }
+    if (form === 'kvadrat') h = b;
+    const H2 = h * sk;
+    svgEl('rect', { x, y, width: W, height: H2, ...stil }, svg);
+    svgText(svg, x + W / 2, y + H2 + 26, sv(b), 18); svgText(svg, x - 10, y + H2 / 2 + 6, sv(h), 18, '#1d2733', 'end');
+    rader.push(`omkrets = ${sv(b)} + ${sv(h)} + ${sv(b)} + ${sv(h)} = ${sv(2 * b + 2 * h)}`, `area = ${sv(b)} · ${sv(h)} = ${sv(b * h)}`);
+  }
+  function ritaTallinje(svg, fran, till, markera, rader) {
+    fran = tal(fran, 0); till = tal(till, 10); if (till <= fran) till = fran + 10;
+    const span = till - fran, steg = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000].find((s) => span / s <= 12) || span / 10;
+    const X = (v) => 30 + (v - fran) / span * 460;
+    svg.setAttribute('viewBox', '0 0 520 120');
+    svgEl('line', { x1: 20, y1: 60, x2: 500, y2: 60, stroke: '#1d2733', 'stroke-width': 3 }, svg);
+    for (let v = Math.ceil(fran / steg) * steg; v <= till + 1e-9; v += steg) {
+      svgEl('line', { x1: X(v), y1: 50, x2: X(v), y2: 70, stroke: '#1d2733', 'stroke-width': 2 }, svg); svgText(svg, X(v), 95, sv(v), 16);
+    }
+    for (const v of (markera || []).map(Number).filter((v) => isFinite(v) && v >= fran && v <= till)) {
+      svgEl('circle', { cx: X(v), cy: 60, r: 9, fill: tavlaFarg[1] }, svg); svgText(svg, X(v), 38, sv(v), 18, tavlaFarg[1]);
+    }
+  }
   function visaTavla(ev) {
+    if (ev.typ && ev.typ !== 'uttryck') return visaExempel(ev);
+    if (ev.typ === 'uttryck') {  // från modellen: räkna själv (facit), visa utan svar
+      const o = { '+': '+', '-': '−', '*': '·', '/': ':' }[ev.op] || ev.op, a = tal(ev.a), b = tal(ev.b);
+      ev = { a: String(a), op: o, b: String(b), svar: '', ratt: false, rubrik: ev.rubrik };
+    }
+    return visaUttryck(ev);
+  }
+  function visaExempel(ev) {
+    const svg = $('tavlaRit'), tips = $('tavlaTips'), rader = [];
+    svg.replaceChildren(); svg.setAttribute('viewBox', '0 0 10 1');
+    const rub = { brak: `${tal(ev.taljare)}/${tal(ev.namnare, 1)}`, procent: `${tal(ev.varde)} %`, klocka: ev.tid || '',
+      form: ev.form || '', tallinje: '', text: '' }[ev.typ] || '';
+    $('tavlaRubrik').textContent = ev.rubrik || rub;
+    if (ev.typ === 'brak') ritaBrak(svg, tal(ev.taljare), tal(ev.namnare, 1), rader);
+    else if (ev.typ === 'procent') ritaProcent(svg, tal(ev.varde), rader);
+    else if (ev.typ === 'klocka') ritaKlocka(svg, ev.tid, rader);
+    else if (ev.typ === 'form') ritaForm(svg, ev.form || 'kvadrat', ev.bredd, ev.hojd, rader);
+    else if (ev.typ === 'tallinje') ritaTallinje(svg, ev.fran, ev.till, ev.markera, rader);
+    tips.replaceChildren(); tips.style.fontSize = ev.typ === 'text' ? '30px' : '';  // ren text: stora rader
+    for (const r of [...(Array.isArray(ev.rader) ? ev.rader : []), ...rader].slice(0, 6)) { const d = document.createElement('div'); d.textContent = r; tips.append(d); }
+    $('tavla').classList.add('show');
+    clearTimeout(tavlaT); tavlaT = setTimeout(() => $('tavla').classList.remove('show'), 120000);
+  }
+  function visaUttryck(ev) {
+    $('tavlaTips').style.fontSize = '';
     const a = parseInt(ev.a), b = parseInt(ev.b), op = ev.op, svg = $('tavlaRit'), tips = $('tavlaTips');
     if (!isFinite(a) || !isFinite(b)) return;
     svg.replaceChildren(); tips.textContent = '';
     const tecken = { '·': '·', '+': '+', '−': '−', ':': ':' }[op] || op;
     $('tavlaRubrik').innerHTML = '';
-    const rub = $('tavlaRubrik'); rub.append(`${a} ${tecken} ${b} = `);
+    const rub = $('tavlaRubrik'); rub.append(`${a} ${tecken} ${b} = `);  // modellens rubrik står i tipsraden
     const rest = /\((\d+) rest (\d+)\)/.exec(ev.svar || '');  // delat med rest: "5 rest 3", inte 5,75
     const s = document.createElement('span'); s.className = ev.ratt ? 'svar' : 'fraga'; s.textContent = ev.ratt ? `${rest ? rest[1] + ' rest ' + rest[2] : ev.svar} ✓` : '?'; rub.append(s);
     if (op === '·' && a <= 12 && b <= 12) ritaGanger(svg, a, b, tips);

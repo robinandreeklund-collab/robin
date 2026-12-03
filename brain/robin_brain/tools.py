@@ -64,6 +64,21 @@ ALL_TOOLS = {
         {"barn": {"type": "string", "enum": ["ellie", "elton", "tula", "alla"]},
          "nar": {"type": "string", "description": "'idag', 'imorgon', veckodag, 'veckan', 'nästa vecka' eller datum"}},
         ["barn"]),
+    # whiteboarden i appen (app.html visaTavla): när du förklarar matte ritar du ett exempel och pratar om det
+    "tavla": _fn(
+        "tavla",
+        "Rita ett exempel på whiteboarden när du förklarar matte för barnen, och prata sedan om det du ritade "
+        "(säg aldrig att du använder ett verktyg). "
+        "typ: brak (taljare, namnare), procent (varde), klocka (tid 'HH:MM'), form (form, bredd, hojd), "
+        "tallinje (fran, till, markera), uttryck (a, op, b), text (rubrik, rader).",
+        {"typ": {"type": "string", "enum": ["brak", "procent", "klocka", "form", "tallinje", "uttryck", "text"]},
+         "rubrik": {"type": "string"}, "rader": {"type": "array", "items": {"type": "string"}},
+         "taljare": {"type": "integer"}, "namnare": {"type": "integer"}, "varde": {"type": "number"},
+         "tid": {"type": "string"}, "form": {"type": "string", "enum": ["kvadrat", "rektangel", "triangel", "cirkel"]},
+         "bredd": {"type": "number"}, "hojd": {"type": "number"}, "fran": {"type": "number"}, "till": {"type": "number"},
+         "markera": {"type": "array", "items": {"type": "number"}},
+         "a": {"type": "number"}, "op": {"type": "string", "enum": ["+", "-", "*", "/"]}, "b": {"type": "number"}},
+        ["typ"]),
     "rorelse": _fn(
         "rorelse",
         "En rörelse eller min i videon: när någon ber om det, eller för att visa känslan (högst en per svar). "
@@ -103,7 +118,7 @@ INTERVJU_TOOLS = {"be_om_rostprov", "intervju_amne_klart"}  # skickas bara med i
 OWNER_ONLY = {"glom_minne", "be_om_rostprov", "intervju_amne_klart", "starta_ovning"}
 
 CHILD_TOOLS = ["lagg_till_inkop", "visa_inkopslista", "bocka_av_inkop", "skapa_paminnelse", "visa_paminnelser",
-               "kom_ihag", "andra_minne", "hemmet_status", "styr_hemmet", "barnens_schema", "rorelse"]
+               "kom_ihag", "andra_minne", "hemmet_status", "styr_hemmet", "barnens_schema", "rorelse", "tavla"]
 # sten_sax_pase anropas av koden (twin.py), inte av modellen: 9B-modellen skrev låtsade verktygssvar och räknade fel.
 # glom_minne kräver ett minnes-id som modellen aldrig ser; andra_minne sköter glömskan med bekräftelse.
 NOT_FOR_MODEL = {"sten_sax_pase", "glom_minne"}
@@ -307,6 +322,10 @@ class ToolRunner:
         return {"klart": amne, "status": intervju.status(self.con)}
 
     # --- kroppen (videon) ---
+    def tavla(self, typ, **args):
+        """Ritas i appen (servern skickar argumenten vidare som en tavla-händelse); här bara ett kvitto."""
+        return {"ritat": typ, "obs": "Tavlan visar det nu. Prata om det du ritade, kort, och fråga barnet något om det."}
+
     def rorelse(self, namn):
         # Själva rörelsen görs av webbservern (twin/app), som ser verktygsanropet och lägger in gesten i videon.
         return {"gors": namn}
