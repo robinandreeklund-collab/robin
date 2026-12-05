@@ -13,7 +13,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-MODELL = os.environ.get("RERANKER_MODELL", "BAAI/bge-reranker-v2-m3")
+from pathlib import Path
+
+# Finjusterade på Robins egna minnen (minnessok/finjustera.py, 2026-12-05) när de finns, annars grundmodellerna.
+# Vikterna ligger i data/modeller/ (gitignorerad): de innehåller familjens minnen.
+_MOD = Path(__file__).resolve().parent / "data" / "modeller"
+MODELL = os.environ.get("RERANKER_MODELL", str(_MOD / "reranker-robin") if (_MOD / "reranker-robin").exists()
+                        else "BAAI/bge-reranker-v2-m3")
+INB_MODELL = os.environ.get("INBADDNING_MODELL", str(_MOD / "bge-m3-robin") if (_MOD / "bge-m3-robin").exists() else "")
 PORT = int(os.environ.get("RERANKER_PORT", "8799"))
 MAX_LEN = 320  # minnena är korta (högst ~400 tecken); kort längd håller VRAM nere bredvid LM Studio
 # GPU som standard igen (2026-12-05): på CPU tog 10 riktiga kandidater 140-175 ms i varje svar, på GPU 22-30 ms.
@@ -27,6 +34,21 @@ tok = AutoTokenizer.from_pretrained(MODELL)
 model = AutoModelForSequenceClassification.from_pretrained(
     MODELL, dtype=torch.float16 if DEV == "cuda" else torch.bfloat16).to(DEV).eval()
 LAS = threading.Lock()  # en GPU-körning i taget
+
+# Inbäddningarna (bge-m3, finjusterad) i samma tjänst, med LM Studios/OpenAI:s gränssnitt (POST /v1/embeddings), så att
+# hjärnan bara byter adress (config.EMBED_URL). minnessok/omindexera.py räknar om databasens vektorer med samma kodning.
+inb = None
+if INB_MODELL:
+    from sentence_transformers import SentenceTransformer
+    inb = SentenceTransformer(INB_MODELL, device=DEV, model_kwargs={"torch_dtype": torch.float16 if DEV == "cuda" else torch.bfloat16})
+    inb.max_seq_length = 512
+
+
+@torch.inference_mode()
+def koda(texter: list[str]) -> list[list[float]]:
+    with LAS:
+        return inb.encode(texter, batch_size=32, normalize_embeddings=True, convert_to_numpy=True,
+                          show_progress_bar=False).astype("float32").tolist()
 
 
 @torch.inference_mode()
@@ -52,12 +74,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
-        self._svar(200, {"modell": MODELL, "enhet": DEV})
+        self._svar(200, {"modell": MODELL, "inbaddning": INB_MODELL, "enhet": DEV})
 
     def do_POST(self):
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8", "replace"))
             t = time.perf_counter()
+            if self.path.rstrip("/").endswith("/embeddings"):
+                if inb is None:
+                    return self._svar(404, {"fel": "ingen inbäddningsmodell"})
+                inp = req.get("input", [])
+                inp = [inp] if isinstance(inp, str) else [str(x) for x in inp]
+                return self._svar(200, {"object": "list", "model": "bge-m3-robin",
+                                        "data": [{"object": "embedding", "index": i, "embedding": v}
+                                                 for i, v in enumerate(koda(inp))]})
             p = poang(str(req.get("fraga", "")), [str(x) for x in req.get("texter", [])][:64])
             self._svar(200, {"poang": p, "ms": round(1000 * (time.perf_counter() - t), 1)})
         except Exception as ex:  # noqa: BLE001
@@ -67,5 +97,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     poang("värm upp", ["en mening"] * 4)
-    print(f"reranker: {MODELL} på {DEV}, http://127.0.0.1:{PORT}", flush=True)
+    if inb is not None:
+        koda(["värm upp"])
+    print(f"minnestjänsten: reranker {MODELL}, inbäddning {INB_MODELL or '(ingen)'} på {DEV}, http://127.0.0.1:{PORT}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

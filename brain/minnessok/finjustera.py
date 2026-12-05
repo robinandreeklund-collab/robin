@@ -64,6 +64,9 @@ def bygg_data():
     mm, ts = minnen(), testset()
     test = testminnen(ts)
     d2q = json.loads((D / "d2q.json").read_text(encoding="utf-8"))
+    if (D / "d2q_extra.json").exists():  # fler_fragor.py: fyra frågor till (nästan) varje träningsminne
+        for k, v in json.loads((D / "d2q_extra.json").read_text(encoding="utf-8")).items():
+            d2q[k] = list(d2q.get(k, [])) + v
     tran = {int(k): v for k, v in d2q.items() if int(k) in mm and int(k) not in test}
     korpus = {i: t for i, t in mm.items() if i not in test}  # fel hämtas bara bland träningsminnen
     ids = list(korpus)
@@ -116,7 +119,7 @@ def trana_inb(epoker=2, bs=32, lr=2e-5):
             # ett svårt fel per par (slumpat ur de sju), plus alla andras rätta svar och fel som fel i satsen
             a, p, n = [x["fraga"] for x in b], [x["ratt"] for x in b], [random.choice(x["fel"]) if x["fel"] else x["ratt"] for x in b]
             feats = [m.tokenize(t) for t in (a, p, n)]
-            feats = [{k: v.to(DEV) for k, v in f.items()} for f in feats]
+            feats = [{k: (v.to(DEV) if hasattr(v, "to") else v) for k, v in f.items()} for f in feats]
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=DEV == "cuda"):
                 l = loss(feats, None)
             opt.zero_grad()

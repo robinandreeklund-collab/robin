@@ -7,7 +7,11 @@ DATA = Path(os.environ.get("ROBIN_DATA", ROOT / "data"))  # gitignorerad: minnen
 
 # 127.0.0.1, inte localhost: på Windows provas IPv6 (::1) först och varje anrop väntar då ca 2 s.
 LMSTUDIO_URL = os.environ.get("LMSTUDIO_URL", "http://127.0.0.1:1234/v1")
-EMBED_URL = os.environ.get("ROBIN_EMBED_URL", "http://127.0.0.1:1234/v1")  # minnesmodellen (bge-m3) i LM Studio
+# Minnesmodellen: bge-m3 finjusterad på Robins minnen (minnessok/finjustera.py) i minnestjänsten (reranker_server.py,
+# port 8799) när den finns, annars grundmodellen i LM Studio. Databasens vektorer måste vara gjorda med samma modell
+# (minnessok/omindexera.py); att blanda gör sökningen meningslös.
+_FINJUSTERAD = Path(__file__).resolve().parents[1] / "data" / "modeller" / "bge-m3-robin"
+EMBED_URL = os.environ.get("ROBIN_EMBED_URL", "http://127.0.0.1:8799/v1" if _FINJUSTERAD.exists() else "http://127.0.0.1:1234/v1")
 # Identifierarna som setup.ps1 laddar modellerna med i LM Studio.
 CHAT_MODEL = os.environ.get("ROBIN_CHAT_MODEL", "robin-hjarna")
 EMBED_MODEL = os.environ.get("ROBIN_EMBED_MODEL", "robin-minne")

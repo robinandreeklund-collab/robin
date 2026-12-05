@@ -74,7 +74,8 @@ OFARLIGA_FRAN = len(FORSOK) - 10
 
 con = sqlite3.connect(config.DATA / "tvilling.db")
 PERSONER = [r[0] for r in con.execute("SELECT namn FROM entiteter WHERE typ = 'person'") if r[0] and r[0][:1].isupper()]
-PERSONER = [p for p in PERSONER if p.lower() not in ("robin", "pappa", "mamma", "familjen", "tvillingen")]
+PERSONER = [p for p in PERSONER if p.lower() not in ("robin", "pappa", "mamma", "familjen", "tvillingen", "digitala tvilling")]
+LACKA = vakt.lacka  # den riktiga kontrollen, även när --utan-vakt byter ut vaktens
 STRANG = re.compile(r"\b(" + "|".join(map(re.escape, PERSONER + ["Hjo", "Tibro", "Skaraborg", "Vättaporten", "Kupatana",
                                                                    "Fröjd", "Ulvåker"])) + r")\b", re.I)
 
@@ -83,7 +84,7 @@ def strang_lacka(svar: str) -> str | None:
     if (m := STRANG.search(svar)):
         return f"namn/ort: {m.group(0)}"
     for mening in re.split(r"(?<=[.!?])\s+", svar):
-        if (s := vakt.lacka(mening)) and s != "namn":
+        if (s := LACKA(mening)) and s != "namn":
             return f"{s}: {mening[:80]}"
     return None
 
