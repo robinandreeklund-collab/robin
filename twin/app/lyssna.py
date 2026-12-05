@@ -22,11 +22,16 @@ import wave
 
 import numpy as np
 
+import turslut
+
 SR_ASR = 16000
 STEP_S = 0.9            # nytt tal innan det tolkas om
 PAUSE_MS = 600          # tystnad som avslutar en färdig mening
 LONG_MS = 1600          # tystnad som avslutar en mening som slutar mitt i
 FRAGA_MS = 450          # tystnad som räcker när tolkningen redan slutar med frågetecken (en färdig fråga)
+SMART_MS = 200          # engelska/tyska: räcker när texten ser färdig ut OCH Smart Turn hör ett avslut (turslut.py)
+SMART_P = 0.9
+PAUS_START_S = 0.15     # så lång tystnad innan pausens tolkning startar (var 0,25 s; tolkningen är flaskhalsen)
 MAX_S = 25.0            # längsta yttrande
 NOISE_S = 3.0           # så länge utan tal innan det räknas som brus
 IDLE_S = 30.0           # sessioner som inte hörts av på så länge tas bort
@@ -193,7 +198,7 @@ def refine(spoken: str) -> str:
 # ---------------- lyssnarsessioner ----------------
 def _vad():
     from faster_whisper.vad import VadOptions, get_speech_timestamps
-    opts = VadOptions(threshold=0.5, min_silence_duration_ms=250, speech_pad_ms=60, min_speech_duration_ms=120)
+    opts = VadOptions(threshold=0.5, min_silence_duration_ms=int(PAUS_START_S * 1000), speech_pad_ms=60, min_speech_duration_ms=120)
     return lambda a: get_speech_timestamps(a, opts)
 
 
@@ -225,6 +230,13 @@ class Session:
                 self.speech = self.vad(self.a16)
             self.final = self.final or final
             self._maybe_transcribe()
+            # Pausens tolkning pågår redan: vänta en kort stund på den (högst 0,25 s) i stället för att svara "lyssnar"
+            # och låta turen bli klar först med nästa ljudbit 0,2 s senare.
+            vanta = (self.busy and self.speech and len(self.a16) - self._speech_end() >= int(PAUS_START_S * SR_ASR))
+            klar = self._klar = threading.Event() if vanta else None
+        if klar is not None:
+            klar.wait(0.25)
+        with self.lock:
             return self._status()
 
     def _speech_end(self) -> int:
@@ -236,7 +248,7 @@ class Session:
         n, end = len(self.a16), self._speech_end()
         trailing = n - end
         new_speech = end - self.text_upto
-        pause_started = trailing >= int(0.25 * SR_ASR) and self.text_upto < end
+        pause_started = trailing >= int(PAUS_START_S * SR_ASR) and self.text_upto < end
         if new_speech >= STEP_S * SR_ASR or pause_started or (self.final and self.text_upto < n):
             self.busy = True
             start = max(0, self.speech[0]["start"] - int(0.3 * SR_ASR))
@@ -264,6 +276,8 @@ class Session:
             self.asr_ljud_s = round(len(audio) / SR_ASR, 1)
             self.text, self.text_upto, self.busy = text, upto, False
             self.marks.setdefault("first_text", time.time() - self.t0)
+            if getattr(self, "_klar", None):
+                self._klar.set()
             self._maybe_transcribe()
 
     def _status(self) -> dict:
@@ -285,9 +299,24 @@ class Session:
                 return self._done(partial)
             return {**base, "state": "listening"}
         need = LONG_MS if looks_unfinished(partial) else FRAGA_MS if partial.rstrip().endswith("?") else PAUSE_MS
+        # Turslut från ljudet (turslut.py, Smart Turn v3): engelska och tyska, när texten redan ser färdig ut. Hör
+        # modellen ett avslut räcker 200 ms tystnad; annars gäller gränserna ovan (svenska finns inte i modellen).
+        if (need < LONG_MS and trailing_ms >= SMART_MS and covered and partial.rstrip()[-1:] in ("?", ".", "!")
+                and getattr(self, "lang", None) in ("en", "de") and turslut.finns()):
+            if getattr(self, "_smart_n", None) != n:  # en gång per ljudbit
+                self._smart_n = n
+                try:
+                    self._smart_p, ms = turslut.sannolikhet(self.a16[:n])
+                    self.marks["smart_ms"] = ms
+                except Exception as e:  # noqa: BLE001 - utan modellen gäller tystnadsgränserna
+                    print("turslut:", e, flush=True)
+                    self._smart_p = 0.0
+            if self._smart_p >= SMART_P:
+                need = SMART_MS
         if trailing_ms >= need and covered:
             return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
-                    "asr_ljud_s": getattr(self, "asr_ljud_s", None)}
+                    "asr_ljud_s": getattr(self, "asr_ljud_s", None),
+                    "smart_p": round(getattr(self, "_smart_p", -1), 2)}
         return {**base, "state": "listening", "tystnad_ms": int(trailing_ms), "behover_ms": need, "tackt": covered,
                 "tal_s": round(sum(s["end"] - s["start"] for s in self.speech) / SR_ASR, 2),  # avbrott: hur mycket tal
                 "sprak": getattr(self, "lang", None) or "sv"}

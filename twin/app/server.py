@@ -980,7 +980,7 @@ class Handler(BaseHTTPRequestHandler):
                     if st["state"] == "done":
                         s_ = SPEK_SID.get(sid)
                         print(f"lyssna (spek): tystnad {st.get('tystnad_ms')} ms, tolkning {st.get('asr_ms')} ms på "
-                              f"{st.get('asr_ljud_s')} s ljud, spek {'räknar' if s_ else 'ingen'}"
+                              f"{st.get('asr_ljud_s')} s ljud, smart turn {st.get('smart_p')}, spek {'räknar' if s_ else 'ingen'}"
                               f"{f' sedan {time.perf_counter() - s_.t0:.2f} s' if s_ else ''}", flush=True)
                 except Exception as e:  # noqa: BLE001 - utan spekulation blir det som förut
                     print("spek:", e, flush=True)
