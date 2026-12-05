@@ -219,7 +219,8 @@ def ssp_hander() -> list[str] | None:
 # Gester av sig själv (Avatar Forcing och Ditto har samma små gester): en liten nick när han håller med, ett litet
 # leende när något är kul, höjda ögonbryn vid en fråga, och då och då en nick i längre svar. Skillens humör styr lite.
 AUTO_JA = re.compile(r"^\W*(ja|jo|japp|precis|exakt|absolut|visst|självklart|klart|okej|mm)\b", re.I)
-AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat)\b", re.I)
+AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat|"
+                       r"awesome|amazing|love|fun|funny|great|cool|nice try|toll|super|lustig)\b", re.I)
 AUTO_GEST_PAUS = 2.0  # s mellan två egna gester
 # Rösten väntade förut på att hjärnan skrev klart (högst 3 s), för att röst, ansikte och språkmodell krockade på
 # grafikkortet. Med 9B-modellen är hjärnan klar efter 0,3-0,9 s, och A/B-testet 2026-12-05 (7+7 svar, samma frågor):
@@ -503,6 +504,7 @@ def jpeg_for(screen, ip: str | None = None) -> dict:
 
 
 PREFETCHED: dict = {}  # lyssningssession -> senast förhämtade delresultat (minnets inbäddning)
+TURSLUT: dict = {}  # yttrandets text -> tystnaden när turen räknades som slut (människoprovet, rt-loggen)
 
 # ---------------- omedelbar reaktion ----------------
 # Människor byter tur efter ~200 ms och fyller ut med "Hmm." eller "Ja," medan de formulerar sig. Tvillingen spelar
@@ -994,6 +996,11 @@ class Handler(BaseHTTPRequestHandler):
                 who_now = PRESENCE.get("name") if time.time() - PRESENCE.get("t", 0) < 30 else None
                 threading.Thread(target=lambda p=part, w=who_now: twin_for(w or "robin")[0].prefetch(p),
                                  daemon=True).start()
+            if st["state"] == "done":  # människoprovet: tystnaden vid turslut, till rt-loggen när svaret kommer
+                TURSLUT[spek_nyckel(st.get("text", ""), "", None, None).split("|", 3)[-1]] = {
+                    "tystnad_ms": st.get("tystnad_ms"), "smart_p": st.get("smart_p"), "t": time.time()}
+                for k_ in [k_ for k_, v_ in TURSLUT.items() if time.time() - v_["t"] > 120]:
+                    TURSLUT.pop(k_, None)
             if st["state"] == "done" and q.get("test", ["0"])[0] != "1":  # test: inget sparas för röstträning
                 st.update(identify_speaker(sess.wav(), st["text"]))
                 print(f"lyssna: {st['text']!r} ({st.get('speech_s')} s tal, text klar efter "
@@ -1132,8 +1139,12 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     piece = piece[:1].upper() + piece[1:]
                 conn = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
+                # Känsla per mening (research/som-en-riktig-manniska C1): ett utrop eller något glatt läses med det
+                # glada referensklippet, resten med skillens humör (förut samma ton genom hela svaret).
+                humor_nu = ("glad" if style["humor"] in ("neutral", "vanlig", "lugn") and
+                            (AUTO_GLAD.search(piece) or piece.rstrip().endswith("!")) else style["humor"])
                 # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
-                conn.request("POST", "/say_stream?humor=" + style["humor"], talord.skriv(piece, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
+                conn.request("POST", "/say_stream?humor=" + humor_nu, talord.skriv(piece, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
                 r = conn.getresponse()
                 first = True
                 while (hdr := recv_exact(r, 4)) is not None:
@@ -1332,6 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
             rad = {"typ": "svar", "start": time.time() - (time.perf_counter() - t0), "fran": self.client_address[0],
                    "text": text[:80], "marks": {k: round(v, 3) for k, v in marks.items()},
                    "kvitto": kvitto["text"] if kvitto else None,
+                   "turslut": TURSLUT.get(spek_nyckel(text, "", None, None).split("|", 3)[-1]),
                    "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket}
             last.stoppa(lambda r, rad=rad: rt_logg({**rad, "last": r}))
             if not test:
