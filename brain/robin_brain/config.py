@@ -40,4 +40,7 @@ SOMN_MODEL = os.environ.get("ROBIN_SOMN_MODEL", "") or None   # tom = samma som 
 
 MEMORY_TOP_K = 5
 MEMORY_MIN_SCORE = 0.45  # cosinuslikhet med bge-m3; under detta räknas minnet som irrelevant
+# Fast budget för <bakgrund> i tecken (~4 tecken per token): över den stryks de minst viktiga delarna och minnena
+# kortas (twin._budget). Ungefär 1 500 token; skillen senior utvecklare ensam är ~850.
+BAKGRUND_TECKEN = int(os.environ.get("ROBIN_BAKGRUND_TECKEN", "6000"))
 HISTORY_TURNS = 12  # så många tidigare repliker skickas med till modellen

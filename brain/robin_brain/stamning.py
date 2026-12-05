@@ -60,10 +60,11 @@ def uppdatera(con, text: str, skill_humor: str | None) -> float:
 
 def beskrivning(con) -> str:
     e, g = energi(), hamta(con)
-    pigg = "pigg" if e > 0.7 else "lite trött" if e < 0.4 else "lugn"
+    # "lite trött" lästes som "trött på dig" (2026-12-06): energin beskrivs som sömnighet, skild från humöret
+    pigg = "pigg" if e > 0.7 else "lite sömnig (det är sent)" if e < 0.4 else "lugn"
     lynne = "på riktigt bra humör" if g > 0.75 else "stilla och omtänksam" if g < 0.4 else "på bra humör"
-    return (f"Ditt humör just nu: {pigg} och {lynne}. Låt det märkas lite i tonen och tempot, men anpassa dig alltid "
-            "efter den du pratar med (är någon ledsen är du varm och lugn).\n")
+    return (f"Din energi: {pigg}. Ditt humör: {lynne}. Låt det märkas lite i tonen och tempot, men anpassa dig "
+            "alltid efter den du pratar med (är någon ledsen är du varm och lugn).\n")
 
 
 def humor_for_rost(con) -> str:

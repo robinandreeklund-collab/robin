@@ -679,28 +679,53 @@ class Twin:
         ll = [] if pub else getattr(getattr(self, "last_underlag", None), "livslogg", None) or []
         dag += ("\n" if dag and ll else "") + "\n".join(
             f"- veckan {d['fran']} till {d['till']} (ur din livslogg, dina egna chattar): {d['text']}" for d in ll)
-        return (
-            f"<bakgrund>\n{tid.block(None) if pub else tid.block(self.con, extra=[self.persona, profil.get(self.con).get("vem", {}).get("text") or ""])}\n"
-            + (f"Det viktigaste just nu:\n{core}\n" if core else "")
-            + episoder.prompt_section(eps or [], self.listener)
-            + ("" if pub else self._hittills_rad())
-            + (f"Dagbok:\n{dag}\n" if dag else "")
-            + (f"Saker du vet som kanske passar (använd bara om det hjälper svaret; det som inte gäller längre är "
-               f"markerat):\n{mem}\n" if mem else "")
+        mem_head = ("Saker du vet som kanske passar (använd bara om det hjälper svaret; det som inte gäller längre är "
+                    "markerat):\n")
+        # (prioritet, text): högre prioritet behålls först när bakgrunden blir för lång (fast tokenbudget, se nedan)
+        delar = [
+            (10, f"{tid.block(None) if pub else tid.block(self.con, extra=[self.persona, profil.get(self.con).get('vem', {}).get('text') or ''])}\n"),
+            (6, f"Det viktigaste just nu:\n{core}\n" if core else ""),
+            (5, episoder.prompt_section(eps or [], self.listener)),
+            (5, "" if pub else self._hittills_rad()),
+            (3, f"Dagbok:\n{dag}\n" if dag else ""),
+            (6, f"{mem_head}{mem}\n" if mem else ""),
             # Intervjun bara när tvillingen själv tar initiativet: annars tog den över varje svar ("vill gärna veta mer").
-            + (intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview and proactive and not getattr(self, "_halsa", False) else "")
-            + (skills.prompt_block(skill) if skill else "")
-            + self._matte_rad()  # facit för mattehjälpen (matte.py): 9B räknade ibland fel
-            + ("Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
-               + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else "")
-            + (FAKTA_PAMINNELSE if "?" in (getattr(self, "_senaste_fraga", "") or "") else "")
-            + self._sjalv_rad()
-            + self._slakt_rad()
-            + self._profil_rad()
-            + self._stamning_rad()
-            + self._krock_fraga()
-            + "</bakgrund>\n\n"
-        )
+            (6, intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview and proactive and not getattr(self, "_halsa", False) else ""),
+            (9, skills.prompt_block(skill) if skill else ""),
+            (9, self._matte_rad()),  # facit för mattehjälpen (matte.py): 9B räknade ibland fel
+            (2, "Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
+                + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else ""),
+            (7, FAKTA_PAMINNELSE if "?" in (getattr(self, "_senaste_fraga", "") or "") else ""),
+            (5, self._sjalv_rad()),
+            (8, self._slakt_rad()),
+            (4, self._profil_rad()),
+            (7, self._stamning_rad()),
+            (8, self._krock_fraga()),
+        ]
+        return "<bakgrund>\n" + self._budget(delar, mem_head) + "</bakgrund>\n\n"
+
+    def _budget(self, delar: list[tuple[int, str]], mem_head: str) -> str:
+        """Fast tokenbudget för <bakgrund> (research: uppmärksamhetsflaskhalsen). Ju längre bakgrund, desto längre
+        inläsning och desto mer drunknar det som spelar roll för 9B-modellen. Över budgeten stryks först delarna med
+        lägst prioritet, och minnena kortas rad för rad nerifrån (de bästa står först). Ordningen behålls."""
+        budget = config.BAKGRUND_TECKEN
+        delar = [[p, t] for p, t in delar if t]
+        langd = lambda: sum(len(t) for _, t in delar)
+        for prio in sorted({p for p, _ in delar}):
+            if langd() <= budget:
+                break
+            for d in delar:
+                if langd() <= budget:
+                    break
+                if d[0] == prio and prio < 6:
+                    d[1] = ""
+        for d in delar:  # minnena kortas hellre än att skill eller tid försvinner
+            while langd() > budget and d[1].startswith(mem_head) and d[1].count("\n- ") > 1:
+                d[1] = d[1].rstrip("\n").rsplit("\n- ", 1)[0] + "\n"
+        text = "".join(t for _, t in delar)
+        if hasattr(self, "tider"):
+            self.tider["bakgrund_tecken"] = len(text)
+        return text
 
     def _hittills_rad(self) -> str:
         """Samtalet hittills (samtal_hittills.py): det som fallit ur de ordagranna replikerna i pågående samtal."""
@@ -811,10 +836,16 @@ class Twin:
         return OM_MIG.read_text(encoding="utf-8") + siffror
 
     def _stamning_rad(self) -> str:
+        """Jag-just-nu (nu.py, högst 60 ord): humöret, senaste samtalet med just den här personen, och för Robin det
+        kameran nyss såg."""
         try:
-            return stamning.beskrivning(self.con)
+            from . import nu
+            return nu.nu_rad(self.con, self.listener, self.is_owner, self.listener == PUBLIK)
         except Exception:
-            return ""
+            try:
+                return stamning.beskrivning(self.con)
+            except Exception:
+                return ""
 
     def _krock_fraga(self) -> str:
         """Högst en olöst motsägelse per samtal, bara till Robin: tvillingen frågar vad som gäller."""

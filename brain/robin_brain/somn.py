@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
-from . import config, db, entiteter, llm, tid
+from . import config, db, entiteter, llm, nu, tid
 
 M = lambda: config.SOMN_MODEL  # noqa: E731
 
@@ -207,6 +207,38 @@ def blekna(con, memory) -> int:
     return len(rows)
 
 
+def sjalvkoll(con, client, memory, max_svar: int = 40, dagar: int = 1) -> dict:
+    """Metakognition (nattligt, kontrollerat mot minnet): de konkreta faktapåståendena i det senaste dygnets svar
+    (inte publiken) prövas mot minnena. Det som inte har stöd sparas i tabellen sjalvkoll, så att påhitt syns och kan
+    rättas i träningsrummet. Tvillingen själv läser inte tabellen: en lista med egna påhitt i prompten upprepades."""
+    con.execute("CREATE TABLE IF NOT EXISTS sjalvkoll (id INTEGER PRIMARY KEY, tid TEXT NOT NULL, samtal_id INTEGER, "
+                "person TEXT, pastaende TEXT NOT NULL, stod INTEGER NOT NULL, minne_id INTEGER)")
+    sist = con.execute("SELECT COALESCE(MAX(samtal_id), 0) FROM sjalvkoll").fetchone()[0]
+    sedan = (datetime.now() - timedelta(days=dagar)).isoformat(timespec="seconds")
+    svar = con.execute("SELECT id, person, text FROM samtal WHERE roll = 'assistant' AND person != 'publik' AND id > ? "
+                       "AND tid >= ? AND length(text) > 40 ORDER BY id DESC LIMIT ?", (sist, sedan, max_svar)).fetchall()
+    n = utan = 0
+    for s in svar:
+        ut = llm.chat_json(client, "Lista högst tre konkreta faktapåståenden i texten om Robin, familjen, vänner eller "
+                           "deras liv (vad någon gjort, heter, gillar, ska göra). Inte åsikter, frågor, känslor eller "
+                           "allmän kunskap. Tom lista om det inte finns några.",
+                           s["text"] + '\n\nSvara som {"pastaenden": ["..."]}.', temperature=0.1, max_tokens=300, model=M())
+        lista = next((v for v in ut.values() if isinstance(v, list)), []) if isinstance(ut, dict) else []  # "påståenden"
+        for p in lista[:3]:
+            if not isinstance(p, str) or len(p) < 8:
+                continue
+            traff = memory.search(p, "robin", True, k=3, min_score=0.35, sortera=True)
+            stod = bool(traff) and _ja(client, "Stöds påståendet av minnena (samma sak, inte bara samma ämne)? "
+                                       "Svara bara ja eller nej.",
+                                       f"Påstående: {p}\nMinnen:\n" + "\n".join(f"- {t['text']}" for t in traff))
+            con.execute("INSERT INTO sjalvkoll (tid, samtal_id, person, pastaende, stod, minne_id) VALUES (?, ?, ?, ?, ?, ?)",
+                        (db.now(), s["id"], s["person"], p, int(stod), traff[0]["id"] if traff and stod else None))
+            n += 1
+            utan += 0 if stod else 1
+    con.commit()
+    return {"kontrollerade": n, "utan_stod": utan}
+
+
 def kor(con, client, memory) -> dict:
     entiteter.seed(con)
     res = {}
@@ -215,7 +247,9 @@ def kor(con, client, memory) -> dict:
                      ("motsagelser", lambda: motsagelser(con, client, memory)),
                      ("dagbok", lambda: dagbok(con, client, memory)),
                      ("karna", lambda: karna(con, client)),
-                     ("blekna", lambda: blekna(con, memory))]:
+                     ("blekna", lambda: blekna(con, memory)),
+                     ("sjalvkoll", lambda: sjalvkoll(con, client, memory)),
+                     ("observationer", lambda: nu.rensa_observationer(con))]:  # Robins beslut: max 7 dagar
         try:
             res[name] = fn()
         except Exception as e:  # ett steg som fallerar får inte stoppa resten

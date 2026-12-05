@@ -316,6 +316,57 @@ def hittills_senare(twin, lock, vanta_s: float = 0.5):
     threading.Thread(target=kor, daemon=True, name="hittills").start()
 
 
+OBS_INTERVALL_S = 600  # högst en observation var tionde minut
+
+
+def observera_senare(twin, lock, kanal):
+    """Kamerans observation om Robin (brain/robin_brain/nu.py): efter ett svar till Robin i appen, när kameran nyss
+    kände igen honom och grafikkortet är ledigt. Robins beslut 2026-12-06: bara om Robin, privat, inga bilder sparas,
+    inget om barnen (nämns någon annan kastas anteckningen), raderas efter 7 dagar."""
+    if kanal or not twin.is_owner:
+        return
+    cam = dict(kamera(None))
+    if (not cam.get("jpg") or time.time() - cam.get("t", 0) > 15 or (PRESENCE.get("name") or "").lower() != "robin"
+            or time.time() - PRESENCE.get("t", 0) > 30):
+        return
+    from robin_brain import nu
+    from datetime import datetime as _dt
+    sist = nu.senast_observerad(twin.con)
+    if sist and (_dt.now() - sist).total_seconds() < OBS_INTERVALL_S:
+        return
+
+    def kor():
+        import base64
+        time.sleep(2.0)
+        for _ in range(4):
+            with RT_AKTIVA_LAS:
+                ledigt = RT_AKTIVA[0] == 0
+            if ledigt and lock.acquire(blocking=False):
+                try:
+                    r = twin.client.chat.completions.create(
+                        model=CHAT_MODELL(), temperature=0.2, max_tokens=60, extra_body={"reasoning_effort": "none"},
+                        messages=[{"role": "user", "content": [
+                            {"type": "text", "text": "Beskriv på svenska i högst 15 ord hur mannen framför kameran ser ut "
+                             "och vad han gör just nu (kläder, min, var han sitter). Nämn inga andra personer. Bara "
+                             "beskrivningen."},
+                            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(cam["jpg"]).decode()}}]}])
+                    text = (r.choices[0].message.content or "").strip()
+                    if nu.spara_observation(twin.con, text):
+                        print(f"kameran (privat, om Robin): {text[:80]}", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print("kamerans observation:", e, flush=True)
+                finally:
+                    lock.release()
+                return
+            time.sleep(4)
+    threading.Thread(target=kor, daemon=True, name="observera").start()
+
+
+def CHAT_MODELL() -> str:
+    from robin_brain import config as _c
+    return _c.CHAT_MODEL
+
+
 AUTO_FUNDERA = re.compile(r"(?<![a-zåäö])(hmm|jag tror|kanske|bra fråga|låt mig tänka|vet inte riktigt|om jag minns|"
                           r"undrar|beror på)", re.I)
 
@@ -1348,6 +1399,7 @@ class Handler(BaseHTTPRequestHandler):
             last.stoppa(lambda r, rad=rad: rt_logg({**rad, "last": r}))
             if not test:
                 hittills_senare(twin, lock)
+                observera_senare(twin, lock, kanal)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
             llm_done.set()
             text_q.put(None)

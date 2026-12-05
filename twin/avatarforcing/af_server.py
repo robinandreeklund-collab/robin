@@ -182,7 +182,8 @@ def main():
     ap.add_argument("--port", type=int, default=8794)
     ap.add_argument("--bild", default=str(HERE / "private" / ("robin_v5.jpg" if (HERE / "private" / "robin_v5.jpg").exists() else "robin_v4.jpg")))  # v5: samma bild i 1500x2000
     ap.add_argument("--nfe", type=int, default=10)
-    ap.add_argument("--acfg", type=float, default=2.0, help="ljudstyrkan (classifier-free guidance för ljudet)")
+    # 2,5: läppslut vid m/b/p 67 % mot 51 % med 2,0 och 59 % med 3,0, och ögat ser ingen överdrift (lappsynk-provet 2026-12-06)
+    ap.add_argument("--acfg", type=float, default=2.5, help="ljudstyrkan (classifier-free guidance för ljudet)")
     ap.add_argument("--minne", type=float, default=4.5, help="tak för grafikminnet i GB")
     a = ap.parse_args()
     threading.Thread(target=_gpu_worker, daemon=True).start()
