@@ -352,7 +352,8 @@ SEE = re.compile(
     r"(can|do) you see|what do you see|take a (look|peek)|have a look|look at (this|my|that)|check (this|that) out|"
     r"what am i (holding|showing|wearing)|what('?s| is) (this|that|on my)|on my (camera|screen|whiteboard|board)|"
     r"my (whiteboard|drawing|sketch|diagram|code|desk|camera)|this (code|diagram|sketch|drawing|pull request|whiteboard)|"
-    r"review (this|my)|what('?s| is) wrong with|siehst du|was siehst du|schau (mal|dir))\b", re.I)
+    r"review (this|my)|what('?s| is) wrong with|who('?s| is) this|who do you think|what do you think (this|that) is|"
+    r"siehst du|was siehst du|schau (mal|dir))\b", re.I)
 CAMERA_MAX_AGE = 15  # sekunder: äldre bilder visar inte längre det som händer
 
 # Rörelser. Modellen skriver ibland verktygsanropet som text ("<rorelse>namn=\"titta_hoger\"</rorelse>"): gör det

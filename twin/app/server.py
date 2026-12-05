@@ -439,9 +439,30 @@ TWINS: dict[str, tuple[Twin, threading.Lock]] = {}
 TWINS_LOCK = threading.Lock()
 
 
+# ---------------- hemnätet ----------------
+# Appen kan vara nåbar i hemnätet (TWIN_HOST=0.0.0.0, mobilen och laptopen). Förut fick alla på wifi:t ägarens rätt:
+# en klient som inte sa vem den var blev Robin, och minnena, träningsrummet och fotot låg öppna (repoanalysen).
+# Nu: från datorn själv (127.0.0.1) som förut; en annan enhet måste paras en gång (/para?kod=, koden syns bara på
+# datorn, /parkod) och får annars bara det offentliga läget utan verktyg, och 403 på de privata vägarna.
+import secrets  # noqa: E402
+NYCKEL_FIL = REPO / "brain" / "data" / "app_nyckel.txt"
+PARKOD = f"{secrets.randbelow(10 ** 6):06d}"  # ny vid varje start
+PRIVATA_VAGAR = ("/api/traning", "/api/minne", "/photo.jpg", "/model.json", "/teeth.png", "/api/intervju",
+                 "/api/inspelning", "/api/face", "/api/kamera", "/api/ny_session", "/api/stt")
+
+
+def app_nyckel() -> str:
+    if not NYCKEL_FIL.exists():
+        NYCKEL_FIL.parent.mkdir(parents=True, exist_ok=True)
+        NYCKEL_FIL.write_text(secrets.token_urlsafe(32), encoding="utf-8")
+    return NYCKEL_FIL.read_text(encoding="utf-8").strip()
+
+
 KANALER = {  # begränsade kanaler (twin/meet/motesrobot.mjs): en rad i systemprompten och inga verktyg
     "meet": "Ni pratar i ett videomöte (Google Meet): hen ser ditt ansikte och hör din röst. Prata som i ett vanligt "
             "videosamtal, kort och vardagligt. Du kan inte göra något åt hen (hemmet, listor, påminnelser).",
+    "okand": "Du pratar med någon via en enhet i hemnätet som inte är parad med dig. Var vänlig och kort, och du kan "
+             "inte göra något åt hen (hemmet, listor, påminnelser).",
 }
 
 
@@ -520,7 +541,14 @@ class Spek:
         with RT_AKTIVA_LAS:
             RT_AKTIVA[0] += 1
         try:
+            if twin.verktyg != set():  # bara kanaler utan verktyg: ett kastat svar får aldrig ha tänt en lampa
+                self.stopp = True
+                with self.cond:
+                    self.klar = True
+                    self.cond.notify_all()
+                return
             with lock:
+                twin.camera = dict(kamera(self.kanal))  # mötets färska bild (roboten skickar en var 1,5:e s)
                 fore = twin.con.execute("SELECT COALESCE(MAX(id), 0) FROM samtal").fetchone()[0]
                 senast = dict(getattr(twin, "_senast", {}) or {})
                 gen = twin.reply(self.text, sprak=self.sprak, on_tool=lambda n, a, r: self._put(("tool", n, a, r)))
@@ -625,7 +653,25 @@ def spek_ta(text: str, who: str, kanal: str | None, sprak: str | None):
             if s.klar and time.perf_counter() - s.t0 > SPEK_VANTA_S:
                 SPEK_SID.pop(sid, None)
     return None
-CAMERA = {"jpg": None, "t": 0.0}  # senaste kamerabilden från appen; hjärnan tittar på den när frågan gäller att se
+# Senaste kamerabilden per kanal ("app" eller "meet"), bara i minnet; hjärnan tittar på den när frågan gäller att se.
+# Förut en enda global bild: en främling i Meet som frågade "what do you see?" kunde få appens köksbild (repoanalysen).
+CAMERAS: dict = {}
+CAMERA = CAMERAS.setdefault("app", {"jpg": None, "t": 0.0})  # appens (äldre namn)
+
+
+def kamera(kanal: str | None) -> dict:
+    return CAMERAS.setdefault(kanal if kanal in KANALER else "app", {"jpg": None, "t": 0.0})
+
+
+# Vem som får prata med tvillingen i en begränsad kanal (Meet): alltid publik, utom de som uttryckligen tillåts
+# (TWIN_MEET_VEM=penelope,...). Förut var mötesrobotens standard "gast", som fick hela personan med familjen.
+MEET_TILLATNA = {v.strip().lower() for v in os.environ.get("TWIN_MEET_VEM", "").split(",") if v.strip()}
+
+
+def vem_i_kanal(who: str | None, kanal: str | None) -> str:
+    if kanal == "meet" and (who or "").lower() not in MEET_TILLATNA:
+        return "publik"
+    return who or "robin"
 
 TOOL_LABELS = {
     "lagg_till_inkop": "🛒 La till på inköpslistan", "visa_inkopslista": "🛒 Tittade på inköpslistan",
@@ -650,9 +696,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def betrodd(self) -> bool:
+        """Datorn själv, eller en parad enhet (kakan med appens nyckel)."""
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            return True
+        return f"tvilling_nyckel={app_nyckel()}" in (self.headers.get("Cookie") or "")
+
+    def _vakt_hemnat(self, p: str, q: dict) -> bool:
+        """Parning och spärren. True om anropet redan är besvarat."""
+        if p == "/parkod" and self.client_address[0] in ("127.0.0.1", "::1"):
+            html = (f"<!doctype html><meta charset=utf-8><title>Para en enhet</title><body style='font:20px sans-serif;"
+                    f"padding:40px'><h1>Para en enhet med tvillingen</h1><p>Öppna på mobilen eller laptopen:</p>"
+                    f"<p><code>https://&lt;datorns adress&gt;:{PORT}/para?kod={PARKOD}</code></p>"
+                    f"<p>Koden gäller tills appen startas om.</p>")
+            self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            return True
+        if p == "/para":
+            if secrets.compare_digest(q.get("kod", [""])[0], PARKOD):
+                self.send_response(302)
+                self.send_header("Set-Cookie", f"tvilling_nyckel={app_nyckel()}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Lax")
+                self.send_header("Location", "/")
+                self.end_headers()
+                print(f"hemnätet: {self.client_address[0]} parad", flush=True)
+            else:
+                self._send(403, "Fel kod. Koden står på datorn: http://127.0.0.1:%d/parkod".encode("utf-8") % PORT,
+                           "text/plain; charset=utf-8")
+            return True
+        if not self.betrodd() and p.startswith(PRIVATA_VAGAR):
+            self._send(403, "Enheten är inte parad med tvillingen (/para?kod=...).".encode("utf-8"), "text/plain; charset=utf-8")
+            return True
+        return False
+
     def do_GET(self):
         url = urlparse(self.path)
         p = url.path
+        if self._vakt_hemnat(p, parse_qs(url.query)):
+            return
         if p in ("/", "/index.html") and (info := face_info()):  # riktig video av Robin
             html = (HERE / "live.html").read_text(encoding="utf-8").replace("__FRAMES__", str(info["frames"]))
             overlay = (HERE / "app.html").read_text(encoding="utf-8")
@@ -743,6 +822,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         n = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(n)
+        if self._vakt_hemnat(url.path, parse_qs(url.query)):
+            return
         if url.path in ("/face/react", "/face/lyssna"):  # lyssnarläget: Ditto /react, Avatar Forcing /lyssna
             import urllib.request
             try:
@@ -759,6 +840,17 @@ class Handler(BaseHTTPRequestHandler):
                                        if r.headers.get(k)})
             except Exception:
                 return self._send(503, b"", "text/plain")
+        if url.path == "/api/kamera":  # mötesroboten: en färsk bild av den man pratar med (för synen), per kanal
+            kamera(parse_qs(url.query).get("kanal", [""])[0] or None).update(jpg=body, t=time.time())
+            return self._send(200, b"{}", "application/json")
+        if url.path == "/api/ny_session":  # ett nytt möte: tvillingen i kanalen börjar om (historik, senaste replik)
+            req = json.loads((body or b"{}").decode("utf-8", "replace"))
+            kan = req.get("kanal")
+            tw, lk = twin_for(vem_i_kanal(req.get("vem"), kan), False, kan)
+            with lk:
+                from datetime import datetime as _dt
+                tw._skapad, tw._senast = _dt.now(), {}
+            return self._send(200, b'{"ok": true}', "application/json")
         if url.path == "/api/face":  # kamerabild -> känner vi igen Robin?
             CAMERA.update(jpg=body, t=time.time())  # senaste kamerabilden (bara i minnet) för hjärnans syn
             r = identity_call("/identify_face", body) or {"face": False, "name": None, "is_robin": False}
@@ -787,7 +879,8 @@ class Handler(BaseHTTPRequestHandler):
             st = sess.add(body, q.get("final", ["0"])[0] == "1")
             if q.get("spek", ["0"])[0] == "1":  # spekulativ start (mötesroboten): hjärnan börjar under pausen
                 try:
-                    spek_lyssna(sid, sess, st, q.get("vem", ["robin"])[0], q.get("kanal", [""])[0] or None)
+                    kan = q.get("kanal", [""])[0] or None
+                    spek_lyssna(sid, sess, st, vem_i_kanal(q.get("vem", ["robin"])[0], kan), kan)
                     if st["state"] == "done":
                         s_ = SPEK_SID.get(sid)
                         print(f"lyssna (spek): tystnad {st.get('tystnad_ms')} ms, tolkning {st.get('asr_ms')} ms på "
@@ -832,15 +925,19 @@ class Handler(BaseHTTPRequestHandler):
             if req.get("bild"):  # kamerabilden just när frågan ställdes (bara i minnet, sparas aldrig)
                 import base64
                 try:
-                    CAMERA.update(jpg=base64.b64decode(req["bild"]), t=time.time())
+                    kamera(req.get("kanal")).update(jpg=base64.b64decode(req["bild"]), t=time.time())
                 except ValueError:
                     pass
-            return self._rt(req.get("text", ""), req.get("vem") or "robin", req.get("frame"), bool(req.get("proaktiv")),
+            vem, kan = vem_i_kanal(req.get("vem"), req.get("kanal")), req.get("kanal")
+            if not self.betrodd():  # oparad enhet i hemnätet: offentligt läge utan verktyg
+                vem, kan = "publik", "okand"
+            return self._rt(req.get("text", ""), vem, req.get("frame"), bool(req.get("proaktiv")),
                             test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"),
-                            kanal=req.get("kanal"), sprak=req.get("sprak"), halsa=bool(req.get("halsa")))
+                            kanal=kan, sprak=req.get("sprak"), halsa=bool(req.get("halsa")))
         if url.path == "/api/chat":
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
-            return self._chat(req.get("text", ""), req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0],
+            return self._chat(req.get("text", ""), (req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0])
+                              if self.betrodd() else "publik",
                               req.get("frame"), bool(req.get("proaktiv")))
         if url.path == "/api/diag":  # mätning från webbläsaren efter varje svar (live.html): uppehåll, hoppade bilder
             try:
@@ -1005,7 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
         # Hjärnan: dela svaret i fraser. Första frasen så tidigt som möjligt (efter 2-3 ord eller ett skiljetecken),
         # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
         twin, lock = twin_for(who, test, kanal)
-        twin.camera = dict(CAMERA)
+        twin.camera = dict(kamera(kanal))
         twin.ssp_hander = ssp_hander()
         jpeg = jpeg_for(screen, self.client_address[0])
         buf, sent_first, full, short = "", False, [], ""

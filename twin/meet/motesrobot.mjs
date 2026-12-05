@@ -19,7 +19,8 @@ const REPO = resolve(HERE, '..', '..');
 const argv = process.argv.slice(2);
 const flagga = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const URL_MOTE = argv.find((a) => /^https?:\/\//.test(a));
-const VEM = (flagga('vem', 'gast') || 'gast').toLowerCase();
+// Publik som standard: främlingar i ett möte får aldrig familjen (servern tvingar det också för kanalen meet)
+const VEM = (flagga('vem', 'publik') || 'publik').toLowerCase();
 const NAMN = flagga('namn', 'Robin (AI)');
 const SERVER = flagga('server', 'http://127.0.0.1:8790');
 const SPRAK = flagga('sprak', 'auto');  // språket avgörs per yttrande (sv/en/de); eller låst: sv, en, de
@@ -278,6 +279,15 @@ await kor(`__tvilling.forskjut(${Number(flagga('forskjut', '200'))})`);  // läp
 await kor('__tvilling.lyssna(true)');
 levState = await kor('__tvilling.idx()').catch(() => 0);
 setInterval(() => { levSteg(); }, 200);
+// nytt möte: tvillingen börjar om (ingen historik från förra mötet med andra främlingar)
+await fetch(`${SERVER}/api/ny_session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vem: VEM, kanal: 'meet' }) }).catch(() => {});
+// en färsk bild av den man pratar med var 1,5:e sekund medan han lyssnar, så att synen (och den spekulativa starten)
+// har rätt bild när någon frågar "what do you see?"
+setInterval(async () => {
+  if (tur) return;
+  const b = await kor('__tvilling.bild()').catch(() => null);
+  if (b) fetch(`${SERVER}/api/kamera?kanal=meet`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: Buffer.from(b, 'base64') }).catch(() => {});
+}, 1500);
 logg(`lyssnar (pratar med "${VEM}"). Stäng Chrome eller tryck Ctrl+C för att avsluta.`);
 
 // Styrport (bara 127.0.0.1): POST /fraga med en text = som om någon i mötet sa den (test, eller "säg hej" i demon).
