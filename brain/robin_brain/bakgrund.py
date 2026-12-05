@@ -234,7 +234,7 @@ def efter_samtal(con, client, memory, quiet_s: int = 45) -> dict:
                 break  # pågår fortfarande
             user_lines = [r for r in sess if r["roll"] == "user" and not r["text"].startswith("[")]
             new_ids = []
-            if len(user_lines) >= 1:
+            if len(user_lines) >= 1 and person != "publik":  # publik (demo/möten): inga minnen om främlingar
                 for f in extract_facts(client, person, sess, con):
                     new_ids.append(memory.add(
                         f["text"], _lager(person, f["kategori"]), person, f["kategori"], f["sakerhet"],

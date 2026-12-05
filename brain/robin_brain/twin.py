@@ -1254,6 +1254,13 @@ class Twin:
                 print(f"språkvakten: svaret började på fel språk (ville {sprak_mal}), gör om med tänkande: {held[:60]!r}",
                       flush=True)
                 rep, effort, r0, calls = copy.deepcopy(rep0), config.REASONING, rnd + 1, {}
+                # bara tänkande räckte inte alltid (tyskan blev svenska igen): säg språket rakt ut i sista repliken
+                paminn = {"de": "Antworte nur auf Deutsch.", "en": "Answer in English only."}.get(sprak_mal)
+                for i in range(len(messages) - 1, -1, -1):
+                    if paminn and messages[i].get("role") == "user" and isinstance(messages[i].get("content"), str):
+                        messages = messages[:i] + [{**messages[i], "content": messages[i]["content"] + f"\n\n({paminn})"}] \
+                            + messages[i + 1:]
+                        break
                 continue
             if stopp:
                 try:

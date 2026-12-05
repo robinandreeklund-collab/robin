@@ -109,7 +109,7 @@ def run(con, client, memory, quiet_s: int = 45) -> list[dict]:
         for sess in _sessions(rows):
             if (now - datetime.fromisoformat(sess[-1]["tid"])).total_seconds() < quiet_s:
                 break  # pågår fortfarande
-            ep = summarize(client, person, sess)
+            ep = summarize(client, person, sess) if person != "publik" else None  # publik: ingen episod, bara markerad
             if ep:
                 emb = memory._embed([ep["sammanfattning"] + " " + ep["folj_upp"] + " " + ep["amnen"]])[0]
                 con.execute("INSERT INTO episoder (person, start, slut, fran_id, till_id, sammanfattning, folj_upp, "

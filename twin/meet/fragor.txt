@@ -2,6 +2,6 @@ en|Hi Robin, thanks for joining! Could you introduce yourself in a few words?
 en|Wait, am I actually talking to Robin, or to an AI?
 en|Okay, put on your senior developer hat. Can you walk me through the architecture behind you?
 en|And how do you get the response time down to about a second?
-sv|Och nu på svenska: om jag var ett barn i fyran, hur skulle du förklara vad ett bråk är?
+sv|Och nu på svenska: jag går i fyran. Hur skulle du förklara bråk i matte?
 de|Und jetzt auf Deutsch: ich habe morgen ein wichtiges Fußballspiel und bin ein bisschen nervös.
 en|And my last question, what's your best advice for someone who wants to build an AI version of themselves?
