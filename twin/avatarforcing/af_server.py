@@ -182,6 +182,7 @@ def main():
     ap.add_argument("--port", type=int, default=8794)
     ap.add_argument("--bild", default=str(HERE / "private" / ("robin_v5.jpg" if (HERE / "private" / "robin_v5.jpg").exists() else "robin_v4.jpg")))  # v5: samma bild i 1500x2000
     ap.add_argument("--nfe", type=int, default=10)
+    ap.add_argument("--acfg", type=float, default=2.0, help="ljudstyrkan (classifier-free guidance för ljudet)")
     ap.add_argument("--minne", type=float, default=4.5, help="tak för grafikminnet i GB")
     a = ap.parse_args()
     threading.Thread(target=_gpu_worker, daemon=True).start()
@@ -189,7 +190,8 @@ def main():
     # och allt blev långsamt (minnet fullt). Med tak frigör den reserven själv.
     import torch
     torch.cuda.set_per_process_memory_fraction(a.minne / (torch.cuda.get_device_properties(0).total_memory / 2**30))
-    M = gpu_run(lambda: am.Motor(str(Path(a.bild).resolve()), nfe=a.nfe))
+    M = gpu_run(lambda: am.Motor(str(Path(a.bild).resolve()), nfe=a.nfe, a_cfg=a.acfg))
+    print(f"ljudstyrka (a_cfg) {a.acfg}", flush=True)
     if am.GRAF:
         gpu_run(M.forvarm)
     print(f"grafikminne: {torch.cuda.max_memory_allocated() / 2**30:.1f} GB som mest, "

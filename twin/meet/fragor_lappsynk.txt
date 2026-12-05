@@ -1,0 +1,10 @@
+# Läppsynksprovet i riktiga Meet: två långa svar per försprång (ms som rösten spelas före bilderna i roboten).
+# Sam spelas in med --ren (bara tvillingen hörs), och twin/app/lappsynk.py mäter förskjutningen block för block.
+en|forskjut=200|Walk me through the architecture behind you, piece by piece, from your ears to your face.
+en|forskjut=200|Tell me the story of the nastiest bug you hit while building this, and how you found it.
+en|forskjut=120|How does your memory work, and how do you decide what to remember about a conversation?
+en|forskjut=120|Why did you pick a nine billion parameter model, and what did you have to give up for it?
+en|forskjut=60|Explain how your voice is generated, and why it sometimes sounds a little different from Robin.
+en|forskjut=60|How do you keep your voice and your face in sync on a single graphics card?
+en|forskjut=0|What happens in the half second between me finishing a question and you starting to answer?
+en|forskjut=0|What's your best advice for someone who wants to build an AI version of themselves?

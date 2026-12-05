@@ -326,7 +326,7 @@ for (let i = 0; i < 600 && lage !== 'i-mote'; i++) {
   await vila(1000);
 }
 if (lage !== 'i-mote') { logg('Kom inte in i mötet på 10 minuter'); chrome.kill(); process.exit(1); }
-await kor(`__tvilling.forskjut(${Number(flagga('forskjut', '200'))})`);  // läppsynk: bilden så här många ms efter ljudet
+await kor(`__tvilling.forskjut(${Number(flagga('forskjut', '110'))})`);  // läppsynk: rösten så här många ms före bilderna (mätt i Meet 2026-12-05: 110 ger synk)
 await kor('__tvilling.lyssna(true)');
 levState = await kor('__tvilling.idx()').catch(() => 0);
 setInterval(() => { levSteg(); }, 200);

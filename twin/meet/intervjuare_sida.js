@@ -6,7 +6,7 @@
   const ut = (o) => { try { window.__samUt(JSON.stringify(o)); } catch (e) { /* test */ } };
   let actx = null, dest = null, mix = null, rec = null, vtrack = null, recMix = null;
   let niva = 0, textning = '', textningT = 0, textningS = 0, sprak = '', sprakT = 0, kort = null, titel = null;
-  let scen = null, scenT = 0, ritaKamera = () => {};
+  let scen = null, scenT = 0, ritaKamera = () => {}, renInspelning = false;
   const NAMN = (window.__samNamn || 'Sam');
   // Det Sam håller upp för kameran. Allt är ritat här (inga foton): en whiteboard med en skiss av tvillingens
   // arkitektur med ett medvetet fel (ett molnmoln), en kodsnutt med buggar att granska, och en gummianka.
@@ -133,7 +133,7 @@
     async fraga(b64, text, lang) {  // spela en fråga i mikrofonen (och i inspelningen); ger längden i sekunder
       init(); await actx.resume().catch(() => {});
       const ab = await actx.decodeAudioData(b64bytes(b64).buffer);
-      const s = actx.createBufferSource(); s.buffer = ab; s.connect(dest); s.connect(recMix); s.start();
+      const s = actx.createBufferSource(); s.buffer = ab; s.connect(dest); if (!renInspelning) s.connect(recMix); s.start();
       textning = text || ''; textningT = performance.now(); textningS = ab.duration;
       if (lang && lang !== sprak) { sprak = lang; sprakT = performance.now(); }
       return ab.duration;
@@ -142,7 +142,8 @@
     visa(namn) { init(); scen = namn || null; scenT = performance.now(); ritaKamera(); return !!(scen && SCENER[scen]); },  // håll upp något för kameran
     // Inspelningen byggs av mötets egna strömmar (tvillingens video och röst, egna frågor), aldrig av skärmen eller
     // fliken: en skärminspelning fångade en gång hela skrivbordet. Inget utanför mötets strömmar kan komma med.
-    async spelaIn() {
+    async spelaIn(ren = false) {
+      renInspelning = !!ren;
       init();
       const W = 1280, H = 720, c = document.createElement('canvas'); c.width = W; c.height = H;
       const g = c.getContext('2d');

@@ -21,6 +21,9 @@ const filer = lista.slice(fran - 1, till);
 // --avbryt N: på fråga N (räknat från 1) avbryter "Sam" 3 s in i svaret (avbryt.wav i meet_fragor) och provet mäter
 // hur snabbt tvillingen tystnar
 const AVBRYT = Number(flagga('avbryt', '0'));
+// --ren: bara tvillingens ljud i inspelningen (läppsynksmätningen, twin/app/lappsynk.py): Sams frågor förstör annars
+// korrelationen mellan munnen och ljudet
+const REN = argv.includes('--ren');
 const AVBRYT_FIL = join(dirname(filer[0] || '.'), 'avbryt.wav');
 console.log(`${filer.length} frågor`);
 
@@ -60,7 +63,7 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
   const t00 = performance.now();
   for (let i = 0; i < ${filer.length}; i++) {
     const ab = await ac.decodeAudioData(await (await fetch('/fraga' + i + '.wav')).arrayBuffer());
-    const k = ac.createBufferSource(); k.buffer = ab; k.connect(mic); k.connect(rec); k.start();
+    const k = ac.createBufferSource(); k.buffer = ab; k.connect(mic); if (!${REN}) k.connect(rec); k.start();
     const slutFraga = performance.now() + ab.duration * 1000;
     await new Promise((r) => setTimeout(r, ab.duration * 1000 + 200));
     let borjade = 0, tyst = 0, avbrot = false;

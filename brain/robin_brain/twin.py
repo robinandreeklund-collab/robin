@@ -110,6 +110,7 @@ class Repeats:
                 self.lakt, self.buf = True, ""
                 break
             s = " ".join(EMOJI.sub(" ", TAG.sub(" ", s)).split())  # lösa taggar ("</rorelse>") och emojis läses aldrig upp
+            s = re.sub(r"[`*_]{1,3}", "", s)  # markdown (kod i backticks, fetstil) syntes i textningen
             # tvillingen pratar svenska (blindtestet: ett helt svar på engelska), utom när någon pratar engelska med honom
             if not s or (_engelska(s) and not getattr(self, "engelska_ok", False)) or _meta(s):
                 continue

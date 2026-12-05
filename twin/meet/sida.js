@@ -9,7 +9,9 @@
   const FPS = 25, W = 1280, H = 720, FACE = 720, BUFFERT_S = 0.4, SR_UT = 16000;  // kameran 16:9, ansiktet 720x720
   // I Meet rörde sig läpparna före rösten: ljudet går genom Meets ljudbehandling och jitterbuffert, bilden kortare väg.
   // Rösten spelas därför så här mycket före sina bilder (justerbart: __tvilling.forskjut(ms), styrporten).
-  let FORSKJUT_S = 0.2;
+  // Mätt i riktiga Meet 2026-12-05 (twin/app/lappsynk.py, Sams inspelning): 0 ms -> ljudet 100 ms efter munnen,
+  // 120 ms -> synk (10 ms), 200 ms -> ljudet 85 ms före (märks). 110 ms: i synk eller en aning efter, som ögat förlåter.
+  let FORSKJUT_S = 0.11;
   const ut = (o) => { try { window.__tvillingUt(JSON.stringify(o)); } catch (e) { /* bindningen saknas: test */ } };
   let actx = null, dest = null, canvas = null, g = null, vtrack = null, mix = null;
   const idle = [];              // tomgångsloopen (JPEG-blobbar), reserv tills lyssnarströmmen är igång
