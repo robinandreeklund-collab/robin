@@ -186,6 +186,9 @@ class Motor:
         # bredvid hörseln och språkmodellen); talet med fulla steg (läpparna)
         self.steg_tal = torch.tensor(np.linspace(opt.num_train_timestep, 0, nfe - 1).tolist())
         self.steg_lyssna = torch.tensor(np.linspace(opt.num_train_timestep, 0, max(3, nfe // 2) - 1).tolist())
+        # Första talblocket med färre steg (6 i stället för 9): det är det som står mellan rösten och första bilden.
+        # Lyssnandet ritas redan med 4 steg; resten av talet med alla.
+        self.steg_forsta = torch.tensor(np.linspace(opt.num_train_timestep, 0, max(4, nfe // 2 + 2) - 1).tolist())
         self.G.denoising_step_list = self.steg_tal
         self._brus: dict = {}
         self._graf_pool = torch.cuda.graph_pool_handle() if GRAF else None
@@ -834,6 +837,7 @@ class Session:
         n = self.k * HOP
         self.avatar = np.concatenate([self.avatar[:n], np.zeros(max(0, n - len(self.avatar)), np.float32)])
         self.lage = "tal"
+        self._forsta_tal = True
 
     def vanta_tal(self, pcm24: bytes, final: bool, gester: list[str]) -> bool:
         """Levande session: talets ljud samlas tills första talblocket kan ritas (0,5 s ljud). Under tiden fortsätter
@@ -991,6 +995,9 @@ class Session:
             win = m.fonster(buf, self.k, final)
             if win is None:
                 break
+            forsta = not lyssna and getattr(self, "_forsta_tal", False)
+            m.G.denoising_step_list = m.steg_forsta if forsta else (m.steg_lyssna if lyssna else m.steg_tal)
+            self._forsta_tal = False
             with torch.no_grad(), m._ac():
                 if self.pos + BLOCK + 2 > MAXPOS:
                     m.init_cache(self.x[:, -CLIP:])

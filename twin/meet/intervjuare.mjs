@@ -27,7 +27,9 @@ const logg = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
 const vila = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const fragor = readFileSync(flagga('fragor', join(HERE, 'fragor.txt')), 'utf8').split(/\r?\n/).filter((s) => s.trim())
-  .map((r) => { const m = /^(sv|en|de)\|(.*)$/.exec(r.trim()); return m ? { lang: m[1], text: m[2].trim() } : { lang: 'en', text: r.trim() }; });
+  .filter((s) => !s.trim().startsWith('#'))
+  // rad: språk|text, eller språk|visa=scen|text (Sam håller upp något för kameran: whiteboard, kod, anka)
+  .map((r) => { const m = /^(sv|en|de)\|(?:visa=(\w+)\|)?(.*)$/.exec(r.trim()); return m ? { lang: m[1], visa: m[2] || null, text: m[3].trim() } : { lang: 'en', visa: null, text: r.trim() }; });
 mkdirSync(FRAGOR, { recursive: true });
 for (const f of fragor) {  // varje fråga läses in en gång (VoxCPM, rollens referensklipp) och sparas
   f.fil = join(FRAGOR, `${ROLL}_${createHash('sha1').update(f.text).digest('hex').slice(0, 12)}.wav`);
@@ -99,7 +101,8 @@ await vila(6200);
 
 for (let i = 0; i < fragor.length; i++) {
   const b64 = readFileSync(fragor[i].fil).toString('base64');
-  logg(`fråga ${i + 1} (${fragor[i].lang}): ${fragor[i].text}`);
+  logg(`fråga ${i + 1} (${fragor[i].lang}${fragor[i].visa ? ', visar ' + fragor[i].visa : ''}): ${fragor[i].text}`);
+  if (fragor[i].visa) { await kor(`__sam.visa(${JSON.stringify(fragor[i].visa)})`); await vila(1500); }  // upp med det i kameran först
   const dur = await kor(`__sam.fraga(${JSON.stringify(b64)}, ${JSON.stringify(fragor[i].text)}, ${JSON.stringify(fragor[i].lang)})`);
   await vila(dur * 1000 + 300);
   let borjade = false, tyst = 0;
@@ -111,6 +114,7 @@ for (let i = 0; i < fragor.length; i++) {
     await vila(250);
   }
   logg(borjade ? '  svaret klart' : '  går vidare');
+  if (fragor[i].visa && !(fragor[i + 1] && fragor[i + 1].visa === fragor[i].visa)) await kor('__sam.visa(null)');  // ner igen
   await vila(800);
 }
 await vila(1500);

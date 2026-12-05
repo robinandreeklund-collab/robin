@@ -341,7 +341,7 @@
         if (a > yta) { yta = a; basta = v; }
       }
       if (!basta) return null;
-      const sk = Math.min(1, 640 / Math.max(basta.videoWidth, basta.videoHeight));
+      const sk = Math.min(1, 1024 / Math.max(basta.videoWidth, basta.videoHeight));  // 1024: kod och whiteboard ska gå att läsa
       const c = document.createElement('canvas'); c.width = Math.round(basta.videoWidth * sk); c.height = Math.round(basta.videoHeight * sk);
       c.getContext('2d').drawImage(basta, 0, 0, c.width, c.height);
       return c.toDataURL('image/jpeg', 0.8).split(',')[1];

@@ -43,6 +43,34 @@ def ref_for(humor: str) -> str:
     return str(f if f.exists() else REF)
 
 
+_PROMPT: dict = {}  # (referens, utskrift, humörklipp) -> VoxCPM:s promptcache
+
+
+def _strom(text: str, kw: dict):
+    """VoxCPM:s strömning med promptcachen byggd en gång per röst och humör. generate_streaming byggde om den vid
+    varje fras: läste och kodade om referensklippet (17,6 s) och humörklippet genom ljudkodaren innan första ljudet."""
+    import re as _re
+    text = _re.sub(r"\s+", " ", text.replace("\n", " "))
+    try:
+        nyckel = tuple(sorted(kw.items()))
+        if kw and nyckel not in _PROMPT:
+            _PROMPT[nyckel] = M.tts_model.build_prompt_cache(prompt_text=kw.get("prompt_text"),
+                                                             prompt_wav_path=kw.get("prompt_wav_path"),
+                                                             reference_wav_path=kw.get("reference_wav_path"))
+        gen = M.tts_model._generate_with_prompt_cache(target_text=text, prompt_cache=_PROMPT.get(nyckel) if kw else None,
+                                                      min_len=2, max_len=4096, inference_timesteps=10, cfg_value=2.0,
+                                                      retry_badcase=False, streaming=True)
+    except Exception as e:  # noqa: BLE001 - som förut om något i den interna vägen har ändrats
+        print("röst: promptcachen gick inte, kör utan:", e, flush=True)
+        yield from M.generate_streaming(text=text, cfg_value=2.0, inference_timesteps=10, **kw)
+        return
+    try:
+        for wav, _, _ in gen:
+            yield wav.squeeze(0).cpu().numpy()
+    finally:
+        gen.close()
+
+
 def tala(text: str, humor: str = "neutral", roll: str = "robin"):
     """Ger ljudbitar (float32, 24 kHz) medan de genereras. roll: "robin" (hans klonade röst) eller en annan röst
     med ett eget referensklipp i ljud/roller/<roll>.wav (+ .txt); finns inget klipp används modellens egen röst."""
@@ -57,7 +85,7 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin"):
         kw = dict(reference_wav_path=str(rf)) if rf.exists() else {}
     with LOCK, torch.no_grad():
         borjat = False
-        for c in M.generate_streaming(text=text, cfg_value=2.0, inference_timesteps=10, **kw):
+        for c in _strom(text, kw):
             w = np.asarray(c, np.float32).squeeze()
             w = resample_poly(w, SR_UT, sr).astype(np.float32) if sr != SR_UT else w
             if not borjat:  # modellen börjar ibland med upp till 1,2 s helt tyst ljud: hoppa över det (60 ms kvar)

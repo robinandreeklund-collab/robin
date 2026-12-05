@@ -234,6 +234,11 @@ def efter_samtal(con, client, memory, quiet_s: int = 45) -> dict:
                 break  # pågår fortfarande
             user_lines = [r for r in sess if r["roll"] == "user" and not r["text"].startswith("[")]
             new_ids = []
+            if person == "publik" and user_lines:  # publik: inga minnen om främlingar, men en granskning av läckor
+                from . import vakt
+                lackor = vakt.granska(client, [dict(r) for r in sess])
+                if lackor:
+                    print(f"vakten: {len(lackor)} möjliga läckor i en publik session (data/vakt_logg.jsonl)", flush=True)
             if len(user_lines) >= 1 and person != "publik":  # publik (demo/möten): inga minnen om främlingar
                 for f in extract_facts(client, person, sess, con):
                     new_ids.append(memory.add(

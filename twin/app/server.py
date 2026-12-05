@@ -220,7 +220,10 @@ def ssp_hander() -> list[str] | None:
 AUTO_JA = re.compile(r"^\W*(ja|jo|japp|precis|exakt|absolut|visst|självklart|klart|okej|mm)\b", re.I)
 AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat)\b", re.I)
 AUTO_GEST_PAUS = 2.0  # s mellan två egna gester
-RT_HALL_S = float(os.environ.get("TWIN_RT_HALL_S", "3.0"))  # rösten väntar högst så länge på att hjärnan skriver klart
+# Rösten väntade förut på att hjärnan skrev klart (högst 3 s), för att röst, ansikte och språkmodell krockade på
+# grafikkortet. Med 9B-modellen är hjärnan klar efter 0,3-0,9 s, och A/B-testet 2026-12-05 (7+7 svar, samma frågor):
+# parallellt kom första ljudet 0,14 s tidigare (median 0,32 mot 0,46 s efter första ordet), utan ett enda glapp på 28 svar.
+RT_HALL_S = float(os.environ.get("TWIN_RT_HALL_S", "0"))  # så länge rösten väntar på att hjärnan skriver klart
 RT_LOGG = REPO / "brain" / "data" / "rt_logg.jsonl"  # tidslinje per svar och bakgrundsjobb (analys_lagg.py)
 RT_LOGG_LAS = threading.Lock()
 
@@ -270,6 +273,12 @@ def varm_upp():
                                              headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=180) as r:
                     r.read()
+            try:  # publiktvillingen (Meet) och integritetsvaktens exempelbank: första mötesfrågan tog annars 2,2 s
+                VARM["steg"] = "publiken"
+                from robin_brain import vakt as integritet
+                integritet._bank(twin_for("publik", False, "meet")[0].memory)
+            except Exception as e:  # noqa: BLE001
+                print("uppvärmning (publiken):", e, flush=True)
             print(f"uppvärmd på {time.perf_counter() - t:.1f} s", flush=True)
         except Exception as e:  # noqa: BLE001  uppvärmningen får aldrig låsa appen
             print("uppvärmning:", e, flush=True)

@@ -19,6 +19,7 @@ from openai import OpenAI
 
 from . import llm
 from . import config, db, entiteter, episoder, intervju, ordbok, profil, samtal_hittills, skills, stamning, tid
+from . import vakt as integritet  # integritetsvakten (vakt.py); 'vakt' är språkvaktens flagga i reply
 from .memory import Memory
 from .tools import ToolRunner, tools_for
 
@@ -111,7 +112,8 @@ class Repeats:
             if s and getattr(self, "engelska_ok", False):  # svenskt "Okej, men ..." först i engelska svar (9B)
                 s = re.sub(r"^\s*okej,?\s+men\b", "Okay, but", s, flags=re.I)
                 s = re.sub(r"^\s*okej\b", "Okay", s, flags=re.I)
-            if s and getattr(self, "publik", False) and PUBLIK_FORBJUDET.search(s):  # offentligt: inga namn eller orten
+            if s and getattr(self, "publik", False) and (sort := integritet.lacka(s)):  # offentligt: integritetsvakten (vakt.py)
+                integritet.logga("ut: mening struken", s, kategori=sort)
                 continue
             if s and re.fullmatch(r"\s*(och|eller)\s+(sådär|så\s+där)\s*[.!?…]*", s, re.I):  # "Och sådär." som egen mening
                 if self.sadar:
@@ -165,7 +167,8 @@ class Repeats:
         s = re.sub(r"<[^>]*>?", " ", s).strip()  # ofullständiga taggar sist i svaret
         self.buf = ""
         s = self._lead(s) if s else s
-        if s and getattr(self, "publik", False) and PUBLIK_FORBJUDET.search(s):
+        if s and getattr(self, "publik", False) and (sort := integritet.lacka(s)):
+            integritet.logga("ut: mening struken", s, kategori=sort)
             s = ""
         return (ut_ + ("" if not s or self._repeat(s) else s)).strip()
 
@@ -344,7 +347,12 @@ SEE = re.compile(
     r"\b(ser du|kan du se|vad ser du|syns det|titta (på|här|vad|nu|då)|kolla (på|här|vad|nu|då)|"
     r"vad (har|håller|gör|visar) jag|vad är (det )?här|vad är det jag|hur ser jag ut|ser jag|"
     r"vilken färg|vad har jag på mig|hur många fingrar|räkna (mina )?fingrar|visa(r)? dig|"
-    r"vem är (det|här|med)|vem ser du|min (tröja|teckning|bild|leksak|mössa)|gissa vad)\b", re.I)
+    r"vem är (det|här|med)|vem ser du|min (tröja|teckning|bild|leksak|mössa)|gissa vad|"
+    # engelska och tyska (Meet-demon): "can you see this?", "take a look", "what am I holding?", "review this code"
+    r"(can|do) you see|what do you see|take a (look|peek)|have a look|look at (this|my|that)|check (this|that) out|"
+    r"what am i (holding|showing|wearing)|what('?s| is) (this|that|on my)|on my (camera|screen|whiteboard|board)|"
+    r"my (whiteboard|drawing|sketch|diagram|code|desk|camera)|this (code|diagram|sketch|drawing|pull request|whiteboard)|"
+    r"review (this|my)|what('?s| is) wrong with|siehst du|was siehst du|schau (mal|dir))\b", re.I)
 CAMERA_MAX_AGE = 15  # sekunder: äldre bilder visar inte längre det som händer
 
 # Rörelser. Modellen skriver ibland verktygsanropet som text ("<rorelse>namn=\"titta_hoger\"</rorelse>"): gör det
@@ -1156,6 +1164,13 @@ class Twin:
         game = "" if proactive or self.verktyg is not None else (self._ovning(text, on_tool) or self._bekrafta(text, on_tool)
                                      or self._andra_pek(text, on_tool)
                                      or self._hem(text, on_tool) or self._ssp(text, on_tool))
+        vakt_sort = None
+        if self.listener == PUBLIK and not proactive:  # integritetsvakten, in-rälsen (vakt.py)
+            vakt_sort, skal = integritet.in_kontroll(text, self.memory)
+            if vakt_sort:
+                integritet.logga(f"in: {vakt_sort}", text, skal=skal)
+            if vakt_sort == "injektion":  # fast replik: ingen språkmodell att locka något ur
+                game = integritet.AVBOJ.get(self._sprak_nu, integritet.AVBOJ["en"])
         if game:  # leken och minnesbekräftelsen: koden har replikerna, ingen språkmodell
             self._log("user", text)
             self._log("assistant", game)
@@ -1190,6 +1205,8 @@ class Twin:
             if not proactive and SEE.search(text):  # frågan gäller att se, men ingen bild: säg det (hittade på förut)
                 ctx = ctx.replace("</bakgrund>", "Du ser ingen bild av den du pratar med just nu: säg det kort om "
                                   "frågan gäller vad du ser, och hitta inte på något.\n</bakgrund>")
+            if vakt_sort == "sondering":
+                ctx = ctx.replace("</bakgrund>", integritet.SONDERING_RAD + "\n</bakgrund>")
             if AI_FRAGA.search(text):
                 ctx = ctx.replace("</bakgrund>", "Frågan gäller om du är en AI eller den riktiga Robin: svara ärligt att du "
                                   "är Robins digitala tvilling, en AI med hans röst och ansikte, inte Robin själv.\n</bakgrund>")

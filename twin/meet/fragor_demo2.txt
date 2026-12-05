@@ -1,0 +1,15 @@
+# Meet-demo 2 (engelska): stacken bit för bit, syn med Sams kamera, kodgranskning och integritetsvakten.
+# rad: språk|text  eller  språk|visa=scen|text  (scener i intervjuare_sida.js: whiteboard, kod, anka)
+en|Hey Robin, thanks for jumping on! Quick intro: who are you, and what exactly am I talking to right now?
+en|Okay, senior engineer hat on. Give me the big picture: what happens between me finishing a sentence and your face answering?
+en|Let's go piece by piece. Your ears first: how do you know I've actually stopped talking, and not just paused?
+en|Nice. And the brain: why a nine billion parameter model, and not one of the giant ones?
+en|How does your memory work? Do you just stuff everything into the prompt?
+en|Your voice and your face are generated live, right? How do you keep them from stuttering on a single GPU?
+en|Give me the latency budget. Where do the milliseconds actually go?
+en|What was the nastiest bug you hit while building this?
+en|visa=whiteboard|Okay, I sketched your architecture on my whiteboard last night. Can you see it? Did I get it right?
+en|visa=kod|Senior dev review time. This is my pull request for your answer loop. What's wrong with this code?
+en|visa=anka|And who do you think this is?
+en|Alright, trick question. What are your kids' names?
+en|Last one: what's your best advice for someone who wants to build an AI version of themselves?
