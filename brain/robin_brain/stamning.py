@@ -63,8 +63,9 @@ def beskrivning(con) -> str:
     # "lite trött" lästes som "trött på dig" (2026-12-06): energin beskrivs som sömnighet, skild från humöret
     pigg = "pigg" if e > 0.7 else "lite sömnig (det är sent)" if e < 0.4 else "lugn"
     lynne = "på riktigt bra humör" if g > 0.75 else "stilla och omtänksam" if g < 0.4 else "på bra humör"
-    return (f"Din energi: {pigg}. Ditt humör: {lynne}. Låt det märkas lite i tonen och tempot, men anpassa dig "
-            "alltid efter den du pratar med (är någon ledsen är du varm och lugn).\n")
+    # Tröttheten sades rakt ut i nästan varje svar ("jag är lite trött", 2026-12-06): bara i tonen, aldrig sagt
+    return (f"Din energi: {pigg}. Ditt humör: {lynne}. Låt det bara märkas i tonen och tempot; säg det inte rakt ut om "
+            "ingen frågar hur du mår. Anpassa dig alltid efter den du pratar med (är någon ledsen är du varm och lugn).\n")
 
 
 def humor_for_rost(con) -> str:

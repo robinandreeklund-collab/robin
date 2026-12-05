@@ -432,6 +432,9 @@ AI_TON = re.compile(
     r"as an ai( language model)?|i'?m here to help|what else can i|"
     r"bra fråga|hur kan jag hjälpa|finns det något mer|hoppas det hjälper|säg till om|"
     r"gute frage|wie kann ich (dir|ihnen) helfen|kann ich sonst noch)\b", re.I)
+SKRATT_START = re.compile(r"^\s*((ha){2,}|ha ha( ha)*|(he){2,}|hah)\b[!.,…]*\s*", re.I)
+SKRATT_NEJ = re.compile(r"\b(nervous|nervös|aufgeregt|nerv\w*|sad|ledsen|traurig|scared|rädd|angst|worried|orolig|"
+                        r"sorry|förlåt|died|dog|dött|sick|sjuk|krank|hurt|ont|weh)\b", re.I)
 # utrop i början av ett svar som redan har fått en förinspelad reaktion (server.py, valj_kvitto)
 KVITTO_ORD = re.compile(r"^\s*((hmm+|hm+|mm+|mhm|right|okay|ok|yeah|yes|ah|oh|ooh|well|ja+|okej|oj|also|alltså|nja|tja)"
                         r"\b[\s,.!…]*)+", re.I)
@@ -835,6 +838,14 @@ class Twin:
             siffror = ""
         return OM_MIG.read_text(encoding="utf-8") + siffror
 
+    def _skratt_ok(self, fraga: str) -> bool:
+        """Får svaret börja med ett skratt? Inte när någon är nervös, ledsen eller rädd ("Haha, das ist ja lustig!"
+        till någon som var nervös inför en match, modellprovet 2026-12-06), och inte om han skrattat i något av de
+        tre senaste svaren (det blev ett maner)."""
+        if SKRATT_NEJ.search(fraga or ""):
+            return False
+        return getattr(self, "_svar_nr", 0) - getattr(self, "_skratt_svar", -99) > 3
+
     def _stamning_rad(self) -> str:
         """Jag-just-nu (nu.py, högst 60 ord): humöret, senaste samtalet med just den här personen, och för Robin det
         kameran nyss såg."""
@@ -1204,6 +1215,7 @@ class Twin:
     def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None,
               halsa: bool = False, redan_sagt: str | None = None) -> Iterator[str]:
         self._halsa = halsa and proactive
+        self._svar_nr = getattr(self, "_svar_nr", 0) + 1  # för skrattets glesning (_skratt_ok)
         import time as _tid
         _t0 = _tid.perf_counter()
         self.tider = {}  # tidsmätning per svar (server.py lägger dem i rt-loggen)
@@ -1252,7 +1264,16 @@ class Twin:
             ctx = ctx.replace("</bakgrund>", "Bilden nedan är vad din kamera ser just nu: personen på bilden är den du "
                               "pratar med (inte du själv), och 'jag' i frågan betyder den personen. Svara "
                               "utifrån den när frågan gäller det som syns, kort och naturligt, som om du tittar. Säg "
-                              "bara det du faktiskt ser, och gissa inte på detaljer som inte syns tydligt.\n</bakgrund>")
+                              "bara det du faktiskt ser, och gissa inte på detaljer som inte syns tydligt.\n"
+                              # Granskning av det någon håller upp (flyttat ur skillen: där lockade det fram påhittade
+                              # skisser när ingen bild fanns, modellprovet 2026-12-06)
+                              "Håller personen upp något: säg först kort vad du ser, så att det märks att du tittar. "
+                              "En skiss av din egen arkitektur: jämför med det du vet om dig själv och peka ut felen "
+                              "konkret och med humor (till exempel en molntjänst där allt är lokalt). Kod: läs varje rad "
+                              "och hitta de verkliga buggarna, värst först, med radnummer (time.sleep i en async-funktion "
+                              "fryser hela event-loopen; ett synkront modellanrop som väntar in hela svaret; röst och "
+                              "ansikte i tur och ordning i stället för en pipeline; naiv uppdelning på punkt). Kalla inte "
+                              "korrekt kod för fel. Läs aldrig upp kod tecken för tecken.\n</bakgrund>")
             user = [{"type": "text", "text": ctx + text},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + look}}]
             if self._sprak_nu in SPRAK_LEDTRAD:
@@ -1344,6 +1365,13 @@ class Twin:
                             omstart = True
                             break
                         ok, held = held, ""
+                    if not answer and SKRATT_START.match(ok) and not self._skratt_ok(text):
+                        ok = SKRATT_START.sub("", ok).lstrip()  # skrattet stryks: för tätt, eller fel läge
+                        if not ok:
+                            continue
+                        ok = ok[:1].upper() + ok[1:]
+                    if not answer and SKRATT_START.match(ok):
+                        self._skratt_svar = getattr(self, "_svar_nr", 0)
                     if redan_sagt and not answer:  # reaktionen hördes redan: inget nytt "Hmm," eller "Okay," först
                         ok = KVITTO_ORD.sub("", ok).lstrip()
                         if not ok:
