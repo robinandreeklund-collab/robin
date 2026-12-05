@@ -118,7 +118,7 @@ def rerank(query: str, texter: list[str], timeout: float = 0.4) -> list[float] |
     import json as _json
     import time as _time
     import urllib.request
-    if not config.RERANKER_URL or not texter or _time.time() - _RERANK_NERE["t"] < 30:
+    if not config.RERANKER_URL or not texter or _RERANK_NERE["t"]:
         return None
     try:
         req = urllib.request.Request(config.RERANKER_URL + "/rerank", headers={"Content-Type": "application/json"},
@@ -127,8 +127,37 @@ def rerank(query: str, texter: list[str], timeout: float = 0.4) -> list[float] |
             p = _json.loads(r.read()).get("poang")
         return p if isinstance(p, list) and len(p) == len(texter) else None
     except Exception:  # noqa: BLE001 - utan reranker gäller bge-m3-ordningen
-        _RERANK_NERE["t"] = _time.time()
+        _rerank_nere()
         return None
+
+
+def _rerank_nere():
+    """Tjänsten svarar inte: inga fler anrop från svaren (på Windows tar en stängd port på localhost ~2 s att neka, så
+    varje svar betalade hela timeouten på 0,4 s, Meet-mätningen 2026-12-05). En bakgrundstråd provar var 15:e sekund
+    och släpper fram svaren igen när tjänsten svarar."""
+    import json as _json
+    import threading as _th
+    import time as _time
+    import urllib.request
+    if _RERANK_NERE["t"]:
+        return
+    _RERANK_NERE["t"] = _time.time()
+    print("minne: rerankern svarar inte, sorterar med bge-m3 tills den är tillbaka", flush=True)
+
+    def prova():
+        while True:
+            _time.sleep(15)
+            try:
+                req = urllib.request.Request(config.RERANKER_URL + "/rerank", headers={"Content-Type": "application/json"},
+                                             data=_json.dumps({"fraga": "prov", "texter": ["prov"]}).encode("utf-8"))
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    r.read()
+                _RERANK_NERE["t"] = 0.0
+                print("minne: rerankern är tillbaka", flush=True)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+    _th.Thread(target=prova, daemon=True, name="rerank-prov").start()
 
 
 class Memory:

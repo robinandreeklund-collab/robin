@@ -23,6 +23,7 @@ const VEM = (flagga('vem', 'gast') || 'gast').toLowerCase();
 const NAMN = flagga('namn', 'Robin (AI)');
 const SERVER = flagga('server', 'http://127.0.0.1:8790');
 const SPRAK = flagga('sprak', 'auto');  // språket avgörs per yttrande (sv/en/de); eller låst: sv, en, de
+const SPEK = !argv.includes('--utan-spek');  // spekulativ start: hjärnan börjar räkna under pausen (server.py, Spek)
 const PORT = Number(flagga('port', '9333'));
 const TEST = argv.includes('--test');   // testsidan (test_mote.mjs): ingen anslutningsdialog
 const CHROME = flagga('chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe');
@@ -125,7 +126,7 @@ lyssnare.push((metod, p) => {
 
 async function ljudIn(pcm, minSid) {
   if (tur || minSid !== sid) return;
-  const r = await fetch(`${SERVER}/api/listen?sid=${minSid}&sr=16000&test=1&sprak=${SPRAK}`, { method: 'POST', body: pcm });
+  const r = await fetch(`${SERVER}/api/listen?sid=${minSid}&sr=16000&test=1&sprak=${SPRAK}${SPEK ? `&spek=1&vem=${encodeURIComponent(VEM)}&kanal=meet` : ''}`, { method: 'POST', body: pcm });
   const st = await r.json();
   if (minSid !== sid || tur) return;
   if (st.state === 'noise') sid = randomUUID();

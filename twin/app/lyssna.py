@@ -26,6 +26,7 @@ SR_ASR = 16000
 STEP_S = 0.9            # nytt tal innan det tolkas om
 PAUSE_MS = 600          # tystnad som avslutar en färdig mening
 LONG_MS = 1600          # tystnad som avslutar en mening som slutar mitt i
+FRAGA_MS = 450          # tystnad som räcker när tolkningen redan slutar med frågetecken (en färdig fråga)
 MAX_S = 25.0            # längsta yttrande
 NOISE_S = 3.0           # så länge utan tal innan det räknas som brus
 IDLE_S = 30.0           # sessioner som inte hörts av på så länge tas bort
@@ -243,6 +244,7 @@ class Session:
             threading.Thread(target=self._run, args=(audio, upto), daemon=True).start()
 
     def _run(self, audio, upto):
+        t_asr = time.perf_counter()
         try:
             # Språket avgörs en gång per yttrande ("auto", standard) och gäller sedan för resten av det: svenska,
             # engelska eller tyska. Kan också låsas med ?sprak=sv|en|de.
@@ -258,6 +260,8 @@ class Session:
             print("lyssna: tolkning misslyckades:", e, flush=True)
             text = self.text
         with self.lock:
+            self.asr_ms = int((time.perf_counter() - t_asr) * 1000)
+            self.asr_ljud_s = round(len(audio) / SR_ASR, 1)
             self.text, self.text_upto, self.busy = text, upto, False
             self.marks.setdefault("first_text", time.time() - self.t0)
             self._maybe_transcribe()
@@ -280,10 +284,17 @@ class Session:
             if self.text_upto >= n and not self.busy:
                 return self._done(partial)
             return {**base, "state": "listening"}
-        need = LONG_MS if looks_unfinished(partial) else PAUSE_MS
+        need = LONG_MS if looks_unfinished(partial) else FRAGA_MS if partial.rstrip().endswith("?") else PAUSE_MS
         if trailing_ms >= need and covered:
-            return self._done(partial)
-        return {**base, "state": "listening", "tystnad_ms": int(trailing_ms), "behover_ms": need}
+            return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
+                    "asr_ljud_s": getattr(self, "asr_ljud_s", None)}
+        return {**base, "state": "listening", "tystnad_ms": int(trailing_ms), "behover_ms": need, "tackt": covered,
+                "sprak": getattr(self, "lang", None) or "sv"}
+
+    def kandidat(self, partial: str) -> str:
+        """Texten som _done skulle ge just nu (för den spekulativa starten i server.py)."""
+        sprak = getattr(self, "lang", None) or "sv"
+        return refine(partial) if sprak == "sv" else partial.strip()
 
     def _done(self, partial: str) -> dict:
         self.closed = True

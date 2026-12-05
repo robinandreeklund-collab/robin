@@ -408,6 +408,25 @@ BARNEN = {"elton", "ellie", "tula"}
 # "publik": främlingar i en demo som kan spridas (Twitter). Koden stryker varje mening som nämner familjen eller orten,
 # och profilens familjedelar skickas inte med; modellen nämnde annars barnens namn trots regeln.
 PUBLIK = "publik"
+_PERSONNAMN = {"t": 0.0, "re": None}
+
+
+def publik_namn(text: str) -> bool:
+    """Nämner texten någon person vid namn (familjen, släkten, kunder: entiteterna av typen person, och de fasta
+    namnen i PUBLIK_FORBJUDET)? Då hör den inte hemma i ett offentligt svar. Namnlistan läses om högst en gång i minuten."""
+    import time as _t
+    if _t.time() - _PERSONNAMN["t"] > 60:
+        try:
+            con = db.connect()
+            namn = [r[0] for r in con.execute("SELECT namn FROM entiteter WHERE typ = 'person'") if r[0]]
+            con.close()
+        except Exception:  # noqa: BLE001
+            namn = []
+        vanliga = {"robin", "pappa", "mamma", "familjen", "familj", "tvillingen", "barnen", "farmor", "farfar", "mormor",
+                   "morfar", "syster", "bror", "digitala tvilling"}
+        namn = [n for n in namn if n.lower() not in vanliga and len(n) > 2 and n[:1].isupper()]
+        _PERSONNAMN.update(t=_t.time(), re=re.compile(r"\b(" + "|".join(map(re.escape, namn)) + r")\b", re.I) if namn else None)
+    return bool(PUBLIK_FORBJUDET.search(text) or (_PERSONNAMN["re"] and _PERSONNAMN["re"].search(text)))
 PUBLIK_FORBJUDET = re.compile(r"\b(evelina|elton|ellie|tula|petra|göran|goran|teresa|penelope|pernilla|rasmus|carina|micke|"
                               r"amaya|nourah|nellie|fröjd|frojd|hjo|tibro|vättaporten|kupatana|gate)\b", re.I)
 # Vuxna i familjen: pratar med tvillingen som vuxna (inte barnläget), men ser aldrig Robins privata minnen.
@@ -439,6 +458,8 @@ class Twin:
         # Den riktiga personan ligger i data/ (gitignorerad: familj och vänner). Mallen i repot är reserv.
         real = config.DATA / "persona.md"
         self.persona = (real if real.exists() else config.ROOT / "persona.md").read_text(encoding="utf-8")
+        if self.listener == PUBLIK:  # främlingar: den offentliga personan, utan familj, vänner, ort och datum
+            self.persona = (config.ROOT / "persona_publik.md").read_text(encoding="utf-8")
         # Kanal (t.ex. WhatsApp, twin/whatsapp/brygga.py): en rad om hur ni pratar, och vilka verktyg som får användas.
         # verktyg=None: alla som lyssnaren får; set(): inga (systern på WhatsApp ska inte styra hemmet eller skriva minnen).
         self.kanal: str | None = None
@@ -543,7 +564,7 @@ class Twin:
         # <!-- kommentarer --> skickas inte, och profilens "vem" stod redan i personan (bakgrunden behövs: uppväxten står bara där).
         return (
             PERSONA_KOMMENTAR.sub("", self.persona).strip() + "\n\n"
-            + profil.prompt_section(self.con, utan=("vem",) + (("familj", "historia", "just_nu") if self.listener == PUBLIK else ())) + "\n"   # byggd av minnet (profil.py)
+            + profil.prompt_section(self.con, utan=("vem",) + (("familj", "historia", "just_nu", "arbete") if self.listener == PUBLIK else ())) + "\n"   # byggd av minnet (profil.py)
             + ordbok.prompt_section(self.con) + "\n"   # bekräftade uttryck (ordbok.py)
             + f"## Vem du pratar med\n- {who}\n" + (f"- {self.kanal}\n" if self.kanal else "") + "\n"
             "## Regler\n"
@@ -612,17 +633,24 @@ class Twin:
             if vem and vem not in ("robin", self.listener, "träningsrummet"):
                 extra.append(f"enligt {vem.capitalize()}")
             return f"- {m['text']}" + (f" ({', '.join(extra)})" if extra else "")
+        # Offentligt (en demo, ett möte med främlingar): ingenting om familjen når modellen. Förut kom namn, åldrar och
+        # födelsedagar, kärnlagret, dagboken, livsloggen, stilexempel ur chattarna och förra sessionernas sammanfattning
+        # med i varje svar, och bara namnregexen i utgången skyddade ("three kids", fotbollen från repetitionen,
+        # Meet-demon 2026-12-05). Mindre bakgrund ger också kortare inläsning i modellen.
+        pub = self.listener == PUBLIK
+        if pub:
+            memories, examples, dagbok, eps = [m for m in memories if not publik_namn(m.get("text", ""))], None, None, None
         mem = "\n".join(fmt(m) for m in memories)
-        core = self._core()
+        core = "" if pub else self._core()
         dag = "\n".join(f"- {d['datum']}: {d['text']}" for d in dagbok or [])
-        ll = getattr(getattr(self, "last_underlag", None), "livslogg", None) or []
+        ll = [] if pub else getattr(getattr(self, "last_underlag", None), "livslogg", None) or []
         dag += ("\n" if dag and ll else "") + "\n".join(
             f"- veckan {d['fran']} till {d['till']} (ur din livslogg, dina egna chattar): {d['text']}" for d in ll)
         return (
-            f"<bakgrund>\n{tid.block(self.con, extra=[self.persona, profil.get(self.con).get("vem", {}).get("text") or ""])}\n"
+            f"<bakgrund>\n{tid.block(None) if pub else tid.block(self.con, extra=[self.persona, profil.get(self.con).get("vem", {}).get("text") or ""])}\n"
             + (f"Det viktigaste just nu:\n{core}\n" if core else "")
             + episoder.prompt_section(eps or [], self.listener)
-            + self._hittills_rad()
+            + ("" if pub else self._hittills_rad())
             + (f"Dagbok:\n{dag}\n" if dag else "")
             + (f"Saker du vet som kanske passar (använd bara om det hjälper svaret; det som inte gäller längre är "
                f"markerat):\n{mem}\n" if mem else "")
@@ -1112,6 +1140,9 @@ class Twin:
     def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None,
               halsa: bool = False) -> Iterator[str]:
         self._halsa = halsa and proactive
+        import time as _tid
+        _t0 = _tid.perf_counter()
+        self.tider = {}  # tidsmätning per svar (server.py lägger dem i rt-loggen)
         self.matte_nu, self.matte_ratt, self.tavla_exempel = None, False, None  # _matte_rad: facit och whiteboarden
         # språket: taligenkänningens (sv/en/de) eller gissat ur texten; svaret kommer på samma språk
         self._sprak_nu = sprak if sprak in ("sv", "en", "de") else sprak_for_text(text)
@@ -1131,6 +1162,8 @@ class Twin:
             yield game
             return
         u = self._gather(text, proactive)
+        self.tider["hamtning"] = _tid.perf_counter() - _t0
+        self.tider.update({"h_" + k: v / 1000 for k, v in (getattr(u, "ms", None) or {}).items() if k != "totalt"})
         ctx = self._context(u.memories, u.skill, u.examples, proactive, u.eps, u.dagbok)
         if u.skill and u.skill.get("tak") and not getattr(self, "_mening_tak", None):  # skillens meningstak (SKILL.md: tak)
             self._mening_tak = u.skill["tak"]
@@ -1168,6 +1201,7 @@ class Twin:
         self._log("user", (f"[{self.listener.capitalize()} kom fram till kameran]" if self._halsa else
                            "[tyst, tvillingen tog initiativet]") if proactive else text)
         first_new = len(messages)
+        self.tider["kontext"] = _tid.perf_counter() - _t0
         answer = ""
         did = []  # rörelser som blev gjorda (verktyg eller text)
 
@@ -1203,7 +1237,8 @@ class Twin:
         tools = self._tools_arg()
         stopp = False  # meningstaket (mattehjälpen) nått: inget mer i det här svaret
         r0 = 0  # första riktiga rundan (1 efter en omstart för fel språk)
-        for rnd in range(6):  # högst fem rundor verktygsanrop per replik (+ en omstart)
+        omstarter = 0
+        for rnd in range(7):  # högst fem rundor verktygsanrop per replik (+ två omstarter)
             forsta = rnd == r0
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, **tools,
@@ -1217,6 +1252,7 @@ class Twin:
             for chunk in stream:
                 if not chunk.choices:
                     continue
+                self.tider.setdefault("llm_forsta_bit", _tid.perf_counter() - _t0)
                 delta = chunk.choices[0].delta
                 if delta.content and (ok := rep.feed(delta.content)):
                     if vakt and forsta:  # språkvakten: håll kvar tills det syns vilket språk svaret är på
@@ -1239,6 +1275,7 @@ class Twin:
                             break
                     answer += ok
                     round_text += ok
+                    self.tider.setdefault("forsta_ut", _tid.perf_counter() - _t0)
                     yield ok
                 for tc in delta.tool_calls or []:
                     c = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
@@ -1251,9 +1288,13 @@ class Twin:
                     stream.close()
                 except Exception:
                     pass
-                print(f"språkvakten: svaret började på fel språk (ville {sprak_mal}), gör om med tänkande: {held[:60]!r}",
-                      flush=True)
-                rep, effort, r0, calls = copy.deepcopy(rep0), config.REASONING, rnd + 1, {}
+                omstarter += 1
+                # Första omstarten utan tänkande men med språket utskrivet (~0,5 s); med tänkande kostade den 5 s
+                # (Meet-repetitionen 2026-12-05). Blir det fel igen: tänkande, och då släpps svaret igenom.
+                print(f"språkvakten: svaret började på fel språk (ville {sprak_mal}), omstart {omstarter}"
+                      f"{' med tänkande' if omstarter > 1 else ''}: {held[:60]!r}", flush=True)
+                rep, r0, calls = copy.deepcopy(rep0), rnd + 1, {}
+                effort, vakt = (effort, True) if omstarter == 1 else (config.REASONING, False)
                 # bara tänkande räckte inte alltid (tyskan blev svenska igen): säg språket rakt ut i sista repliken
                 paminn = {"de": "Antworte nur auf Deutsch.", "en": "Answer in English only."}.get(sprak_mal)
                 for i in range(len(messages) - 1, -1, -1):

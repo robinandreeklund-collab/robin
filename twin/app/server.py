@@ -472,6 +472,150 @@ def jpeg_for(screen, ip: str | None = None) -> dict:
 
 
 PREFETCHED: dict = {}  # lyssningssession -> senast förhämtade delresultat (minnets inbäddning)
+
+# ---------------- spekulativ start ----------------
+# Hjärnan börjar svara när talet tystnat SPEK_MS och tolkningen hunnit ikapp, alltså innan pausen räknas som slut
+# (PAUSE_MS). Blir turen klar med samma text tar /api/rt över det som redan är räknat; pratar personen vidare, eller
+# blir det en annan text, kastas svaret och det som hann sparas i samtalet tas bort (under tvillingens lås, så inget
+# annat svar hinner emellan). Bara när lyssnaren ber om det (?spek=1, mötesroboten).
+SPEK_MS = int(os.environ.get("TWIN_SPEK_MS", "250"))
+SPEK_VANTA_S = 6.0  # så länge ett färdigt men inte övertaget svar väntar på /api/rt innan det kastas
+SPEK_SID: dict = {}  # lyssningssession -> Spek
+SPEK_LAS = threading.Lock()
+
+
+def spek_nyckel(text: str, who: str, kanal: str | None, sprak: str | None) -> str:
+    t = re.sub(r"[^\w]+", " ", (text or "").lower()).strip()
+    return f"{(who or 'robin').lower()}|{kanal or ''}|{sprak or 'sv'}|{t}"
+
+
+class Spek:
+    def __init__(self, text: str, who: str, kanal: str | None, sprak: str | None):
+        self.text, self.who, self.kanal, self.sprak = text, who, kanal, sprak
+        self.nyckel = spek_nyckel(text, who, kanal, sprak)
+        self.events: list[tuple] = []
+        self.cond = threading.Condition()
+        self.klar = self.stopp = self.tagen = False
+        self.fel: Exception | None = None
+        self.t0 = time.perf_counter()
+        self.tider: dict = {}
+        threading.Thread(target=self._kor, daemon=True, name="spek").start()
+
+    def _put(self, ev):
+        with self.cond:
+            self.events.append(ev)
+            self.cond.notify_all()
+
+    def _kor(self):
+        twin, lock = twin_for(self.who, False, self.kanal)
+        with RT_AKTIVA_LAS:
+            RT_AKTIVA[0] += 1
+        try:
+            with lock:
+                fore = twin.con.execute("SELECT COALESCE(MAX(id), 0) FROM samtal").fetchone()[0]
+                senast = dict(getattr(twin, "_senast", {}) or {})
+                gen = twin.reply(self.text, sprak=self.sprak, on_tool=lambda n, a, r: self._put(("tool", n, a, r)))
+                try:
+                    for part in gen:
+                        self.tider.setdefault("forsta", time.perf_counter() - self.t0)
+                        self._put(("part", part))
+                        if self.stopp and not self.tagen:
+                            break
+                except Exception as e:  # noqa: BLE001
+                    self.fel = e
+                finally:
+                    gen.close()
+                    self.tider["klar"] = time.perf_counter() - self.t0
+                    self.tider.update(getattr(twin, "tider", {}) or {})
+                    with self.cond:
+                        self.klar = True
+                        self.cond.notify_all()
+                # vänta (med låset) tills /api/rt tar över eller svaret kastas
+                with self.cond:
+                    self.cond.wait_for(lambda: self.tagen or self.stopp, timeout=SPEK_VANTA_S)
+                    kasta = not self.tagen
+                    self.stopp = self.stopp or kasta
+                if kasta:
+                    twin.con.execute("DELETE FROM samtal WHERE id > ? AND person = ?", (fore, twin.listener))
+                    twin.con.commit()
+                    twin._senast = senast
+                    print(f"spek: kastade {self.text[:50]!r}", flush=True)
+        finally:
+            with RT_AKTIVA_LAS:
+                RT_AKTIVA[0] -= 1
+
+    def avbryt(self):
+        with self.cond:
+            if not self.tagen:
+                self.stopp = True
+                self.cond.notify_all()
+
+    def ta(self) -> bool:
+        with self.cond:
+            if self.stopp:
+                return False
+            self.tagen = True
+            self.cond.notify_all()
+            return True
+
+    def strom(self):
+        """Händelserna i ordning: det som redan är räknat direkt, resten när det kommer."""
+        i = 0
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: i < len(self.events) or self.klar)
+                if i < len(self.events):
+                    ev = self.events[i]
+                    i += 1
+                elif self.fel:
+                    raise self.fel
+                else:
+                    return
+            yield ev
+
+
+def spek_lyssna(sid: str, sess, st: dict, who: str, kanal: str | None):
+    """Anropas för varje lyssnarbit: startar, behåller eller avbryter sessionens spekulativa svar."""
+    with SPEK_LAS:
+        nu = SPEK_SID.get(sid)
+        if st["state"] == "noise":
+            if nu:
+                nu.avbryt()
+                SPEK_SID.pop(sid, None)
+            return
+        if st["state"] == "done":
+            if nu and nu.nyckel != spek_nyckel(st.get("text", ""), who, kanal, st.get("sprak")):
+                print(f"spek: annan text vid klar: {nu.nyckel!r} != "
+                      f"{spek_nyckel(st.get('text', ''), who, kanal, st.get('sprak'))!r}", flush=True)
+                nu.avbryt()  # en annan text än den som räknades
+                SPEK_SID.pop(sid, None)
+            return  # står kvar i SPEK_SID tills /api/rt tar den (eller den kastas av sig själv)
+        part = st.get("partial") or ""
+        if st.get("tystnad_ms", 0) < SPEK_MS or not st.get("tackt") or len(part.split()) < 3:
+            if nu and st.get("tystnad_ms", 0) < SPEK_MS:
+                print(f"spek: pratar igen ({st.get('tystnad_ms', 0)} ms tystnad), avbryter {nu.text[:40]!r}", flush=True)
+                nu.avbryt()  # pratar igen
+                SPEK_SID.pop(sid, None)
+            return
+        text = sess.kandidat(part)
+        nyckel = spek_nyckel(text, who, kanal, st.get("sprak"))
+        if nu and nu.nyckel == nyckel and not nu.stopp:
+            return
+        if nu:
+            nu.avbryt()
+        SPEK_SID[sid] = Spek(text, who, kanal, st.get("sprak"))
+
+
+def spek_ta(text: str, who: str, kanal: str | None, sprak: str | None):
+    nyckel = spek_nyckel(text, who, kanal, sprak)
+    with SPEK_LAS:
+        for sid, s in list(SPEK_SID.items()):
+            if s.nyckel == nyckel:
+                SPEK_SID.pop(sid, None)
+                return s if s.ta() else None
+            if s.klar and time.perf_counter() - s.t0 > SPEK_VANTA_S:
+                SPEK_SID.pop(sid, None)
+    return None
 CAMERA = {"jpg": None, "t": 0.0}  # senaste kamerabilden från appen; hjärnan tittar på den när frågan gäller att se
 
 TOOL_LABELS = {
@@ -632,6 +776,16 @@ class Handler(BaseHTTPRequestHandler):
             if q.get("sprak", [""])[0] in ("auto", "sv", "en", "de"):
                 sess.sprak = q["sprak"][0]
             st = sess.add(body, q.get("final", ["0"])[0] == "1")
+            if q.get("spek", ["0"])[0] == "1":  # spekulativ start (mötesroboten): hjärnan börjar under pausen
+                try:
+                    spek_lyssna(sid, sess, st, q.get("vem", ["robin"])[0], q.get("kanal", [""])[0] or None)
+                    if st["state"] == "done":
+                        s_ = SPEK_SID.get(sid)
+                        print(f"lyssna (spek): tystnad {st.get('tystnad_ms')} ms, tolkning {st.get('asr_ms')} ms på "
+                              f"{st.get('asr_ljud_s')} s ljud, spek {'räknar' if s_ else 'ingen'}"
+                              f"{f' sedan {time.perf_counter() - s_.t0:.2f} s' if s_ else ''}", flush=True)
+                except Exception as e:  # noqa: BLE001 - utan spekulation blir det som förut
+                    print("spek:", e, flush=True)
             # Förhämtning: minnets inbäddning av delresultatet medan personen fortfarande pratar (memory.py cachar
             # den), så att hämtningen före svaret är gratis när meningen är klar.
             part = st.get("partial") or ""
@@ -860,16 +1014,32 @@ class Handler(BaseHTTPRequestHandler):
             RT_AKTIVA[0] += 1
             if not test:
                 VARM["senast"] = time.time()  # ett riktigt svar håller kedjan varm
+        def on_tool(n, a, r):
+            gestures.append(json.loads(a or "{}").get("namn")) if n == "rorelse" else None
+            after.append(json.loads(r or "{}").get("gest")) if n == "sten_sax_pase" else None
+            emit({"type": "tavla", "modell": True, **json.loads(a or "{}")}) if n == "tavla" else None
+            if n == "be_om_rostprov":
+                PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())
+            emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})
+
+        spek = None if (proactive or halsa or test) else spek_ta(text, who, kanal, sprak)
+
+        def kalla():  # textbitarna: från den spekulativa starten om den räknade på samma text, annars nu
+            if spek:
+                marks["spek_fore_s"] = round(spek.t0 - t0, 3)  # negativ: så långt före /api/rt började hjärnan
+                for ev in spek.strom():
+                    if ev[0] == "tool":
+                        on_tool(*ev[1:])
+                    else:
+                        yield ev[1]
+                marks.update({"spek_" + k: round(v, 3) for k, v in spek.tider.items()})
+                return
+            yield from twin.reply(text, sprak=sprak, on_tool=on_tool, proactive=proactive or halsa, halsa=halsa)
+            marks.update({"hj_" + k: round(v, 3) for k, v in (getattr(twin, "tider", {}) or {}).items()})
+        import contextlib
         try:
-            with lock:
-                for part in twin.reply(text, sprak=sprak, on_tool=lambda n, a, r: (
-                        gestures.append(json.loads(a or "{}").get("namn")) if n == "rorelse" else
-                        after.append(json.loads(r or "{}").get("gest")) if n == "sten_sax_pase" else None,
-                        emit({"type": "tavla", "modell": True, **json.loads(a or "{}")}) if n == "tavla" else None,
-                        PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())
-                        if n == "be_om_rostprov" else None,
-                        emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})),
-                        proactive=proactive or halsa, halsa=halsa):
+            with (contextlib.nullcontext() if spek else lock):
+                for part in kalla():
                     if "first_token" not in marks and getattr(twin, "tavla_exempel", None):  # begrepp: ett exempel
                         emit({"type": "tavla", **twin.tavla_exempel})
                     elif "first_token" not in marks and getattr(twin, "matte_nu", None):

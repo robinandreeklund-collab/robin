@@ -90,7 +90,7 @@ createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(SIDA);
 }).listen(PORT, '127.0.0.1');
 
-const robot = spawn(process.execPath, [join(HERE, 'motesrobot.mjs'), `http://127.0.0.1:${PORT}/`, '--test', '--vem', 'publik', '--port', '9334', '--styr', '8786'],
+const robot = spawn(process.execPath, [join(HERE, 'motesrobot.mjs'), `http://127.0.0.1:${PORT}/`, '--test', '--vem', 'publik', '--port', '9334', '--styr', '8786', ...(argv.includes('--utan-spek') ? ['--utan-spek'] : [])],
   { stdio: ['ignore', 'pipe', 'inherit'] });
 robot.stdout.on('data', (d) => process.stdout.write('  robot | ' + d.toString().replace(/\n(?=.)/g, '\n  robot | ')));
 const fil = await Promise.race([fardig, new Promise((r) => setTimeout(() => r(null), 15 * 60000))]);
