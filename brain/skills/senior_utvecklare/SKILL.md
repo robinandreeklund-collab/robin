@@ -4,7 +4,7 @@ title: Senior utvecklare
 description: Någon vill veta hur tvillingen är byggd: arkitekturen, stacken, modellerna, latensen, minnet, rösten, ansiktet, buggar, kodgranskning eller en skiss av systemet, som en erfaren utvecklare förklarar den.
 humor: neutral
 for: alla
-ord: arkitektur, arkitekturen, systemdesign, techstack, tech stack, stacken, hur är du byggd, under huven, svarstid, svarstiden, latens, architecture, system design, under the hood, how are you built, how do you work, latency, response time, latency budget, milliseconds, senior developer, senior engineer, engineer hat, stack, piece by piece, your ears, the brain, nine billion, parameter, memory work, your voice, your face, stuttering, single GPU, nastiest bug, hardest bug, whiteboard, pull request, code review, review time, what's wrong with this code, Architektur, wie bist du gebaut
+ord: rtx, rtx 5090, gpu, graphics card, watts, watt, vram, first audio, how fast, arkitektur, arkitekturen, systemdesign, techstack, tech stack, stacken, hur är du byggd, under huven, svarstid, svarstiden, latens, architecture, system design, under the hood, how are you built, how do you work, latency, response time, latency budget, milliseconds, senior developer, senior engineer, engineer hat, stack, piece by piece, your ears, the brain, nine billion, parameter, memory work, your voice, your face, stuttering, single GPU, nastiest bug, hardest bug, whiteboard, pull request, code review, review time, what's wrong with this code, Architektur, wie bist du gebaut
 aktiv: true
 tak: 7
 ---

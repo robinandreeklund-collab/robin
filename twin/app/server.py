@@ -183,6 +183,7 @@ class Ears:
 VOICE, EARS = Voice(), Ears()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lyssna  # noqa: E402
+import talord  # noqa: E402
 LISTEN = lyssna.Sessions(EARS.transcribe_sprak)
 FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8794")  # Avatar Forcing (af_server.py)
 
@@ -540,6 +541,24 @@ def ladda_kvitton():
             pcm = pcm[max(0, tal[0] - 1440):min(len(pcm), tal[-1] + 1440)]
         KVITTON.setdefault((k["sprak"], k["sort"]), []).append({"text": k["text"], "pcm": pcm.astype("<i2").tobytes()})
     print(f"reaktioner: {sum(len(v) for v in KVITTON.values())} förinspelade", flush=True)
+
+
+SKRATT: list = []  # riktiga skratt i Robins röst (twin/voice/ljud/skratt/skratt_*.wav), PCM 24 kHz
+SKRATT_START = re.compile(r"^\s*((ha){2,}|ha ha( ha)*|(he){2,}|hah)\b[!.,…]*\s*", re.I)
+
+
+def ladda_skratt():
+    import wave
+    import numpy as np
+    for f in sorted((REPO / "twin" / "voice" / "ljud" / "skratt").glob("skratt_*.wav")):
+        with wave.open(str(f)) as w:
+            if w.getframerate() != 24000:
+                continue
+            pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16)
+        tal = np.flatnonzero(np.abs(pcm) > 700)
+        if len(tal):
+            pcm = pcm[max(0, tal[0] - 1440):min(len(pcm), tal[-1] + 2400)]
+        SKRATT.append(pcm.astype("<i2").tobytes())
 
 
 def valj_kvitto(text: str, sprak: str | None) -> dict | None:
@@ -1068,8 +1087,21 @@ class Handler(BaseHTTPRequestHandler):
                 # långt svar är klart på 2-3 s och sedan hinner röst och ansikte med 2x marginal. Första ljudet blev
                 # lika tidigt som förut (då 4,3 s), nu utan avbrott.
                 llm_done.wait(max(0.0, t_first_piece.setdefault("t", time.perf_counter()) + RT_HALL_S - time.perf_counter()))
+                # Skratt: börjar frasen med "Haha" spelas ett riktigt skratt i Robins röst (ljud/skratt/) med
+                # skrattgesten, och resten av frasen läses som vanligt. Förut läste rösten "haha" som ett ord, och
+                # ansiktets skrattgest användes aldrig.
+                if (sk := SKRATT_START.match(piece)) and SKRATT:
+                    import random as _rnd
+                    gestures.append("skratta")
+                    pcm_q.put((_rnd.choice(SKRATT), piece))
+                    marks.setdefault("first_audio", time.perf_counter() - t0)
+                    piece = piece[sk.end():].strip()
+                    if not re.search(r"\w", piece):
+                        continue
+                    piece = piece[:1].upper() + piece[1:]
                 conn = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
-                conn.request("POST", "/say_stream?humor=" + style["humor"], piece.encode("utf-8"))
+                # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
+                conn.request("POST", "/say_stream?humor=" + style["humor"], talord.skriv(piece, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
                 r = conn.getresponse()
                 first = True
                 while (hdr := recv_exact(r, 4)) is not None:
@@ -1561,6 +1593,7 @@ def main():
     threading.Thread(target=EARS.warm, daemon=True).start()  # ladda Whisper medan sidan öppnas
     try:
         ladda_kvitton()
+        ladda_skratt()
     except Exception as e:  # noqa: BLE001 - utan reaktioner svarar tvillingen som förut
         print("reaktioner:", e, flush=True)
     threading.Thread(target=_forvarm_loop, daemon=True, name="forvarm").start()
