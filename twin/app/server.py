@@ -503,6 +503,59 @@ def jpeg_for(screen, ip: str | None = None) -> dict:
 
 PREFETCHED: dict = {}  # lyssningssession -> senast förhämtade delresultat (minnets inbäddning)
 
+# ---------------- omedelbar reaktion ----------------
+# Människor byter tur efter ~200 ms och fyller ut med "Hmm." eller "Ja," medan de formulerar sig. Tvillingen spelar
+# en förinspelad reaktion i Robins röst (twin/voice/rendera_kvitton.py) direkt när turen är slut, med en gest som
+# passar (blicken upp när han tänker, en nick, förvåning), och hjärnan fortsätter därifrån utan att upprepa den.
+# Ljudet fyller också ansiktets första block, så att bilden kommer igång direkt (research/som-en-riktig-manniska).
+KVITTO_DIR = REPO / "twin" / "voice" / "ljud" / "kvitton"
+KVITTO_GEST = {"fraga": "fundera_liten", "pastaende": "nick_liten", "visar": "forvanad"}
+KVITTO_VISAR = re.compile(r"\b(see|look|camera|whiteboard|sketch|drawing|code|pull request|who('?s| is) this|holding|"
+                          r"ser du|titta|kolla|kameran|teckning|siehst|schau)\b", re.I)
+KVITTO_FRAGA = re.compile(r"\?|^\s*(what|why|how|who|which|when|where|can|could|do|does|is|are|would|tell me|give me|"
+                          r"vad|varför|hur|vem|vilken|när|var|kan|vill|berätta|was|warum|wie|wer|kannst|erzähl)\b", re.I)
+KVITTO_ORD = re.compile(r"^\s*((hmm+|hm+|mm+|mhm|right|okay|ok|yeah|yes|ah|oh|ooh|so|well|ja+|okej|oj|also|alltså|"
+                        r"nja|tja)\b[\s,.!…]*)+", re.I)
+KVITTON: dict = {}
+
+
+def ladda_kvitton():
+    import wave
+    import numpy as np
+    f = KVITTO_DIR / "kvitton.json"
+    if not f.exists():
+        return
+    import difflib
+    for k in json.loads(f.read_text(encoding="utf-8")):
+        norm = lambda t: re.sub(r"[^\wåäöß ]", "", t.lower()).split()
+        if difflib.SequenceMatcher(None, norm(k["text"]), norm(k.get("hort", ""))).ratio() < 0.5:
+            continue  # Whisper hörde något annat ("Mo", "Y'all"): används inte
+        with wave.open(str(KVITTO_DIR / k["fil"])) as w:
+            pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16)
+            sr = w.getframerate()
+        if sr != 24000:
+            continue
+        tal = np.flatnonzero(np.abs(pcm) > 700)  # tystnad i början och slutet bort (60 ms kvar)
+        if len(tal):
+            pcm = pcm[max(0, tal[0] - 1440):min(len(pcm), tal[-1] + 1440)]
+        KVITTON.setdefault((k["sprak"], k["sort"]), []).append({"text": k["text"], "pcm": pcm.astype("<i2").tobytes()})
+    print(f"reaktioner: {sum(len(v) for v in KVITTON.values())} förinspelade", flush=True)
+
+
+def valj_kvitto(text: str, sprak: str | None) -> dict | None:
+    """Samma val för samma text (den spekulativa starten och /api/rt måste välja samma), eller None för korta repliker
+    ("Hej!", "Tack"): där vore ett "Hmm." konstigt."""
+    t = (text or "").strip()
+    if len(t.split()) < 4 or not KVITTON:
+        return None
+    sort = "visar" if KVITTO_VISAR.search(t) else "fraga" if KVITTO_FRAGA.search(t) else "pastaende"
+    lista = KVITTON.get((sprak or "sv", sort)) or KVITTON.get((sprak or "sv", "fraga"))
+    if not lista:
+        return None
+    import hashlib
+    k = lista[int(hashlib.sha1(t.lower().encode("utf-8")).hexdigest(), 16) % len(lista)]
+    return {**k, "gest": KVITTO_GEST[sort], "sort": sort}
+
 # ---------------- spekulativ start ----------------
 # Hjärnan börjar svara när talet tystnat SPEK_MS och tolkningen hunnit ikapp, alltså innan pausen räknas som slut
 # (PAUSE_MS). Blir turen klar med samma text tar /api/rt över det som redan är räknat; pratar personen vidare, eller
@@ -551,7 +604,9 @@ class Spek:
                 twin.camera = dict(kamera(self.kanal))  # mötets färska bild (roboten skickar en var 1,5:e s)
                 fore = twin.con.execute("SELECT COALESCE(MAX(id), 0) FROM samtal").fetchone()[0]
                 senast = dict(getattr(twin, "_senast", {}) or {})
-                gen = twin.reply(self.text, sprak=self.sprak, on_tool=lambda n, a, r: self._put(("tool", n, a, r)))
+                kv = valj_kvitto(self.text, self.sprak)  # samma reaktion som /api/rt kommer att spela
+                gen = twin.reply(self.text, sprak=self.sprak, on_tool=lambda n, a, r: self._put(("tool", n, a, r)),
+                                 redan_sagt=kv["text"] if kv else None)
                 try:
                     for part in gen:
                         self.tider.setdefault("forsta", time.perf_counter() - self.t0)
@@ -1105,14 +1160,26 @@ class Handler(BaseHTTPRequestHandler):
         twin.camera = dict(kamera(kanal))
         twin.ssp_hander = ssp_hander()
         jpeg = jpeg_for(screen, self.client_address[0])
+        # omedelbar reaktion i Robins röst ("Hmm.", "Yeah,") med en gest, medan hjärnan formulerar sig (efter jpeg:
+        # ansiktstråden ritar direkt och behöver bildstorleken)
+        kvitto = None if (proactive or halsa or test) else valj_kvitto(text, sprak)
+        if kvitto:
+            gestures.append(kvitto["gest"])
+            pcm_q.put((kvitto["pcm"], kvitto["text"]))
+            marks["first_audio"] = time.perf_counter() - t0
         buf, sent_first, full, short = "", False, [], ""
+        sagt_forsta: list = []
 
         def say(phrase: str):
             # Qwen skriver ibland verktygsanropet som text (<rorelse namn="nicka">). Gör det till en gest, läs det aldrig upp.
             phrase, gs = strip_tags(phrase)
             gestures.extend(g for g in gs if g)
             if re.search(r"\w", phrase):
-                text_q.put(phrase.strip())
+                phrase = phrase.strip()
+                if kvitto and not sagt_forsta:  # första frasen efter reaktionen ("Mhm." -> "Das ist ...")
+                    phrase = phrase[:1].upper() + phrase[1:]
+                sagt_forsta.append(True)
+                text_q.put(phrase)
 
         def open_tag() -> bool:  # vänta med att dela när en tagg har börjat men inte slutat
             return "<" in buf and ">" not in buf.rsplit("<", 1)[1]
@@ -1140,7 +1207,8 @@ class Handler(BaseHTTPRequestHandler):
                         yield ev[1]
                 marks.update({"spek_" + k: round(v, 3) for k, v in spek.tider.items()})
                 return
-            yield from twin.reply(text, sprak=sprak, on_tool=on_tool, proactive=proactive or halsa, halsa=halsa)
+            yield from twin.reply(text, sprak=sprak, on_tool=on_tool, proactive=proactive or halsa, halsa=halsa,
+                                  redan_sagt=kvitto["text"] if kvitto else None)
             marks.update({"hj_" + k: round(v, 3) for k, v in (getattr(twin, "tider", {}) or {}).items()})
         import contextlib
         try:
@@ -1199,6 +1267,7 @@ class Handler(BaseHTTPRequestHandler):
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
             rad = {"typ": "svar", "start": time.time() - (time.perf_counter() - t0), "fran": self.client_address[0],
                    "text": text[:80], "marks": {k: round(v, 3) for k, v in marks.items()},
+                   "kvitto": kvitto["text"] if kvitto else None,
                    "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket}
             last.stoppa(lambda r, rad=rad: rt_logg({**rad, "last": r}))
             if not test:
@@ -1490,6 +1559,10 @@ def main():
     global TRAIN
     sys.stdout.reconfigure(encoding="utf-8")
     threading.Thread(target=EARS.warm, daemon=True).start()  # ladda Whisper medan sidan öppnas
+    try:
+        ladda_kvitton()
+    except Exception as e:  # noqa: BLE001 - utan reaktioner svarar tvillingen som förut
+        print("reaktioner:", e, flush=True)
     threading.Thread(target=_forvarm_loop, daemon=True, name="forvarm").start()
     import traning_api
     TRAIN = traning_api.TrainingAPI(EARS, VOICE_URL, identity_call, lambda: Twin("robin", save=False))

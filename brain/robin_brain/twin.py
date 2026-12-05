@@ -76,6 +76,7 @@ class Repeats:
             if m.get("role") == "assistant" and isinstance(m.get("content"), str):
                 for s, _ in SENTENCE.findall(m["content"] + " "):
                     self._add(s)
+        self.n_hist = len(self.said)  # meningarna före detta svar (tidigare svar i samtalet)
         self.buf = ""
 
     def _add(self, s: str):
@@ -87,7 +88,11 @@ class Repeats:
         w = set(_words(s))
         if len(w) < 5:
             return False
-        return any(len(w & old) / len(w | old) >= 0.6 for old in self.said)
+        # Inom samma svar: 60 % lika räcker. Mot tidigare svar bara nästan ordagrant (85 %): "Am I talking to Robin or
+        # an AI?" ska få svara att han är tvillingen, fast presentationen nyss sa nästan samma sak (Meet-repetitionen
+        # 2026-12-05 strök det och kvar blev "How can I assist?").
+        n = getattr(self, "n_hist", 0)
+        return any(len(w & old) / len(w | old) >= (0.85 if i < n else 0.6) for i, old in enumerate(self.said))
 
     def feed(self, delta: str) -> str:
         """Tar emot text, ger tillbaka hela meningar som inte är upprepningar."""
@@ -107,6 +112,8 @@ class Repeats:
             s = " ".join(EMOJI.sub(" ", TAG.sub(" ", s)).split())  # lösa taggar ("</rorelse>") och emojis läses aldrig upp
             # tvillingen pratar svenska (blindtestet: ett helt svar på engelska), utom när någon pratar engelska med honom
             if not s or (_engelska(s) and not getattr(self, "engelska_ok", False)) or _meta(s):
+                continue
+            if AI_TON.search(s):  # assistentton som avslöjar en chattbot ("How can I assist?", "Great question!")
                 continue
             s = self._lead(s)
             if s and getattr(self, "engelska_ok", False):  # svenskt "Okej, men ..." först i engelska svar (9B)
@@ -417,6 +424,16 @@ BARNEN = {"elton", "ellie", "tula"}
 # "publik": främlingar i en demo som kan spridas (Twitter). Koden stryker varje mening som nämner familjen eller orten,
 # och profilens familjedelar skickas inte med; modellen nämnde annars barnens namn trots regeln.
 PUBLIK = "publik"
+# Meningar som låter som en assistent, inte som Robin (research/som-en-riktig-manniska-2026-12-05.md, D2): stryks hela.
+AI_TON = re.compile(
+    r"\b(how (can|may) i (help|assist)|is there anything else|anything else (i can|you'd like)|let me know if|"
+    r"feel free to|(great|good|excellent|fantastic) question|happy to help|i'?d be (happy|glad) to help|hope (this|that) helps|"
+    r"as an ai( language model)?|i'?m here to help|what else can i|"
+    r"bra fråga|hur kan jag hjälpa|finns det något mer|hoppas det hjälper|säg till om|"
+    r"gute frage|wie kann ich (dir|ihnen) helfen|kann ich sonst noch)\b", re.I)
+# utrop i början av ett svar som redan har fått en förinspelad reaktion (server.py, valj_kvitto)
+KVITTO_ORD = re.compile(r"^\s*((hmm+|hm+|mm+|mhm|right|okay|ok|yeah|yes|ah|oh|ooh|well|ja+|okej|oj|also|alltså|nja|tja)"
+                        r"\b[\s,.!…]*)+", re.I)
 _PERSONNAMN = {"t": 0.0, "re": None}
 
 
@@ -1147,7 +1164,7 @@ class Twin:
             return None
 
     def reply(self, text: str, on_tool=None, proactive: bool = False, sprak: str | None = None,
-              halsa: bool = False) -> Iterator[str]:
+              halsa: bool = False, redan_sagt: str | None = None) -> Iterator[str]:
         self._halsa = halsa and proactive
         import time as _tid
         _t0 = _tid.perf_counter()
@@ -1214,6 +1231,13 @@ class Twin:
             if self._sprak_nu in SPRAK_LEDTRAD:
                 ctx = ctx.replace("</bakgrund>", SPRAK_LEDTRAD[self._sprak_nu][0] + "\n</bakgrund>")
             user = ctx + text + ("\n\n" + SPRAK_LEDTRAD[self._sprak_nu][1] if self._sprak_nu in SPRAK_LEDTRAD else "")
+        if redan_sagt:  # den förinspelade reaktionen (server.py, valj_kvitto) har redan hörts
+            rad = (f"\n\n(Du har redan sagt \"{redan_sagt}\" högt som början på svaret. Fortsätt direkt med själva svaret, "
+                   "och börja inte med ett nytt utrop som Hmm, Yeah, Okay eller Ja.)")
+            if isinstance(user, list):
+                user[0]["text"] += rad
+            else:
+                user += rad
         messages = [{"role": "system", "content": self._system_prompt()},
                     *self._history(), {"role": "user", "content": user}]
         self._log("user", (f"[{self.listener.capitalize()} kom fram till kameran]" if self._halsa else
@@ -1282,6 +1306,11 @@ class Twin:
                             omstart = True
                             break
                         ok, held = held, ""
+                    if redan_sagt and not answer:  # reaktionen hördes redan: inget nytt "Hmm," eller "Okay," först
+                        ok = KVITTO_ORD.sub("", ok).lstrip()
+                        if not ok:
+                            continue
+                        ok = ok[:1].upper() + ok[1:]
                     if (tak := getattr(self, "_mening_tak", None)) and forsta:
                         slut = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", answer + ok)]
                         if len(slut) >= tak and slut[tak - 1] > len(answer):  # taket nås i den här biten
