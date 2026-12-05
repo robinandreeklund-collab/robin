@@ -1,0 +1,101 @@
+// Generalrepetition av Meet-demon utan Google: en lokal sida gör som Meet (som test_mote.mjs), spelar intervjuarens
+// frågor (fragor.txt, inlästa av intervjuare.mjs --bara-ljud) en i taget i "mötet", väntar ut tvillingens svar och
+// spelar in det mötet får från tvillingen (kameran med tavla, skill och textning, och rösten). Webm i %TEMP%.
+//
+//   node twin/meet/test_demo.mjs [--fran 1] [--till 7]
+import { createServer } from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const argv = process.argv.slice(2);
+const flagga = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
+const PORT = 8783, UT = mkdtempSync(join(tmpdir(), 'meet_demo_test_'));
+const lista = spawnSync(process.execPath, [join(HERE, 'intervjuare.mjs'), '--bara-ljud'], { encoding: 'utf8' }).stdout
+  .split(/\r?\n/).filter((r) => r.includes('\t')).map((r) => r.split('\t')[1]);
+const fran = Number(flagga('fran', '1')), till = Number(flagga('till', String(lista.length)));
+const filer = lista.slice(fran - 1, till);
+console.log(`${filer.length} frågor`);
+
+const SIDA = `<!doctype html><meta charset=utf-8><title>testmöte</title>
+<body data-tvilling-test="i-mote" style="font:14px sans-serif;background:#222;color:#ddd">
+<video id=b autoplay playsinline width=640></video><pre id=st></pre>
+<script>
+const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POST', body: t }); };
+(async () => {
+  const lokal = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  const syster = new RTCPeerConnection(), robot = new RTCPeerConnection();
+  syster.onicecandidate = (e) => e.candidate && robot.addIceCandidate(e.candidate);
+  robot.onicecandidate = (e) => e.candidate && syster.addIceCandidate(e.candidate);
+  const fran = new MediaStream();
+  syster.ontrack = (e) => { fran.addTrack(e.track); b.srcObject = fran; };
+  lokal.getTracks().forEach((t) => robot.addTrack(t, lokal));
+  const ac = new AudioContext({ sampleRate: 48000 }), mic = ac.createMediaStreamDestination(), rec = ac.createMediaStreamDestination();
+  mic.stream.getAudioTracks().forEach((t) => syster.addTrack(t, mic.stream));
+  syster.addTransceiver('video', { direction: 'recvonly' });
+  const o = await syster.createOffer(); await syster.setLocalDescription(o); await robot.setRemoteDescription(o);
+  const s = await robot.createAnswer(); await robot.setLocalDescription(s); await syster.setRemoteDescription(s);
+  await new Promise((r) => setTimeout(r, 2500));
+  // tvillingens röst: till inspelningen och till nivåmätaren
+  const an = ac.createAnalyser(); an.fftSize = 1024; const buf = new Float32Array(1024);
+  const src = ac.createMediaStreamSource(new MediaStream(fran.getAudioTracks())); src.connect(an); src.connect(rec);
+  const niva = () => { an.getFloatTimeDomainData(buf); let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v)); return m; };
+  // som intervjuaren: videon ritas på en canvas i 1280x720 (MediaRecorder låser annars storleken vid första bilden,
+  // och WebRTC börjar lågupplöst), och den verkliga upplösningen loggas
+  const cv = document.createElement('canvas'); cv.width = 1280; cv.height = 720; const cg = cv.getContext('2d');
+  setInterval(() => { if (b.videoWidth) cg.drawImage(b, 0, 0, 1280, 720); }, 40);
+  setInterval(() => logg('upplösning ' + b.videoWidth + 'x' + b.videoHeight), 30000);
+  const strom = new MediaStream([cv.captureStream(25).getVideoTracks()[0], ...rec.stream.getAudioTracks()]);
+  const mr = new MediaRecorder(strom, { mimeType: 'video/webm;codecs=vp9,opus', videoBitsPerSecond: 6e6 }), bitar = [];
+  mr.ondataavailable = (e) => bitar.push(e.data); mr.start(1000);
+  await new Promise((r) => setTimeout(r, 8000));  // roboten ska hinna börja lyssna
+  const t00 = performance.now();
+  for (let i = 0; i < ${filer.length}; i++) {
+    const ab = await ac.decodeAudioData(await (await fetch('/fraga' + i + '.wav')).arrayBuffer());
+    const k = ac.createBufferSource(); k.buffer = ab; k.connect(mic); k.connect(rec); k.start();
+    const slutFraga = performance.now() + ab.duration * 1000;
+    await new Promise((r) => setTimeout(r, ab.duration * 1000 + 200));
+    let borjade = 0, tyst = 0;
+    for (let t = 0; t < 4 * 120; t++) {
+      const n = niva();
+      if (n > 0.02) { if (!borjade) borjade = performance.now(); tyst = 0; } else if (borjade) tyst += 250;
+      if (borjade && tyst >= 3000) break;
+      if (!borjade && t > 4 * 25) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    logg('fråga ' + (i + 1) + ': ' + (borjade ? 'svaret började ' + ((borjade - slutFraga) / 1000).toFixed(2) + ' s efter frågan, klart vid ' + ((performance.now() - t00) / 1000).toFixed(0) + ' s' : 'INGET SVAR'));
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  mr.stop(); await new Promise((r) => (mr.onstop = r));
+  await fetch('/upp', { method: 'POST', body: new Blob(bitar) });
+})();
+</script>`;
+
+let klar;
+const fardig = new Promise((r) => { klar = r; });
+createServer((req, res) => {
+  const m = /^\/fraga(\d+)\.wav$/.exec(req.url);
+  if (m) { res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(readFileSync(filer[Number(m[1])])); }
+  if (req.url === '/logg' && req.method === 'POST') {
+    const d = []; req.on('data', (c) => d.push(c)); req.on('end', () => { console.log('  sidan | ' + Buffer.concat(d).toString()); res.end('ok'); });
+    return;
+  }
+  if (req.url === '/upp' && req.method === 'POST') {
+    const d = []; req.on('data', (c) => d.push(c)); req.on('end', () => { const p = join(UT, 'motet_ser.webm'); writeFileSync(p, Buffer.concat(d)); res.end('ok'); klar(p); });
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(SIDA);
+}).listen(PORT, '127.0.0.1');
+
+const robot = spawn(process.execPath, [join(HERE, 'motesrobot.mjs'), `http://127.0.0.1:${PORT}/`, '--test', '--vem', 'publik', '--port', '9334', '--styr', '8786'],
+  { stdio: ['ignore', 'pipe', 'inherit'] });
+robot.stdout.on('data', (d) => process.stdout.write('  robot | ' + d.toString().replace(/\n(?=.)/g, '\n  robot | ')));
+const fil = await Promise.race([fardig, new Promise((r) => setTimeout(() => r(null), 15 * 60000))]);
+robot.kill();
+spawn('taskkill', ['/F', '/T', '/PID', String(robot.pid)], { stdio: 'ignore' });
+if (!fil) { console.log('FEL: ingen inspelning kom tillbaka'); process.exit(1); }
+console.log('inspelning:', fil);
+process.exit(0);

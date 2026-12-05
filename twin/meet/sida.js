@@ -6,7 +6,7 @@
 // Roboten styr: lyssna(true/false), pushLev(bilder) för lyssnandet, push(paket) och slut() för talet, ahead().
 (() => {
   if (window.__tvilling) return;
-  const FPS = 25, W = 600, H = 600, BUFFERT_S = 0.4, SR_UT = 16000;
+  const FPS = 25, W = 1280, H = 720, FACE = 720, BUFFERT_S = 0.4, SR_UT = 16000;  // kameran 16:9, ansiktet 720x720
   // I Meet rörde sig läpparna före rösten: ljudet går genom Meets ljudbehandling och jitterbuffert, bilden kortare väg.
   // Rösten spelas därför så här mycket före sina bilder (justerbart: __tvilling.forskjut(ms), styrporten).
   let FORSKJUT_S = 0.2;
@@ -35,6 +35,7 @@
     dest = actx.createMediaStreamDestination();
     canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
     g = canvas.getContext('2d'); g.fillStyle = '#e9e7e2'; g.fillRect(0, 0, W, H);
+    const pc = document.createElement('canvas'); pc.width = pc.height = 1; pg = pc.getContext('2d', { willReadFrequently: true });
     // captureStream(0) + requestFrame efter varje ritad bild (captureStream(25) gav dubbla och tappade bilder)
     vtrack = canvas.captureStream(0).getVideoTracks()[0];
     setInterval(() => { if (performance.now() - senastBild > 250) skickaBild(); }, 250);
@@ -139,8 +140,8 @@
       rit.hopp += i;
       const pn = performance.now(); if (rit.t) { const dt = pn - rit.t; rit.max = Math.max(rit.max, dt); if (dt > 60) rit.sena++; } rit.t = pn; rit.n++;
       const f = kö[i]; kö.splice(0, i + 1);
-      if (f.bmp !== 'fel') { g.drawImage(f.bmp, 0, 0, W, H); skickaBild(); if (cur && cur.bmp && cur.bmp !== 'fel') cur.bmp.close(); cur = f; if (f.idx !== undefined) visadIdx = f.idx; }
-    }
+      if (f.bmp !== 'fel') { if (cur && cur !== f && cur.bmp && cur.bmp !== 'fel') cur.bmp.close(); cur = f; if (f.idx !== undefined) visadIdx = f.idx; komponera(); }
+    } else if (performance.now() - senastBild > 120) komponera();  // inga nya ansiktsbilder: tavlan och texten ändå
     if (lev) {  // levande: talet är slut när dess sista bild har visats; lyssnandet fortsätter i samma ström
       if (talar && talSlut !== null && now >= talSlut) { talar = false; talSlut = null; ut({ typ: 'klar' }); }
     } else if (talar && slutResume !== null && !kö.length && now >= tNext + FORSKJUT_S) {
@@ -148,6 +149,139 @@
       ut({ typ: 'klar' });
     }
   }
+  // ---- bilden som går ut: ansiktet, tavlan (mattehjälpen), skillen och textningen ----
+  let pg = null, bg = [233, 231, 226], faceX = (W - FACE) / 2, chip = null, ljudSlut = 0;
+  const texter = [];  // {t (ljudklockan), text}
+  const tavla = { pa: false, t0: 0, rubrik: [], tips: [], img: null, iw: 1, ih: 1 };
+  const TB = { x: 756, y: 150, w: 500, h: 440 };
+  const SKILLNAMN = { senior_utvecklare: 'Senior developer', laxhjalp_matte: 'Math teacher', peppa: 'Pep talk',
+    beratta: 'Storyteller', busig: 'Playful', gratulera: 'Celebrate', trosta: 'Comfort', jobbprat: 'Work talk' };
+  const ok = (f) => f && f.bmp && f.bmp !== 'fel';
+  // Sidorna bredvid ansiktet: bildens egna kantfärger rad för rad (bakgrunden är ljusare upptill), tonade mjukt in över
+  // ansiktsbildens kant. Med en enda färg syntes kanten som svaga lodräta ränder och tröjan som ett snitt.
+  let sid = null, sidG = null, sidT = 0, sidX = -1;
+  function ritaSidor() {
+    if (!sid) { sid = document.createElement('canvas'); sid.width = W; sid.height = H; sidG = sid.getContext('2d'); }
+    const pn = performance.now();
+    if (pn - sidT > 1500 || Math.abs(sidX - faceX) > 0.5) {
+      const bw = cur.bmp.width, bh = cur.bmp.height, N = 24;
+      pg.canvas.width = 2; pg.canvas.height = N;
+      pg.drawImage(cur.bmp, 0, 0, 6, bh, 0, 0, 1, N); pg.drawImage(cur.bmp, bw - 6, 0, 6, bh, 1, 0, 1, N);
+      const d = pg.getImageData(0, 0, 2, N).data, F = 110;
+      const farg = (x, y) => { const i = (Math.min(y, Math.round(N * 0.7)) * 2 + x) * 4; return `rgb(${d[i]},${d[i + 1]},${d[i + 2]})`; };
+      bg = [d[0], d[1], d[2]];
+      sidG.clearRect(0, 0, W, H);
+      for (const [x, x0, x1, f0, f1] of [[0, 0, faceX + F, faceX, faceX + F], [1, faceX + FACE - F, W, faceX + FACE, faceX + FACE - F]]) {
+        const lager = document.createElement('canvas'); lager.width = W; lager.height = H; const lg = lager.getContext('2d');
+        const v = lg.createLinearGradient(0, 0, 0, H); for (let y = 0; y < N; y++) v.addColorStop(y / (N - 1), farg(x, y));
+        lg.fillStyle = v; lg.fillRect(x0, 0, x1 - x0, H);
+        lg.globalCompositeOperation = 'destination-in';
+        const h = lg.createLinearGradient(f0, 0, f1, 0); h.addColorStop(0, 'rgba(0,0,0,1)'); h.addColorStop(1, 'rgba(0,0,0,0)');
+        lg.fillStyle = h; lg.fillRect(0, 0, W, H);
+        sidG.drawImage(lager, 0, 0);
+      }
+      sidT = pn; sidX = faceX;
+    }
+    g.drawImage(sid, 0, 0);
+  }
+  function komponera() {
+    const pn = performance.now(), now = actx.currentTime;
+    g.fillStyle = `rgb(${bg})`; g.fillRect(0, 0, W, H);
+    const mal = tavla.pa ? 24 : (W - FACE) / 2;
+    faceX += (mal - faceX) * 0.12; if (Math.abs(mal - faceX) < 0.5) faceX = mal;
+    if (ok(cur)) {
+      g.drawImage(cur.bmp, faceX, 0, FACE, FACE);
+      try { ritaSidor(); } catch (e) { /* aldrig stoppa bilden */ }
+    }
+    if (tavla.pa) ritaTavla(pn);
+    if (chip) ritaChip(pn);
+    ritaText(now);
+    skickaBild();
+  }
+  function ritaChip(pn) {
+    const a = Math.min(1, (pn - chip.t0) / 300);
+    g.save(); g.globalAlpha = a; g.textBaseline = 'middle'; g.textAlign = 'left';
+    g.font = '600 15px "Segoe UI", sans-serif'; const w1 = g.measureText('SKILL').width;
+    g.font = '600 24px "Segoe UI", sans-serif'; const w2 = g.measureText(chip.namn).width;
+    const x = 24, y = 24, h = 46, w = w1 + w2 + 54;
+    g.fillStyle = 'rgba(20,24,31,.78)'; g.beginPath(); g.roundRect(x, y, w, h, 23); g.fill();
+    g.fillStyle = '#7dd3fc'; g.font = '600 15px "Segoe UI", sans-serif'; g.fillText('SKILL', x + 20, y + h / 2 + 1);
+    g.fillStyle = '#fff'; g.font = '600 24px "Segoe UI", sans-serif'; g.fillText(chip.namn, x + 34 + w1, y + h / 2 + 1);
+    g.restore();
+  }
+  function ritaTavla(pn) {
+    const a = Math.min(1, (pn - tavla.t0) / 450);
+    g.save(); g.globalAlpha = a; g.translate(0, (1 - a) * 24);
+    g.shadowColor = 'rgba(0,0,0,.22)'; g.shadowBlur = 28; g.fillStyle = '#fff';
+    g.beginPath(); g.roundRect(TB.x, TB.y, TB.w, TB.h, 22); g.fill(); g.shadowBlur = 0;
+    g.font = '700 44px "Segoe UI", sans-serif'; g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    const y = TB.y + 62, tot = tavla.rubrik.reduce((s, p) => s + g.measureText(p.t).width, 0);
+    let x = TB.x + (TB.w - tot) / 2;
+    for (const p of tavla.rubrik) { g.fillStyle = p.c; g.fillText(p.t, x, y); x += g.measureText(p.t).width; }
+    const tipsH = tavla.tips.length * 32 + 14;
+    if (tavla.img) {
+      const bx = TB.x + 28, by = y + 18, bw = TB.w - 56, bh = TB.y + TB.h - by - tipsH - 8;
+      const sk = Math.min(bw / tavla.iw, bh / tavla.ih), w = tavla.iw * sk, h = tavla.ih * sk;
+      g.drawImage(tavla.img, bx + (bw - w) / 2, by + (bh - h) / 2, w, h);
+    }
+    g.font = '24px "Segoe UI", sans-serif'; g.fillStyle = '#4b5563'; g.textAlign = 'center';
+    tavla.tips.forEach((t, i) => g.fillText(t, TB.x + TB.w / 2, TB.y + TB.h - tipsH + 26 + i * 32));
+    g.restore();
+  }
+  // textningen: den fras som hörs just nu, högst två rader åt gången (längre fraser bläddras i takt med talet)
+  function rader(text, maxW) {
+    const ut_ = []; let r = '';
+    for (const o of text.split(/\s+/)) { if (r && g.measureText(r + ' ' + o).width > maxW) { ut_.push(r); r = o; } else r = r ? r + ' ' + o : o; }
+    if (r) ut_.push(r); return ut_;
+  }
+  function ritaText(now) {
+    if (now > ljudSlut + 0.9) return;
+    let i = -1; while (i + 1 < texter.length && texter[i + 1].t <= now) i++;
+    if (i < 0) return;
+    const f = texter[i];
+    g.save(); g.font = '500 31px "Segoe UI", sans-serif';
+    if (!f.rader) f.rader = rader(f.text, W - 440);  // smalare än bilden: namnet i inspelningens hörn får plats
+    const sidor = []; for (let k = 0; k < f.rader.length; k += 2) sidor.push(f.rader.slice(k, k + 2));
+    const tecken = sidor.map((s) => s.join(' ').length), sek = (now - f.t) * 14.5;  // ungefär 14,5 tecken/s
+    let s = 0, acc = 0; while (s < sidor.length - 1 && sek > acc + tecken[s]) { acc += tecken[s]; s++; }
+    const rr = sidor[s], lh = 42, bw = Math.max(...rr.map((r) => g.measureText(r).width)) + 48, bh = rr.length * lh + 20;
+    const bx = (W - bw) / 2, by = H - 28 - bh;
+    g.fillStyle = 'rgba(12,14,18,.72)'; g.beginPath(); g.roundRect(bx, by, bw, bh, 14); g.fill();
+    g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'top';
+    rr.forEach((r, k) => g.fillText(r, W / 2, by + 12 + k * lh));
+    g.restore();
+  }
+  function tavlaIn(ev) {
+    if (!window.__tavlaFabrik) return;
+    const el = { tavla: document.createElement('div'), tavlaRubrik: document.createElement('div'),
+      tavlaRit: document.createElementNS('http://www.w3.org/2000/svg', 'svg'), tavlaTips: document.createElement('div') };
+    let visad = false;
+    try { window.__tavlaFabrik((id) => el[id], () => { visad = true; })(ev); } catch (e) { ut({ typ: 'logg', text: 'tavlan: ' + e.message }); return; }
+    if (!visad) return;
+    tavla.rubrik = [...el.tavlaRubrik.childNodes].map((n) => ({ t: n.textContent,
+      c: n.classList && n.classList.contains('svar') ? '#1a9a4b' : n.classList && n.classList.contains('fraga') ? '#d9480f' : '#1d2733' }));
+    const tipsEl = el.tavlaTips.children.length ? [...el.tavlaTips.children].map((d) => d.textContent) : [el.tavlaTips.textContent];
+    tavla.tips = tipsEl.filter((t) => t && t.trim()).slice(0, 4);
+    const vb = (el.tavlaRit.getAttribute('viewBox') || '0 0 10 1').split(/\s+/).map(Number);
+    tavla.img = null;
+    if (vb[2] > 10) {
+      el.tavlaRit.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      try {  // beskär till det som är ritat: bråkets pizza låg förut liten mitt i en bred ruta
+        const vard = document.createElement('div'); vard.style.cssText = 'position:fixed;left:-9999px;top:0;width:600px;height:400px';
+        vard.appendChild(el.tavlaRit); document.documentElement.appendChild(vard);
+        const bb = el.tavlaRit.getBBox(); vard.remove();
+        if (bb.width > 20 && bb.height > 20) { const p = 14; vb.splice(0, 4, bb.x - p, bb.y - p, bb.width + 2 * p, bb.height + 2 * p); el.tavlaRit.setAttribute('viewBox', vb.join(' ')); }
+      } catch (e) { /* hela rutan då */ }
+      el.tavlaRit.setAttribute('width', vb[2]); el.tavlaRit.setAttribute('height', vb[3]);
+      const img = new Image(); tavla.iw = vb[2]; tavla.ih = vb[3];
+      img.onload = () => { tavla.img = img; };
+      img.onerror = () => ut({ typ: 'logg', text: 'tavlan: bilden gick inte att rita' });
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(el.tavlaRit));
+    }
+    if (!tavla.pa) tavla.t0 = performance.now();
+    tavla.pa = true;
+  }
+
   function forstaLev(now) {  // första levande bilderna: tomgångsloopen slutar där de tar vid
     if (lev) return;
     lev = true; tLev = Math.max(now + 0.1, ...kö.map((f) => f.t).slice(-1));
@@ -182,7 +316,11 @@
         const buf = actx.createBuffer(1, n, ev.sr || 24000), ch = buf.getChannelData(0);
         for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
         dur = n / (ev.sr || 24000);
-        const src = actx.createBufferSource(); src.buffer = buf; src.connect(dest); src.start(Math.max(now + 0.01, bildStart - FORSKJUT_S));
+        const start = Math.max(now + 0.01, bildStart - FORSKJUT_S);
+        const src = actx.createBufferSource(); src.buffer = buf; src.connect(dest); src.start(start);
+        if (ev.text) texter.push({ t: start, text: ev.text });
+        ljudSlut = Math.max(ljudSlut, start + dur);
+        while (texter.length > 40) texter.shift();
       }
       const fr = ev.frames || [], steg = fr.length ? dur / fr.length : 0;
       fr.forEach((f, k) => kö.push({ t: bildStart + k * steg, blob: blob(f) }));
@@ -208,6 +346,10 @@
       c.getContext('2d').drawImage(basta, 0, 0, c.width, c.height);
       return c.toDataURL('image/jpeg', 0.8).split(',')[1];
     },
+    nyTur() { tavla.pa = false; tavla.img = null; chip = null; },  // ny fråga: tavlan och skillen bort tills svaret har egna
+    tavla(ev) { tavlaIn(ev); return tavla.pa; },
+    skill(ev) { const namn = SKILLNAMN[ev.slug] || ev.titel; if (!chip || chip.namn !== namn) chip = { namn, t0: performance.now() }; },
+    bildUt() { return canvas ? canvas.toDataURL('image/jpeg', 0.85).split(',')[1] : null; },  // test: det mötet ser
     rit() { const r = { ...rit }; delete r.t; rit.n = rit.sena = rit.max = rit.hopp = 0; r.max = Math.round(r.max); return r; },
     status() { const n = nivaMax; nivaMax = 0; return { actx: actx && actx.state, idle: idle.length, lev, talar, fryst, lyssnar, ljudspar: fjarrspar.length, kö: kö.length, niva: +n.toFixed(4) }; },
   };

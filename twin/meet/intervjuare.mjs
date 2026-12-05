@@ -1,10 +1,12 @@
-// Demo: en intervjuare ("Sam") går med i samma Meet-möte som tvillingen, ställer frågorna i fragor.txt på engelska
-// (Windows inbyggda röst, fragor.ps1) och spelar in sin Meet-flik med ljud. Videon hamnar i twin/private/demo/
-// (gitignorerad: Robins ansikte). Kräver att motesrobot.mjs redan är i mötet.
+// Demo: en intervjuare ("Sam") går med i samma Meet-möte som tvillingen, ställer frågorna i fragor.txt (rad: språk|fråga)
+// med en påhittad VoxCPM-röst (rollen "sam", ingen verklig persons röst) och spelar in mötets egna strömmar, aldrig
+// skärmen. Videon hamnar i twin/private/demo/ (gitignorerad: Robins ansikte). Kräver att motesrobot.mjs är i mötet.
 //
 //   node twin/meet/intervjuare.mjs <möteslänk> [--namn "Sam"]
+//   node twin/meet/intervjuare.mjs --bara-ljud      (läser bara in frågorna, skriver sökvägarna)
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync, mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,15 +18,26 @@ const URL_MOTE = argv.find((a) => /^https?:\/\//.test(a));
 const NAMN = flagga('namn', 'Sam');
 const PORT = 9335;
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const FRAGOR = flagga('fragor', join(process.env.TEMP, 'meet_fragor'));
+const FRAGOR = join(process.env.TEMP, 'meet_fragor');  // ljudet per fråga, sparat efter textens hash
+const TTS = flagga('tts', 'http://127.0.0.1:8797'), ROLL = flagga('roll', 'sam');
 const UTDIR = join(REPO, 'twin', 'private', 'demo');
-if (!URL_MOTE) { console.error('Ange möteslänken'); process.exit(1); }
+const BARA_LJUD = argv.includes('--bara-ljud');
+if (!URL_MOTE && !BARA_LJUD) { console.error('Ange möteslänken'); process.exit(1); }
 const logg = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
 const vila = (ms) => new Promise((r) => setTimeout(r, ms));
 
-if (!existsSync(join(FRAGOR, 'fraga1.wav'))) spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(HERE, 'fragor.ps1'), FRAGOR], { stdio: 'inherit' });
-const fragor = readdirSync(FRAGOR).filter((f) => /^fraga\d+\.wav$/.test(f)).sort((a, b) => parseInt(a.slice(5)) - parseInt(b.slice(5)));
-const texter = readFileSync(join(HERE, 'fragor.txt'), 'utf8').split(/\r?\n/).filter((s) => s.trim());
+const fragor = readFileSync(flagga('fragor', join(HERE, 'fragor.txt')), 'utf8').split(/\r?\n/).filter((s) => s.trim())
+  .map((r) => { const m = /^(sv|en|de)\|(.*)$/.exec(r.trim()); return m ? { lang: m[1], text: m[2].trim() } : { lang: 'en', text: r.trim() }; });
+mkdirSync(FRAGOR, { recursive: true });
+for (const f of fragor) {  // varje fråga läses in en gång (VoxCPM, rollens referensklipp) och sparas
+  f.fil = join(FRAGOR, `${ROLL}_${createHash('sha1').update(f.text).digest('hex').slice(0, 12)}.wav`);
+  if (existsSync(f.fil)) continue;
+  const r = await fetch(`${TTS}/say?roll=${ROLL}`, { method: 'POST', body: f.text });
+  if (!r.ok) { console.error('rösten svarade', r.status); process.exit(1); }
+  writeFileSync(f.fil, Buffer.from(await r.arrayBuffer()));
+  logg('inläst:', f.text);
+}
+if (BARA_LJUD) { for (const f of fragor) console.log(`${f.lang}	${f.fil}`); process.exit(0); }
 
 const profil = join(REPO, 'brain', 'data', 'meet_chrome_sam');
 mkdirSync(profil, { recursive: true });
@@ -75,18 +88,19 @@ let lage = '', forra = '';
 for (let i = 0; i < 600 && lage !== 'i-mote'; i++) { lage = await kor(GA_MED).catch(() => 'laddar'); if (lage !== forra) { logg('mötet:', lage); forra = lage; } await vila(1000); }
 if (lage !== 'i-mote') { logg('kom inte in'); stang(); process.exit(1); }
 
-// vänta på tvillingen i mötet, slå på textning (Meet: tangenten c) och starta inspelningen
+// vänta på tvillingen i mötet och starta inspelningen
 for (let i = 0; i < 60; i++) { if (await kor(`document.body.innerText.includes('Robin (AI)')`)) break; await vila(1000); }
 await vila(3000);
-for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'c', code: 'KeyC', text: type === 'keyDown' ? 'c' : undefined, windowsVirtualKeyCode: 67 });
 const spelar = await kor('__sam.spelaIn()', true).catch((e) => { logg('inspelning:', e.message); return false; });
 if (!spelar) { logg('ingen inspelning, avbryter'); stang(); process.exit(1); }
-await vila(4000);
+const TITEL = ["Robin's AI twin, live in Google Meet", 'Brain, voice and face run 100% locally on one RTX 5090', 'One take. No edits. Everything is generated live.'];
+await kor(`__sam.titel(${JSON.stringify(TITEL)}, 5200)`);
+await vila(6200);
 
 for (let i = 0; i < fragor.length; i++) {
-  const b64 = readFileSync(join(FRAGOR, fragor[i])).toString('base64');
-  logg(`fråga ${i + 1}: ${texter[i] || fragor[i]}`);
-  const dur = await kor(`__sam.fraga(${JSON.stringify(b64)}, ${JSON.stringify(texter[i] || '')})`);
+  const b64 = readFileSync(fragor[i].fil).toString('base64');
+  logg(`fråga ${i + 1} (${fragor[i].lang}): ${fragor[i].text}`);
+  const dur = await kor(`__sam.fraga(${JSON.stringify(b64)}, ${JSON.stringify(fragor[i].text)}, ${JSON.stringify(fragor[i].lang)})`);
   await vila(dur * 1000 + 300);
   let borjade = false, tyst = 0;
   for (let t = 0; t < 120 * 4; t++) {  // högst 2 min per svar
@@ -99,12 +113,14 @@ for (let i = 0; i < fragor.length; i++) {
   logg(borjade ? '  svaret klart' : '  går vidare');
   await vila(800);
 }
-await vila(2000);
+await vila(1500);
+await kor(`__sam.titel(${JSON.stringify(['Qwen 3.5 9B · VoxCPM · Avatar Forcing · Whisper', 'One RTX 5090, no cloud'])}, 4500)`);
+await vila(4800);
 const klar = new Promise((r) => { slutCb = r; });
 await kor('__sam.stoppa()');
 await Promise.race([klar, vila(15000)]);
 mkdirSync(UTDIR, { recursive: true });
-const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
+const d0 = new Date(), stamp = new Date(d0 - d0.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace(/[-:T]/g, '');  // lokal tid
 const webm = join(UTDIR, `meet_demo_${stamp}.webm`), mp4 = webm.replace(/\.webm$/, '.mp4');
 writeFileSync(webm, Buffer.concat(bitar));
 spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-y', '-i', webm, '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '25', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', mp4], { stdio: 'inherit' });

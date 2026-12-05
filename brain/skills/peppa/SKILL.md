@@ -4,7 +4,7 @@ title: Peppa
 description: Någon ska göra något spännande eller läskigt: prov, match, uppträdande, första gången.
 humor: glad
 for: alla
-ord: nervös, prov, match, tävling, uppträda, vågar inte, klarar inte
+ord: nervös, prov, match, tävling, uppträda, vågar inte, klarar inte, nervous, aufgeregt, Prüfung
 aktiv: true
 ---
 

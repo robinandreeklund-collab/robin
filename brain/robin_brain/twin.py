@@ -5,13 +5,14 @@ Thinking (reasoning_effort): Qwen 9B tänker 0,4-2 s innan första ordet med "lo
 (14/16 i test) mot 9/16 med "none". Därför "none" i vanligt prat (första ordet efter 0,1 s) och "low" bara när
 repliken låter som att något ska göras (wants_action) eller när tvillingen själv tar initiativet (intervjuläget).
 """
+import copy
 import json
 import random
 import re
 import sqlite3
 import threading
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Iterator
 
 from openai import OpenAI
@@ -45,7 +46,7 @@ ACTION_WORDS = re.compile(  # orden måste börja vid en ordgräns ("rätta" tr�
 
 
 TAG = re.compile(r"<[^>]{0,80}>")
-LEKORD = re.compile(r"(saga|sagan|sagor|berättelse|hitta på|låtsas|leka?|gåta|gåtor|skämt|vits|dikt|sjung|rim|fantasi|påhitt)\b", re.I)
+LEKORD = re.compile(r"\b(saga|sagan|sagor|berättelse|hitta på|låtsas|leka?|gåta|gåtor|skämt|vits|dikt|sjung|rim|fantasi|påhitt)\b", re.I)
 
 # Mot upprepningar ("Ellie är en go tjej ..." samma mening tre gånger): llama.cpp:s straff för upprepade ord.
 SAMPLING = {"repeat_penalty": config.REPEAT_PENALTY}
@@ -107,6 +108,9 @@ class Repeats:
             if not s or (_engelska(s) and not getattr(self, "engelska_ok", False)) or _meta(s):
                 continue
             s = self._lead(s)
+            if s and getattr(self, "engelska_ok", False):  # svenskt "Okej, men ..." först i engelska svar (9B)
+                s = re.sub(r"^\s*okej,?\s+men\b", "Okay, but", s, flags=re.I)
+                s = re.sub(r"^\s*okej\b", "Okay", s, flags=re.I)
             if s and getattr(self, "publik", False) and PUBLIK_FORBJUDET.search(s):  # offentligt: inga namn eller orten
                 continue
             if s and re.fullmatch(r"\s*(och|eller)\s+(sådär|så\s+där)\s*[.!?…]*", s, re.I):  # "Och sådär." som egen mening
@@ -233,6 +237,23 @@ def pratar_engelska(text: str) -> bool:
     """Frågan är på engelska ("Hello, what's your name?"): då svarar tvillingen på engelska (Meet-demot)."""
     ord_ = re.findall(r"[A-Za-zÅÄÖåäö']+", text)
     return len(ord_) >= 3 and not re.search(r"[åäöÅÄÖ]", text) and len(ENG_I.findall(text)) / len(ord_) >= 0.25
+
+
+SV_ORD = re.compile(r"\b(och|jag|är|det|inte|att|som|på|med|har|kan|så|men|vad|hur|för|ni|vi|den|ett|en|mig|dig|bra|här)\b", re.I)
+DE_ORD = re.compile(r"\b(und|ich|nicht|ist|das|die|der|bist|ein|eine|einen|mit|auf|wir|sie|es|zu|auch|sehr|gut|dich|dir|"
+                    r"mach|mir|mich|bin|wie|wenn|aber|kein|keine|schon|noch|morgen|heute|spiel)\b", re.I)
+
+
+def fel_sprak(s: str, mal: str) -> bool:
+    """Språkvakten: är början av svaret tydligt på ett annat språk än mal ("en"/"de")? Hellre släppa igenom än
+    göra om i onödan: bara när svenskan (eller engelskan, för tyska) väger klart tyngre."""
+    sv = len(SV_ORD.findall(s)) + 2 * len(re.findall(r"[åÅ]", s))
+    if mal == "en":
+        return sv + 2 * len(re.findall(r"[äöÄÖ]", s)) > len(ENG.findall(s))
+    if mal == "de":
+        de = len(DE_ORD.findall(s))
+        return sv > de or len(ENG.findall(s)) > de + 1
+    return False
 
 
 def _engelska(s: str) -> bool:
@@ -406,6 +427,7 @@ PERSONA_KOMMENTAR = re.compile(r"<!--.*?-->\s*", re.S)  # personans kommentarer 
 class Twin:
     def __init__(self, listener: str, client: OpenAI | None = None, interview: bool = True, save: bool = True):
         self.listener = listener.lower()
+        self._skapad = datetime.now()  # offentligt läge: historiken börjar här (_history)
         self.save = save  # False: test, repliker sparas inte i samtalshistoriken
         self.interview = interview  # intervjuläge med Robin: fråga om honom och samla röstprov (intervju.py)
         self.is_owner = self.listener == config.OWNER
@@ -633,9 +655,16 @@ class Twin:
         return samtal_hittills.uppdatera(self.con, self.client, self.listener)
 
     def _history(self) -> list[dict]:
+        # Offentligt (främlingar i en demo): bara det här mötet. Med gamla demosamtal i historiken skrev modellen av
+        # förra svaret på samma fråga ordagrant, upprepningsfiltret strök allt och svaret blev "Hm, vad sa du?".
+        fran = ""
+        if self.listener == PUBLIK:
+            skapad = getattr(self, "_skapad", None) or datetime.now()
+            self._skapad = skapad
+            fran = max(skapad, datetime.now() - timedelta(minutes=30)).isoformat(timespec="seconds")
         rows = self.con.execute(
-            "SELECT roll, text, meddelanden FROM samtal WHERE person = ? ORDER BY id DESC LIMIT ?",
-            (self.listener, config.HISTORY_TURNS)).fetchall()
+            "SELECT roll, text, meddelanden FROM samtal WHERE person = ? AND tid >= ? ORDER BY id DESC LIMIT ?",
+            (self.listener, fran, config.HISTORY_TURNS)).fetchall()
         out = []
         for r in reversed(rows):
             if r["meddelanden"]:
@@ -1103,6 +1132,8 @@ class Twin:
             return
         u = self._gather(text, proactive)
         ctx = self._context(u.memories, u.skill, u.examples, proactive, u.eps, u.dagbok)
+        if u.skill and u.skill.get("tak") and not getattr(self, "_mening_tak", None):  # skillens meningstak (SKILL.md: tak)
+            self._mening_tak = u.skill["tak"]
         skola = None if proactive else self._skola(text)
         if skola:  # 9B-modellen gissade scheman i stället för att anropa verktyget: koden hämtar det
             if on_tool:
@@ -1159,30 +1190,45 @@ class Twin:
         # 27B tänkte 2-10 s innan verktygen (rörelser, listor, påminnelser) men anropade dem lika bra utan; bara
         # minnesändringar ("kom ihåg", "glöm", "ändra") missades utan tänkande. Så: tänk bara för dem.
         effort = (config.REASONING if (proactive or MINNE_ORD.search(text)) else "none")             if wants_action(text) and not look else config.REASONING_TALK
-        if getattr(self, "_sprak_nu", "sv") != "sv":  # tyska/engelska: kort tänkande först, annars föll 9B tillbaka på svenska
-            effort = config.REASONING
+        # Engelska/tyska: förut alltid kort tänkande först (9B föll annars tillbaka på svenska), men med skill och
+        # mötesprompt tänkte den 4-5 s innan första ordet. Nu språkvakten: utan tänkande, de första orden hålls kvar
+        # tills språket syns, och blev det fel språk görs svaret om med tänkande (bara då kostar det sekunderna).
+        sprak_mal = getattr(self, "_sprak_nu", "sv")
+        vakt = sprak_mal != "sv" and effort in (None, "none")
+        rep0 = copy.deepcopy(rep)
         # Faktafrågor svaras med lägre temperatur (färre påhittade detaljer); lek, sagor och småprat behåller värmen
         gate_nu = getattr(self.last_underlag, "gate", "ingen")
         temp = (config.TEMPERATURE_FAKTA if gate_nu != "ingen" and not proactive and not LEKORD.search(text)
                 else config.TEMPERATURE)
         tools = self._tools_arg()
         stopp = False  # meningstaket (mattehjälpen) nått: inget mer i det här svaret
-        for rnd in range(5):  # högst fem rundor verktygsanrop per replik
+        r0 = 0  # första riktiga rundan (1 efter en omstart för fel språk)
+        for rnd in range(6):  # högst fem rundor verktygsanrop per replik (+ en omstart)
+            forsta = rnd == r0
             stream = self.client.chat.completions.create(
                 model=config.CHAT_MODEL, messages=messages, **tools,
                 temperature=temp, stream=True,
-                max_tokens=900 if effort not in (None, "none") and rnd == 0 else 600,  # ett svar som fastnar i en
+                max_tokens=900 if effort not in (None, "none") and forsta else 600,  # ett svar som fastnar i en
                 # upprepning fyllde annars hela kontexten (12k) och gav "Context size has been exceeded"
                 # efter ett verktygsanrop är det mest att svara med ord: inget tänkande
-                extra_body={"reasoning_effort": effort if rnd == 0 else config.REASONING_TALK, **SAMPLING})
+                extra_body={"reasoning_effort": effort if forsta else config.REASONING_TALK, **SAMPLING})
             calls: dict[int, dict] = {}
-            round_text = ""
+            round_text, held, omstart = "", "", False
             for chunk in stream:
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
                 if delta.content and (ok := rep.feed(delta.content)):
-                    if (tak := getattr(self, "_mening_tak", None)) and rnd == 0:
+                    if vakt and forsta:  # språkvakten: håll kvar tills det syns vilket språk svaret är på
+                        held += ok
+                        if len(held.split()) < 6:
+                            continue
+                        vakt = False
+                        if fel_sprak(held, sprak_mal):
+                            omstart = True
+                            break
+                        ok, held = held, ""
+                    if (tak := getattr(self, "_mening_tak", None)) and forsta:
                         slut = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", answer + ok)]
                         if len(slut) >= tak and slut[tak - 1] > len(answer):  # taket nås i den här biten
                             ok = (answer + ok)[len(answer):slut[tak - 1]]
@@ -1200,13 +1246,24 @@ class Twin:
                     if tc.function:
                         c["name"] += tc.function.name or ""
                         c["arguments"] += tc.function.arguments or ""
+            if omstart:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+                print(f"språkvakten: svaret började på fel språk (ville {sprak_mal}), gör om med tänkande: {held[:60]!r}",
+                      flush=True)
+                rep, effort, r0, calls = copy.deepcopy(rep0), config.REASONING, rnd + 1, {}
+                continue
             if stopp:
                 try:
                     stream.close()
                 except Exception:
                     pass
                 break
-            if (ok := rep.flush()):
+            fl = rep.flush()
+            ok = (held + " " + fl).strip() if held else fl  # kort svar: språkvakten hann inte avgöra, släpp det
+            if ok:
                 answer += ok
                 round_text += ok
                 yield ok

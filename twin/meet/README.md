@@ -32,6 +32,20 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8785/fraga -Body 'Hälsa på all
 - Mötesljudet tolkas med `test=1`, så ingens röst sparas för röstträning. Samtalet sparas som ett vanligt samtal med `--vem`.
 - Halv duplex: medan han pratar lyssnar han inte (ingen avbrytning än).
 
+## Demon med intervjuaren "Sam"
+1. Tvillingen i mötet: `node twin\meet\motesrobot.mjs <länk> --vem publik` (offentligt läge: inga familjenamn eller orten).
+2. Intervjuaren: `node twin\meet\intervjuare.mjs <länk>`. Den går med som "Sam", visar ett titelkort, ställer frågorna i
+   `fragor.txt` (rad: `språk|fråga`, sv/en/de) och spelar in mötets egna strömmar till `twin/private/demo/` (gitignorerad).
+3. Värden släpper in båda, med egen kamera och mikrofon avstängda.
+
+Sams röst är påhittad (VoxCPM utan referens, sparad som `twin/voice/ljud/roller/sam.wav`), ingen verklig persons röst.
+Frågorna läses in i förväg (`intervjuare.mjs --bara-ljud`). Svenska och tyska blir ibland otydliga med en engelsk röst,
+så varje fråga läses in tills Whisper uppfattar den ordagrant.
+
+I tvillingens kamera (1280x720) syns, utöver ansiktet: skillen som valts för svaret (till exempel "Senior developer",
+`brain/skills/senior_utvecklare`), whiteboarden när mattehjälpen ritar (appens egen ritkod ur `app.html`) och textning av
+det han säger. Generalrepetition utan Google: `node twin\meet\test_demo.mjs` (webm i %TEMP%).
+
 ## Test utan Google
 ```powershell
 node twin\meet\test_mote.mjs "Hej Robin! Vad har ni gjort i helgen?"

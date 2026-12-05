@@ -72,7 +72,19 @@ const kor = async (uttryck) => {
 await cdp('Page.enable');
 await cdp('Runtime.enable');
 await cdp('Runtime.addBinding', { name: '__tvillingUt' });
-await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(join(HERE, 'sida.js'), 'utf8') });
+// Whiteboarden (mattehjälpen) ritas med appens egen kod (app.html), så att tavlan i mötet blir exakt som i appen.
+// Meets CSP stoppar annars SVG-bilden som ritas in i kameran (data:-bild), därför setBypassCSP.
+function tavlaKod() {
+  const html = readFileSync(join(REPO, 'twin', 'app', 'app.html'), 'utf8');
+  const a = html.indexOf("  const NS = 'http://www.w3.org/2000/svg';"), b0 = html.indexOf('function visaUttryck', a);
+  const m = /\r?\n  \}\r?\n/.exec(html.slice(b0)), b = m ? b0 + m.index + m[0].length : -1;
+  if (a < 0 || b0 < 0 || b < 0) { logg('obs: hittade inte tavlans kod i app.html, ingen tavla i mötet'); return ''; }
+  const block = html.slice(a, b).replace("$('tavlaRubrik').innerHTML = '';", "$('tavlaRubrik').replaceChildren();");
+  return 'window.__tavlaFabrik = function ($, tavlaVisaUt) {\n' + block +
+    '\nfunction tavlaVisa() { tavlaVisaUt(); }\nfunction tavlaDolj() {}\nreturn visaTavla;\n};\n';
+}
+await cdp('Page.setBypassCSP', { enabled: true });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: tavlaKod() + readFileSync(join(HERE, 'sida.js'), 'utf8') });
 
 // ---------------- tomgångsbilderna (600 px JPEG ur ansiktsserverns loop) ----------------
 async function idleBilder() {
@@ -188,6 +200,7 @@ function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(tr
 async function svara(text, sprak = null) {
   tur = true;
   await kor('__tvilling.lyssna(false)');
+  await kor('__tvilling.nyTur()').catch(() => {});
   logg(`hörde${sprak && sprak !== 'sv' ? ' (' + sprak + ')' : ''}: "${text}"`);
   const t0 = Date.now();
   if (levPagar) await levPagar;  // lyssnarbilder som redan är på väg ska ligga före talet
@@ -213,8 +226,10 @@ async function svara(text, sprak = null) {
       if (ev.type === 'av') {
         forsta ??= Date.now() - t0;
         if (ev.text) svar += (svar ? ' ' : '') + ev.text;
-        await kor(`__tvilling.push(${JSON.stringify({ audio: ev.audio, sr: ev.sr, frames: ev.frames })})`);
+        await kor(`__tvilling.push(${JSON.stringify({ audio: ev.audio, sr: ev.sr, frames: ev.frames, text: ev.text })})`);  // text: textningen
       } else if (ev.type === 'end') resume = ev.resume || 0;
+      else if (ev.type === 'tavla') { const pa = await kor(`__tvilling.tavla(${JSON.stringify(ev)})`).catch((e) => logg('tavlan:', e.message)); logg(`tavlan: ${ev.typ || ev.op || ''} ${pa ? 'visas' : 'visas inte'}`); }
+      else if (ev.type === 'skill') { await kor(`__tvilling.skill(${JSON.stringify(ev)})`).catch(() => {}); logg(`skill: ${ev.titel}`); }
       else if (ev.type === 'error') logg('fel från servern:', ev.message);
     }
   }

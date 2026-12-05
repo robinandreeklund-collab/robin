@@ -5,7 +5,7 @@
   if (window.__sam) return;
   const ut = (o) => { try { window.__samUt(JSON.stringify(o)); } catch (e) { /* test */ } };
   let actx = null, dest = null, mix = null, rec = null, vtrack = null, recMix = null;
-  let niva = 0, textning = '', textningT = 0, kort = null;
+  let niva = 0, textning = '', textningT = 0, textningS = 0, sprak = '', sprakT = 0, kort = null, titel = null;
   const NAMN = (window.__samNamn || 'Sam');
   function init() {
     if (actx) return;
@@ -21,9 +21,8 @@
     const g = c.getContext('2d');
     const rita = () => {
       g.fillStyle = '#1f2a36'; g.fillRect(0, 0, 640, 360);
-      g.fillStyle = '#5b8def'; g.beginPath(); g.arc(320, 150, 70, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#fff'; g.font = 'bold 72px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(NAMN[0], 320, 154);
-      g.font = '28px sans-serif'; g.fillText(NAMN, 320, 280);
+      g.fillStyle = '#5b8def'; g.beginPath(); g.arc(320, 180, 84, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#fff'; g.font = 'bold 72px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(NAMN[0], 320, 184);
     };
     rita();
     kort = c;
@@ -57,13 +56,15 @@
 
   window.__sam = {
     niva() { return +niva.toFixed(3); },
-    async fraga(b64, text) {  // spela en fråga i mikrofonen (och i inspelningen); ger längden i sekunder
+    async fraga(b64, text, lang) {  // spela en fråga i mikrofonen (och i inspelningen); ger längden i sekunder
       init(); await actx.resume().catch(() => {});
       const ab = await actx.decodeAudioData(b64bytes(b64).buffer);
       const s = actx.createBufferSource(); s.buffer = ab; s.connect(dest); s.connect(recMix); s.start();
-      textning = text || ''; textningT = performance.now();
+      textning = text || ''; textningT = performance.now(); textningS = ab.duration;
+      if (lang && lang !== sprak) { sprak = lang; sprakT = performance.now(); }
       return ab.duration;
     },
+    titel(rader, ms) { titel = { rader, t0: performance.now(), ms }; },  // titelkort över hela bilden (början och slutet)
     // Inspelningen byggs av mötets egna strömmar (tvillingens video och röst, egna frågor), aldrig av skärmen eller
     // fliken: en skärminspelning fångade en gång hela skrivbordet. Inget utanför mötets strömmar kan komma med.
     async spelaIn() {
@@ -74,30 +75,60 @@
         let basta = null, yta = 0;
         for (const v of document.querySelectorAll('video')) {
           const t = v.srcObject && v.srcObject.getVideoTracks ? v.srcObject.getVideoTracks()[0] : null;
-          if (!t || !/remote/i.test(t.label) || t.readyState !== 'live' || !v.videoWidth) continue;
-          const a = v.videoWidth * v.videoHeight; if (a > yta) { yta = a; basta = v; }
+          if (!t || t.readyState !== 'live' || !v.videoWidth || (vtrack && t.id === vtrack.id)) continue;
+          // Meet märker de andras video "remote"; annars (testsidan) den största videon som inte är vår egen
+          const a = v.videoWidth * v.videoHeight * (/remote/i.test(t.label) ? 100 : 1); if (a > yta) { yta = a; basta = v; }
         }
         return basta;
       };
-      const etikett = (x, y, txt) => { g.font = '600 22px sans-serif'; const w = g.measureText(txt).width + 24; g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(x, y - 30, w, 38); g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.textAlign = 'left'; g.fillText(txt, x + 12, y - 11); };
-      const rad = (txt, x, y, maxW, lh) => { const ord = txt.split(' '); let r = '', yy = y; for (const o of ord) { if (g.measureText(r + o).width > maxW && r) { g.fillText(r.trim(), x, yy); r = ''; yy += lh; } r += o + ' '; } if (r) g.fillText(r.trim(), x, yy); };
+      const SPRAK = { en: 'English', sv: 'Svenska', de: 'Deutsch' };
+      const piller = (x, y, liten, stor, farg) => {
+        g.textBaseline = 'middle'; g.textAlign = 'left';
+        g.font = '600 15px "Segoe UI", sans-serif'; const w1 = g.measureText(liten).width;
+        g.font = '600 24px "Segoe UI", sans-serif'; const w2 = g.measureText(stor).width, w = w1 + w2 + 54, h = 46;
+        g.fillStyle = 'rgba(20,24,31,.78)'; g.beginPath(); g.roundRect(x - w, y, w, h, 23); g.fill();
+        g.fillStyle = farg; g.font = '600 15px "Segoe UI", sans-serif'; g.fillText(liten, x - w + 20, y + h / 2 + 1);
+        g.fillStyle = '#fff'; g.font = '600 24px "Segoe UI", sans-serif'; g.fillText(stor, x - w + 34 + w1, y + h / 2 + 1);
+      };
+      const radbryt = (txt, maxW) => { const ut_ = []; let r = ''; for (const o of txt.split(' ')) { if (r && g.measureText(r + ' ' + o).width > maxW) { ut_.push(r); r = o; } else r = r ? r + ' ' + o : o; } if (r) ut_.push(r); return ut_; };
       const rita = () => {
+        const pn = performance.now();
         g.fillStyle = '#202124'; g.fillRect(0, 0, W, H);
-        const v = tvilling(), X = 24, Y = 24, TW = 852, TH = 672;
-        g.save(); g.beginPath(); g.roundRect(X, Y, TW, TH, 18); g.clip();
-        g.fillStyle = '#3c4043'; g.fillRect(X, Y, TW, TH);
-        if (v) { const sk = Math.max(TW / v.videoWidth, TH / v.videoHeight), w = v.videoWidth * sk, h = v.videoHeight * sk; g.drawImage(v, X + (TW - w) / 2, Y + (TH - h) * 0.3, w, h); }
-        g.restore(); etikett(X + 16, Y + TH - 16, 'Robin (AI)');
-        const SX = 900, SY = 24, SW = 356, SH = 200;
-        g.save(); g.beginPath(); g.roundRect(SX, SY, SW, SH, 14); g.clip(); g.drawImage(kort, SX, SY, SW, SH); g.restore();
-        etikett(SX + 12, SY + SH - 12, NAMN);
-        if (textning && performance.now() - textningT < 15000) {
-          g.fillStyle = 'rgba(255,255,255,.08)'; g.beginPath(); g.roundRect(SX, 248, SW, 300, 14); g.fill();
-          g.fillStyle = '#9aa0a6'; g.font = '600 18px sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(NAMN + ' asks', SX + 18, 266);
-          g.fillStyle = '#e8eaed'; g.font = '24px sans-serif'; rad(textning, SX + 18, 300, SW - 36, 32);
+        const v = tvilling();  // tvillingens kamera är 16:9 (1280x720): hela bilden, ingenting beskärs
+        if (v) { const sk = Math.min(W / v.videoWidth, H / v.videoHeight), w = v.videoWidth * sk, h = v.videoHeight * sk; g.drawImage(v, (W - w) / 2, (H - h) / 2, w, h); }
+        // namnet nere till vänster, som i Meet
+        g.font = '600 20px "Segoe UI", sans-serif'; const nw = g.measureText('Robin (AI)').width + 28;
+        g.fillStyle = 'rgba(0,0,0,.5)'; g.beginPath(); g.roundRect(20, H - 20 - 36, nw, 36, 8); g.fill();
+        g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.textAlign = 'left'; g.fillText('Robin (AI)', 34, H - 20 - 18);
+        // intervjuaren som liten bild uppe till höger
+        const SW = 224, SH = 126, SX = W - 20 - SW, SY = 20;
+        g.save(); g.shadowColor = 'rgba(0,0,0,.35)'; g.shadowBlur = 16; g.beginPath(); g.roundRect(SX, SY, SW, SH, 12); g.clip(); g.drawImage(kort, SX, SY, SW, SH); g.restore();
+        if (pn - textningT < textningS * 1000 + 300) { g.strokeStyle = '#8ab4f8'; g.lineWidth = 3; g.beginPath(); g.roundRect(SX, SY, SW, SH, 12); g.stroke(); }  // pratar
+        g.font = '600 15px "Segoe UI", sans-serif'; g.fillStyle = '#fff'; g.textBaseline = 'alphabetic'; g.textAlign = 'left'; g.fillText(NAMN, SX + 10, SY + SH - 10);
+        if (sprak) { g.save(); g.globalAlpha = Math.min(1, (pn - sprakT) / 300); piller(W - 20, SY + SH + 12, 'LANGUAGE', SPRAK[sprak] || sprak, '#fbbf24'); g.restore(); }
+        // frågan som textning längst ner medan den hörs (och strax efter)
+        if (textning && pn - textningT < textningS * 1000 + 900) {
+          g.font = '500 31px "Segoe UI", sans-serif'; const rr = radbryt(textning, W - 560).slice(0, 3), lh = 42;
+          g.font = '600 31px "Segoe UI", sans-serif'; const lw = g.measureText(NAMN + ':  ').width;
+          g.font = '500 31px "Segoe UI", sans-serif';
+          const bw = Math.max(...rr.map((r, i) => g.measureText(r).width + (i ? 0 : lw))) + 48, bh = rr.length * lh + 20, bx = (W - bw) / 2, by = H - 28 - bh;
+          g.fillStyle = 'rgba(12,14,18,.78)'; g.beginPath(); g.roundRect(bx, by, bw, bh, 14); g.fill();
+          g.textBaseline = 'top'; g.textAlign = 'left';
+          rr.forEach((r, i) => { let x = bx + 24; if (!i) { g.font = '600 31px "Segoe UI", sans-serif'; g.fillStyle = '#8ab4f8'; g.fillText(NAMN + ':', x, by + 12); x += lw; g.font = '500 31px "Segoe UI", sans-serif'; } g.fillStyle = '#fff'; g.fillText(r, x, by + 12 + i * lh); });
+        }
+        if (titel) {  // titelkort: tonas in och ut
+          const t = pn - titel.t0, a = Math.max(0, Math.min(1, t / 400, (titel.ms - t) / 600));
+          if (t > titel.ms) titel = null;
+          else {
+            g.save(); g.globalAlpha = a; g.fillStyle = 'rgba(16,18,22,.9)'; g.fillRect(0, 0, W, H);
+            g.textAlign = 'center'; g.textBaseline = 'middle';
+            titel.rader.forEach((r, i) => { g.font = i ? '400 30px "Segoe UI", sans-serif' : '700 56px "Segoe UI", sans-serif'; g.fillStyle = i ? '#c7cbd1' : '#fff'; g.fillText(r, W / 2, H / 2 - (titel.rader.length - 1) * 28 + i * 56 + (i ? 14 : 0)); });
+            g.restore();
+          }
         }
       };
       setInterval(rita, 40);
+      window.__samBild = () => c.toDataURL('image/jpeg', 0.85).split(',')[1];  // test: en bild av inspelningen
       mix.connect(recMix);  // tvillingens röst (avtappad från Meet) + frågorna (kopplas i fraga())
       const strom = new MediaStream([c.captureStream(25).getVideoTracks()[0], ...recMix.stream.getAudioTracks()]);
       rec = new MediaRecorder(strom, { mimeType: 'video/webm;codecs=vp9,opus', videoBitsPerSecond: 6e6 });

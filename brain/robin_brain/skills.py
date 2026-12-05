@@ -27,7 +27,7 @@ HUMOR = {
 }
 MATCH_SCORE = 0.56   # cosinuslikhet bge-m3 mellan repliken och skillens beskrivning (+ utlösande ord)
 MARGIN = 0.04        # och så mycket bättre än näst bästa skill
-FIELDS = ("name", "title", "description", "humor", "for", "ord", "aktiv")
+FIELDS = ("name", "title", "description", "humor", "for", "ord", "aktiv", "tak")
 
 
 def _parse(text: str) -> tuple[dict, str]:
@@ -58,6 +58,7 @@ def load_all() -> dict[str, dict]:
                 "humor": meta.get("humor") if meta.get("humor") in HUMOR else "neutral",
                 "for": meta.get("for") or "alla", "ord": [w.strip().lower() for w in meta.get("ord", "").split(",") if w.strip()],
                 "aktiv": meta.get("aktiv", "true").lower() != "false", "body": body, "kalla": source,
+                "tak": int(meta["tak"]) if meta.get("tak", "").isdigit() else None,  # högst så många meningar
             }
     return out
 
@@ -69,7 +70,7 @@ def save(slug: str, data: dict) -> dict:
     meta = {"name": slug, "title": data.get("title") or slug, "description": data.get("description", ""),
             "humor": data.get("humor") if data.get("humor") in HUMOR else "neutral", "for": data.get("for") or "alla",
             "ord": ", ".join(data.get("ord") or []) if isinstance(data.get("ord"), list) else data.get("ord", ""),
-            "aktiv": "true" if data.get("aktiv", True) else "false"}
+            "aktiv": "true" if data.get("aktiv", True) else "false", "tak": str(data.get("tak") or "")}
     d = DATA_DIR / slug
     d.mkdir(parents=True, exist_ok=True)
     (d / "SKILL.md").write_text(_render(meta, data.get("body", "")), encoding="utf-8")
