@@ -18,6 +18,10 @@ const lista = spawnSync(process.execPath, [join(HERE, 'intervjuare.mjs'), '--bar
   .split(/\r?\n/).filter((r) => r.includes('\t')).map((r) => r.split('\t')[1]);
 const fran = Number(flagga('fran', '1')), till = Number(flagga('till', String(lista.length)));
 const filer = lista.slice(fran - 1, till);
+// --avbryt N: på fråga N (räknat från 1) avbryter "Sam" 3 s in i svaret (avbryt.wav i meet_fragor) och provet mäter
+// hur snabbt tvillingen tystnar
+const AVBRYT = Number(flagga('avbryt', '0'));
+const AVBRYT_FIL = join(dirname(filer[0] || '.'), 'avbryt.wav');
 console.log(`${filer.length} frågor`);
 
 const SIDA = `<!doctype html><meta charset=utf-8><title>testmöte</title>
@@ -28,6 +32,7 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
 (async () => {
   const lokal = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
   const syster = new RTCPeerConnection(), robot = new RTCPeerConnection();
+  syster.__ejTappa = true;  // den här tar emot tvillingens röst: roboten (samma sida) ska inte höra sig själv
   syster.onicecandidate = (e) => e.candidate && robot.addIceCandidate(e.candidate);
   robot.onicecandidate = (e) => e.candidate && syster.addIceCandidate(e.candidate);
   const fran = new MediaStream();
@@ -58,10 +63,25 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
     const k = ac.createBufferSource(); k.buffer = ab; k.connect(mic); k.connect(rec); k.start();
     const slutFraga = performance.now() + ab.duration * 1000;
     await new Promise((r) => setTimeout(r, ab.duration * 1000 + 200));
-    let borjade = 0, tyst = 0;
+    let borjade = 0, tyst = 0, avbrot = false;
     for (let t = 0; t < 4 * 120; t++) {
       const n = niva();
       if (n > 0.02) { if (!borjade) borjade = performance.now(); tyst = 0; } else if (borjade) tyst += 250;
+      if (${AVBRYT} === i + 1 && borjade && !avbrot && performance.now() - borjade > 3000) {
+        avbrot = true;
+        const ab2 = await ac.decodeAudioData(await (await fetch('/avbryt.wav')).arrayBuffer());
+        const k2 = ac.createBufferSource(); k2.buffer = ab2; k2.connect(mic); k2.connect(rec); k2.start();
+        const ta = performance.now();
+        let tystT = 0;
+        for (let u = 0; u < 400; u++) {  // tills tvillingens röst har tystnat (0,3 s under tröskeln)
+          await new Promise((r) => setTimeout(r, 25));
+          if (niva() < 0.02) { tystT += 25; if (tystT >= 300) break; } else tystT = 0;
+        }
+        logg('avbrott: tvillingen tystnade ' + ((performance.now() - ta - 300) / 1000).toFixed(2) + ' s efter att Sam började prata');
+        await new Promise((r) => setTimeout(r, ab2.duration * 1000));
+        borjade = 0; tyst = 0;  // vänta in svaret på avbrottet
+        continue;
+      }
       if (borjade && tyst >= 3000) break;
       if (!borjade && t > 4 * 25) break;
       await new Promise((r) => setTimeout(r, 250));
@@ -79,6 +99,7 @@ const fardig = new Promise((r) => { klar = r; });
 createServer((req, res) => {
   const m = /^\/fraga(\d+)\.wav$/.exec(req.url);
   if (m) { res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(readFileSync(filer[Number(m[1])])); }
+  if (req.url === '/avbryt.wav') { res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(readFileSync(AVBRYT_FIL)); }
   if (req.url === '/logg' && req.method === 'POST') {
     const d = []; req.on('data', (c) => d.push(c)); req.on('end', () => { console.log('  sidan | ' + Buffer.concat(d).toString()); res.end('ok'); });
     return;

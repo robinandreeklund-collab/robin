@@ -449,7 +449,7 @@ import secrets  # noqa: E402
 NYCKEL_FIL = REPO / "brain" / "data" / "app_nyckel.txt"
 PARKOD = f"{secrets.randbelow(10 ** 6):06d}"  # ny vid varje start
 PRIVATA_VAGAR = ("/api/traning", "/api/minne", "/photo.jpg", "/model.json", "/teeth.png", "/api/intervju",
-                 "/api/inspelning", "/api/face", "/api/kamera", "/api/ny_session", "/api/stt")
+                 "/api/inspelning", "/api/face", "/api/kamera", "/api/ny_session", "/api/stt", "/api/avbruten")
 
 
 def app_nyckel() -> str:
@@ -914,6 +914,28 @@ class Handler(BaseHTTPRequestHandler):
                                        if r.headers.get(k)})
             except Exception:
                 return self._send(503, b"", "text/plain")
+        if url.path == "/api/avbruten":  # avbrott i mötet: historiken får bara det som faktiskt hann sägas
+            req = json.loads((body or b"{}").decode("utf-8", "replace"))
+            kan = req.get("kanal")
+            tw, lk = twin_for(vem_i_kanal(req.get("vem"), kan), False, kan)
+            sagt = (req.get("sagt") or "").strip()
+
+            def klipp():  # när hjärnan har skrivit klart (den håller låset) och sparat hela svaret
+                with lk:
+                    rad = tw.con.execute("SELECT id, text, tid FROM samtal WHERE person = ? AND roll = 'assistant' "
+                                         "ORDER BY id DESC LIMIT 1", (tw.listener,)).fetchone()
+                    if not rad:
+                        return
+                    from datetime import datetime as _dt
+                    if (_dt.now() - _dt.fromisoformat(rad["tid"][:19])).total_seconds() > 120:
+                        return
+                    ny = (sagt + " ... [blev avbruten här]").strip() if sagt else "[blev avbruten innan något hann sägas]"
+                    tw.con.execute("UPDATE samtal SET text = ? WHERE id = ?", (ny, rad["id"]))
+                    tw.con.commit()
+                    tw._senast = {**getattr(tw, "_senast", {}), "assistant": ny}
+                    print(f"avbruten: svaret klippt till {len(sagt)} av {len(rad['text'])} tecken", flush=True)
+            threading.Thread(target=klipp, daemon=True).start()
+            return self._send(200, b'{"ok": true}', "application/json")
         if url.path == "/api/kamera":  # mötesroboten: en färsk bild av den man pratar med (för synen), per kanal
             kamera(parse_qs(url.query).get("kanal", [""])[0] or None).update(jpg=body, t=time.time())
             return self._send(200, b"{}", "application/json")
@@ -1052,10 +1074,18 @@ class Handler(BaseHTTPRequestHandler):
         last = last_matning.Last()  # grafikkort, processor och andra processer under svaret (analys_lagg.py)
         paket = []  # per av-paket: när ljudet kom från rösten, ansiktets tid, när det skickades och hur länge det tog
 
+        nerkopplad = {"v": False}  # mottagaren har kopplat ner (avbrott i mötet): sluta räkna röst och ansikte
+
         def emit(obj):
+            if nerkopplad["v"]:
+                raise ConnectionResetError("mottagaren har kopplat ner")
             with lock_out:
-                self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
-                self.wfile.flush()
+                try:
+                    self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                    self.wfile.flush()
+                except OSError:
+                    nerkopplad["v"] = True
+                    raise
 
         # lsid: webbläsarens levande ström (närvaro/lyssnande i ansiktsservern). Svaret fortsätter då i samma ström,
         # utan att ansiktet fryser medan hjärnan tänker och utan klippbyte före och efter.
@@ -1081,6 +1111,8 @@ class Handler(BaseHTTPRequestHandler):
         def voice_worker():  # text -> ljudbitar (strömmande röst)
             vu = urllib.parse.urlparse(TTS_URL)
             while (piece := text_q.get()) is not None:
+                if nerkopplad["v"]:  # avbruten: resten av svaret ska aldrig höras, så det räknas inte heller
+                    continue
                 # Hjärnan skriver klart först (högst RT_HALL_S): när språkmodell, röst och ansikte delade grafikkortet
                 # samtidigt (Windows tidsdelar mellan processerna) gick rösten 0,4x och ansiktet 0,5 s/block, dvs
                 # långsammare än realtid: 27 avbrott på ett svar om 39 s. Ensam skriver modellen ~110 token/s, så ett
@@ -1106,7 +1138,7 @@ class Handler(BaseHTTPRequestHandler):
                 first = True
                 while (hdr := recv_exact(r, 4)) is not None:
                     pcm = recv_exact(r, struct.unpack("<I", hdr)[0])
-                    if pcm is None:
+                    if pcm is None or nerkopplad["v"]:
                         break
                     marks.setdefault("first_audio", time.perf_counter() - t0)
                     pcm_q.put((pcm, piece if first else None))

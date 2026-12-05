@@ -108,10 +108,26 @@ const idleP = idleBilder();
 
 // ---------------- turerna ----------------
 let sid = randomUUID(), skickar = Promise.resolve(), tur = false, klarCb = null;
+// Avbrott (research/som-en-riktig-manniska B1): medan tvillingen pratar går mötesljudet till en egen lyssning.
+// Pratar någon i minst 0,7 s och det inte bara är "mm", "yeah" eller "okay", tystnar han direkt, historiken får bara
+// det som hann sägas, och samma lyssning fortsätter: det personen säger blir nästa fråga.
+let avbrytSid = null, avbrytCtl = null, avbruten = false, sagtNu = '';
+const AVBRYT_TAL_S = 0.5;  // "mm", "yeah", "okay" är kortare än så (och filtreras på text när den finns)
+// Eko: hör han sin egen röst (testsidan, där mötet och roboten är samma sida, eller högtalare i ett rum) ska det aldrig
+// räknas som ett avbrott. I testläget krävs därför igenkänd text som inte liknar det han själv säger; i Meet (som
+// aldrig skickar tillbaka ens egen röst) räcker 0,7 s tal, så att han tystnar fort.
+const ordOf = (t) => t.toLowerCase().replace(/[^a-zåäöüß0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
+function liknarEget(del) {
+  const a = ordOf(del), b = new Set(ordOf(sagtNu));
+  return a.length > 0 && a.filter((w) => b.has(w)).length / a.length >= 0.6;
+}
 lyssnare.push((metod, p) => {
   if (metod === 'Runtime.bindingCalled' && p.name === '__tvillingUt') {
     const m = JSON.parse(p.payload);
-    if (m.typ === 'ljud' && !tur) {
+    if (m.typ === 'ljud' && tur && avbrytSid) {
+      const pcm = Buffer.from(m.b64, 'base64'), s = avbrytSid;
+      skickar = skickar.then(() => avbrottIn(pcm, s)).catch((e) => logg('avbrott:', e.message));
+    } else if (m.typ === 'ljud' && !tur) {
       const pcm = Buffer.from(m.b64, 'base64');
       levLjud.push(till24(pcm));
       if (levLjud.length > 5) levLjud.splice(0, levLjud.length - 5);  // högst ~1 s i väntan
@@ -135,6 +151,34 @@ async function ljudIn(pcm, minSid) {
     sid = randomUUID();
     if (bara_instammer(st.text)) { logg(`hörde "${st.text}" (instämmer, svarar inte)`); return; }
     svara(st.text, st.sprak).catch((e) => { logg('svar:', e.message); slappTur(); });
+  }
+}
+
+async function avbrottIn(pcm, s) {
+  if (!tur || s !== avbrytSid) return;
+  const r = await fetch(`${SERVER}/api/listen?sid=${s}&sr=16000&test=1&sprak=${SPRAK}`, { method: 'POST', body: pcm });
+  const st = await r.json();
+  if (!tur || s !== avbrytSid) return;
+  if (st.state === 'noise') { avbrytSid = randomUUID(); return; }  // bara brus: ny lyssning, han pratar vidare
+  const del = (st.partial || st.text || '').trim();
+  const instammer = del && bara_instammer(del);
+  if (st.state === 'done' && instammer) { logg(`hörde "${del}" medan han pratade (instämmer, fortsätter)`); avbrytSid = randomUUID(); return; }
+  const eko = del && liknarEget(del);
+  if (eko) return;
+  const snabb = !TEST && st.state === 'listening' && st.tal_s >= AVBRYT_TAL_S && !instammer;
+  const medText = st.state === 'listening' && st.tal_s >= AVBRYT_TAL_S && ordOf(del).length >= 2 && !instammer;
+  if (snabb || medText || (st.state === 'done' && del)) {
+    const t0 = Date.now();
+    avbruten = true; avbrytSid = null;
+    try { avbrytCtl.abort(); } catch { /* */ }
+    const r2 = await kor('__tvilling.avbryt()').catch(() => ({ sagt: '' }));
+    await kor('__tvilling.horUnderTal(false)').catch(() => {});
+    logg(`avbruten efter ${Date.now() - t0} ms (${st.tal_s ?? '?'} s tal: "${del}"); hann säga: "${(r2.sagt || '').slice(0, 80)}"`);
+    fetch(`${SERVER}/api/avbruten`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vem: VEM, kanal: 'meet', sagt: r2.sagt || '' }) }).catch(() => {});
+    tur = false; klarCb = null;
+    await kor('__tvilling.lyssna(true)').catch(() => {});
+    if (st.state === 'done' && del) { sid = randomUUID(); svara(del, st.sprak).catch((e) => { logg('svar:', e.message); slappTur(); }); }
+    else sid = s;  // samma lyssning fortsätter: när personen är klar blir det nästa fråga
   }
 }
 
@@ -201,7 +245,9 @@ function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(tr
 
 async function svara(text, sprak = null) {
   tur = true;
+  avbruten = false; avbrytCtl = new AbortController(); avbrytSid = randomUUID(); sagtNu = '';
   await kor('__tvilling.lyssna(false)');
+  await kor('__tvilling.horUnderTal(true)').catch(() => {});
   await kor('__tvilling.nyTur()').catch(() => {});
   logg(`hörde${sprak && sprak !== 'sv' ? ' (' + sprak + ')' : ''}: "${text}"`);
   const t0 = Date.now();
@@ -209,15 +255,18 @@ async function svara(text, sprak = null) {
   const frame = levIgang ? null : await kor('__tvilling.frys()');
   // stillbild av den man pratar med (bara i minnet); hjärnan tittar på den när frågan gäller att se ("ser du mig?")
   const bild = await kor('__tvilling.bild()').catch(() => null);
-  const res = await fetch(`${SERVER}/api/rt`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+  let res;
+  try { res = await fetch(`${SERVER}/api/rt`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: avbrytCtl.signal,
     body: JSON.stringify({ text, vem: VEM, ...(levIgang ? { lsid: LSID } : { frame }), kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}), ...(sprak ? { sprak } : {}) }),
-  });
+  }); } catch (e) { if (avbruten) return; throw e; }
   const las = res.body.getReader(), dek = new TextDecoder();
   let buf = '', forsta = null, svar = '', resume = 0;
   const klar = new Promise((r) => { klarCb = r; });
   for (;;) {
-    const { value, done } = await las.read();
+    let value, done;
+    try { ({ value, done } = await las.read()); } catch (e) { if (avbruten) return; throw e; }
+    if (avbruten) return;
     if (done) break;
     buf += dek.decode(value, { stream: true });
     let i;
@@ -227,7 +276,7 @@ async function svara(text, sprak = null) {
       const ev = JSON.parse(rad);
       if (ev.type === 'av') {
         forsta ??= Date.now() - t0;
-        if (ev.text) svar += (svar ? ' ' : '') + ev.text;
+        if (ev.text) { svar += (svar ? ' ' : '') + ev.text; sagtNu = svar; }
         await kor(`__tvilling.push(${JSON.stringify({ audio: ev.audio, sr: ev.sr, frames: ev.frames, text: ev.text })})`);  // text: textningen
       } else if (ev.type === 'end') resume = ev.resume || 0;
       else if (ev.type === 'tavla') { const pa = await kor(`__tvilling.tavla(${JSON.stringify(ev)})`).catch((e) => logg('tavlan:', e.message)); logg(`tavlan: ${ev.typ || ev.op || ''} ${pa ? 'visas' : 'visas inte'}`); }
@@ -238,6 +287,8 @@ async function svara(text, sprak = null) {
   await kor(`__tvilling.slut(${Number(resume)})`);
   logg(`svarade på ${(forsta ?? 0) / 1000} s: "${svar.slice(0, 160)}"`);
   await Promise.race([klar, vila(120000)]);
+  if (avbruten) return;  // avbrottet har redan tagit över lyssnandet
+  avbrytSid = null; await kor('__tvilling.horUnderTal(false)').catch(() => {});
   slappTur();
 }
 

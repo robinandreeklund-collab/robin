@@ -15,6 +15,8 @@
   const idle = [];              // tomgångsloopen (JPEG-blobbar), reserv tills lyssnarströmmen är igång
   let kö = [];                  // bilder att visa: {t (ljudklockan), blob, bmp, p, idx}
   let talar = false, fryst = false, lyssnar = false, tNext = 0, slutResume = null;
+  let horUnderTal = false;  // avbrott: mötesljudet går till roboten även medan tvillingen pratar
+  const kallor = [];  // ljudkällorna som är schemalagda för talet (stoppas vid avbrott)
   let lev = false, tLev = 0, talSlut = null;  // levande ström: allt i en tidslinje som slutar vid tLev
   let idleNasta = 0, idleT = 0, visadIdx = 0, cur = null;
   const pcs = [];
@@ -46,7 +48,7 @@
     sp.onaudioprocess = (e) => {
       const x = e.inputBuffer.getChannelData(0);
       for (let i = 0; i < x.length; i += 16) nivaMax = Math.max(nivaMax, Math.abs(x[i]));
-      if (!lyssnar || talar) return;
+      if (!(lyssnar && !talar) && !horUnderTal) return;
       const n = Math.floor(x.length / 3), y = new Int16Array(n);
       for (let i = 0; i < n; i++) { const v = (x[3 * i] + x[3 * i + 1] + x[3 * i + 2]) / 3; y[i] = Math.max(-32768, Math.min(32767, v * 32767)); }
       pcm16.push(y); pcmLen += n;
@@ -79,7 +81,7 @@
     const Ny = function (...a) {
       const pc = new RPC(...a);
       pcs.push(pc);
-      pc.addEventListener('track', (e) => { if (e.track && e.track.kind === 'audio') koppla(e.track); });
+      pc.addEventListener('track', (e) => { if (e.track && e.track.kind === 'audio' && !pc.__ejTappa) koppla(e.track); });
       return pc;
     };
     Ny.prototype = RPC.prototype; Object.setPrototypeOf(Ny, RPC);
@@ -106,7 +108,7 @@
   };
   setInterval(() => {
     for (const p of pcs) {
-      if (p.connectionState === 'closed') continue;
+      if (p.connectionState === 'closed' || p.__ejTappa) continue;  // testsidans egen mottagare av tvillingens röst
       for (const r of p.getReceivers()) if (r.track && r.track.kind === 'audio') koppla(r.track);
     }
   }, 2000);
@@ -292,6 +294,22 @@
     idle(lista) { for (const b of lista) idle.push(blob(b)); return idle.length; },
     forskjut(ms) { FORSKJUT_S = Math.max(0, Math.min(1, Number(ms) / 1000)); return Math.round(FORSKJUT_S * 1000); },
     lyssna(p) { lyssnar = !!p; pcm16 = []; pcmLen = 0; },
+    horUnderTal(p) { horUnderTal = !!p; if (!p) { pcm16 = []; pcmLen = 0; } },
+    // Avbrott: tystna direkt (det schemalagda ljudet och bilderna framåt bort) och säg vad som hann höras: fraserna
+    // som hade börjat spelas, så att hjärnans historik bara får det som faktiskt sades.
+    avbryt() {
+      if (!actx) return { sagt: '' };
+      const now = actx.currentTime, sagt = [];
+      for (const k of kallor) {
+        if (k.start <= now) { if (k.text) sagt.push(k.text); }
+        try { if (k.slut > now) k.src.stop(); } catch (e) { /* redan stoppad */ }
+      }
+      kallor.length = 0;
+      kö = kö.filter((f) => f.t <= now);
+      texter.length = 0; ljudSlut = now;
+      talar = false; talSlut = null; tLev = Math.max(now, Math.min(tLev, now + 0.05)); tNext = now;
+      return { sagt: sagt.join(' ') };
+    },
     idx() { return visadIdx; },
     ahead() { if (!actx) return 0; const now = actx.currentTime; return Math.max(0, (lev ? tLev : idleT) - now); },
     pushLev(lista) {  // lyssnarströmmens bilder (tysta), i tur och ordning efter det som redan ligger i tidslinjen
@@ -318,6 +336,8 @@
         dur = n / (ev.sr || 24000);
         const start = Math.max(now + 0.01, bildStart - FORSKJUT_S);
         const src = actx.createBufferSource(); src.buffer = buf; src.connect(dest); src.start(start);
+        kallor.push({ src, start, slut: start + dur, text: ev.text || '' });
+        while (kallor.length > 200) kallor.shift();
         if (ev.text) texter.push({ t: start, text: ev.text });
         ljudSlut = Math.max(ljudSlut, start + dur);
         while (texter.length > 40) texter.shift();

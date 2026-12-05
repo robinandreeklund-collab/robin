@@ -289,6 +289,7 @@ class Session:
             return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
                     "asr_ljud_s": getattr(self, "asr_ljud_s", None)}
         return {**base, "state": "listening", "tystnad_ms": int(trailing_ms), "behover_ms": need, "tackt": covered,
+                "tal_s": round(sum(s["end"] - s["start"] for s in self.speech) / SR_ASR, 2),  # avbrott: hur mycket tal
                 "sprak": getattr(self, "lang", None) or "sv"}
 
     def kandidat(self, partial: str) -> str:
