@@ -1,0 +1,4 @@
+# Bara de tekniska frågorna ur snabbdemon (generalrepetition efter rättelserna 2026-12-06)
+en|Walk me through how you hear me, think, and answer, in about thirty seconds.
+en|What's the hardest part of keeping your lips in sync with your voice?
+en|Tell me a short funny story about a bug you hit while building this.

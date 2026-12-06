@@ -1262,7 +1262,10 @@ class Handler(BaseHTTPRequestHandler):
                        **({"text": text_pend} if text_pend else {})}
                 rad = json.dumps(pkt, ensure_ascii=False)
                 t_ut = time.perf_counter() - t0
-                emit(pkt)
+                try:
+                    emit(pkt)
+                except OSError:  # avbruten eller nerkopplad: inget mer att skicka (förut en traceback per avbrott)
+                    return
                 paket.append({"in": round(t_in, 3), "face_ms": round((t_face - t_in) * 1000), "ut": round(t_ut, 3),
                               "skick_ms": round((time.perf_counter() - t0 - t_ut) * 1000), "ljud_s": round(len(audio) / 48000, 3),
                               "bilder": len(frames), "kB": len(rad) // 1024})

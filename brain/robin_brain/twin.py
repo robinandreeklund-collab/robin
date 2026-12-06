@@ -438,6 +438,8 @@ SKRATT_NEJ = re.compile(r"\b(nervous|nervös|aufgeregt|nerv\w*|sad|ledsen|trauri
 # utrop i början av ett svar som redan har fått en förinspelad reaktion (server.py, valj_kvitto)
 KVITTO_ORD = re.compile(r"^\s*((hmm+|hm+|mm+|mhm|right|okay|ok|yeah|yes|ah|oh|ooh|well|ja+|okej|oj|also|alltså|nja|tja)"
                         r"\b[\s,.!…]*)+", re.I)
+# Efter reaktionen fortsatte modellen ibland som på samma mening: "Right. and my system waits ..." (2026-12-06)
+BINDEORD_START = re.compile(r"^\s*(and|so|but|because|och|så|men|eftersom|för att|und|aber|weil)\b[\s,]*", re.I)
 _PERSONNAMN = {"t": 0.0, "re": None}
 
 
@@ -1291,8 +1293,9 @@ class Twin:
                 ctx = ctx.replace("</bakgrund>", SPRAK_LEDTRAD[self._sprak_nu][0] + "\n</bakgrund>")
             user = ctx + text + ("\n\n" + SPRAK_LEDTRAD[self._sprak_nu][1] if self._sprak_nu in SPRAK_LEDTRAD else "")
         if redan_sagt:  # den förinspelade reaktionen (server.py, valj_kvitto) har redan hörts
-            rad = (f"\n\n(Du har redan sagt \"{redan_sagt}\" högt som början på svaret. Fortsätt direkt med själva svaret, "
-                   "och börja inte med ett nytt utrop som Hmm, Yeah, Okay eller Ja.)")
+            rad = (f"\n\n(Du har redan sagt \"{redan_sagt}\" högt som början på svaret. Börja med en hel ny mening "
+                   "som går rakt på själva svaret, inte med ett nytt utrop som Hmm, Yeah, Okay eller Ja och inte med "
+                   "and, so eller och.)")
             if isinstance(user, list):
                 user[0]["text"] += rad
             else:
@@ -1373,7 +1376,7 @@ class Twin:
                     if not answer and SKRATT_START.match(ok):
                         self._skratt_svar = getattr(self, "_svar_nr", 0)
                     if redan_sagt and not answer:  # reaktionen hördes redan: inget nytt "Hmm," eller "Okay," först
-                        ok = KVITTO_ORD.sub("", ok).lstrip()
+                        ok = BINDEORD_START.sub("", KVITTO_ORD.sub("", ok)).lstrip()
                         if not ok:
                             continue
                         ok = ok[:1].upper() + ok[1:]

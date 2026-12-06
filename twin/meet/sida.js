@@ -368,7 +368,14 @@
       c.getContext('2d').drawImage(basta, 0, 0, c.width, c.height);
       return c.toDataURL('image/jpeg', 0.8).split(',')[1];
     },
-    nyTur() { tavla.pa = false; tavla.img = null; chip = null; },  // ny fråga: tavlan och skillen bort tills svaret har egna
+    nyTur() {
+      tavla.pa = false; tavla.img = null; chip = null;
+      // Källorna från förra svaret räknades förut med i "hann säga" vid ett avbrott (hela förra svaret, och servern
+      // klippte då historiken fel: "klippt till 440 av 125 tecken", 2026-12-06). Bara det som fortfarande spelas
+      // behålls, utan text, så att ett avbrott ändå kan tysta det.
+      const now = actx ? actx.currentTime : 0;
+      for (let i = kallor.length - 1; i >= 0; i--) { if (kallor[i].slut <= now) kallor.splice(i, 1); else kallor[i].text = ''; }
+    },  // ny fråga: tavlan och skillen bort tills svaret har egna
     tavla(ev) { tavlaIn(ev); return tavla.pa; },
     skill(ev) { const namn = SKILLNAMN[ev.slug] || ev.titel; if (!chip || chip.namn !== namn) chip = { namn, t0: performance.now() }; },
     bildUt() { return canvas ? canvas.toDataURL('image/jpeg', 0.85).split(',')[1] : null; },  // test: det mötet ser

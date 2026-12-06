@@ -60,12 +60,13 @@ def uppdatera(con, text: str, skill_humor: str | None) -> float:
 
 def beskrivning(con) -> str:
     e, g = energi(), hamta(con)
-    # "lite trött" lästes som "trött på dig" (2026-12-06): energin beskrivs som sömnighet, skild från humöret
-    pigg = "pigg" if e > 0.7 else "lite sömnig (det är sent)" if e < 0.4 else "lugn"
+    # Tröttheten sades högt i nästan varje svar, även efter "säg det inte rakt ut" (Meet-demon 2026-12-06 kl. 01:
+    # "just a bit tired" två gånger av sex). Ordet trött/sömnig står därför inte alls här längre: sent på kvällen blir
+    # det bara ett kortare och lugnare tempo, och rösten blir lugnare (humor_for_rost).
+    tempo = "lite kortare och lugnare än vanligt" if e < 0.4 else "lugnt" if e <= 0.7 else "med energi"
     lynne = "på riktigt bra humör" if g > 0.75 else "stilla och omtänksam" if g < 0.4 else "på bra humör"
-    # Tröttheten sades rakt ut i nästan varje svar ("jag är lite trött", 2026-12-06): bara i tonen, aldrig sagt
-    return (f"Din energi: {pigg}. Ditt humör: {lynne}. Låt det bara märkas i tonen och tempot; säg det inte rakt ut om "
-            "ingen frågar hur du mår. Anpassa dig alltid efter den du pratar med (är någon ledsen är du varm och lugn).\n")
+    return (f"Ditt humör: {lynne}. Svara {tempo}. Prata inte om hur du mår om ingen frågar. Anpassa dig alltid efter den "
+            "du pratar med (är någon ledsen är du varm och lugn).\n")
 
 
 def humor_for_rost(con) -> str:

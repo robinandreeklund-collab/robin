@@ -1,0 +1,7 @@
+# Snabbdemo 2026-12-06: läppsynken (110 ms) i riktiga Meet, korta och långa svar
+en|Hi Robin! Nice to meet you. How are you doing today?
+en|Walk me through how you hear me, think, and answer, in about thirty seconds.
+sv|Hej Robin! Vad är det roligaste med att vara en digital tvilling?
+en|What's the hardest part of keeping your lips in sync with your voice?
+en|Tell me a short funny story about a bug you hit while building this.
+en|Thanks Robin, that was great. Any last words for the people watching?

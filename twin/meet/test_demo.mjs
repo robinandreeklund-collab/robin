@@ -2,7 +2,7 @@
 // frågor (fragor.txt, inlästa av intervjuare.mjs --bara-ljud) en i taget i "mötet", väntar ut tvillingens svar och
 // spelar in det mötet får från tvillingen (kameran med tavla, skill och textning, och rösten). Webm i %TEMP%.
 //
-//   node twin/meet/test_demo.mjs [--fran 1] [--till 7]
+//   node twin/meet/test_demo.mjs [--fran 1] [--till 7] [--fragor twin/meet/fragor_snabb.txt]
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
@@ -14,7 +14,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const flagga = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const PORT = 8783, UT = mkdtempSync(join(tmpdir(), 'meet_demo_test_'));
-const lista = spawnSync(process.execPath, [join(HERE, 'intervjuare.mjs'), '--bara-ljud'], { encoding: 'utf8' }).stdout
+const lista = spawnSync(process.execPath, [join(HERE, 'intervjuare.mjs'), '--bara-ljud', ...(flagga('fragor') ? ['--fragor', flagga('fragor')] : [])], { encoding: 'utf8' }).stdout
   .split(/\r?\n/).filter((r) => r.includes('\t')).map((r) => r.split('\t')[1]);
 const fran = Number(flagga('fran', '1')), till = Number(flagga('till', String(lista.length)));
 const filer = lista.slice(fran - 1, till);
