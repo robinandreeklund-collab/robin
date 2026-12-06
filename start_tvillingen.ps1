@@ -16,10 +16,12 @@ $TJANSTER = @(
        Arg = @('-u', 'brain\reranker_server.py');  Env = @{ HF_HUB_OFFLINE = '1'; RERANKER_ENHET = 'cpu' };  Match = 'reranker_server.py' },
     @{ Namn = 'Igenkänning (ansikte/röst)'; Port = 8792; Mapp = "$ROT\twin\voice";        Py = '.venv\Scripts\python.exe';
        Arg = @('-u', 'voice_server.py', '--bara-igenkanning'); Env = @{ HF_HUB_DISABLE_SYMLINKS_WARNING = '1' }; Match = 'voice_server.py' },
-    @{ Namn = 'Rösten (VoxCPM)';        Port = 8797; Mapp = "$ROT\twin\voice";             Py = 'prov_modeller\.venv_voxcpm\Scripts\python.exe';
-       Arg = @('-u', 'voice_server_vox.py');       Env = @{ HF_HUB_DISABLE_SYMLINKS_WARNING = '1' }; Match = 'voice_server_vox.py' },
-    @{ Namn = 'Ansiktet (Avatar Forcing)'; Port = 8794; Mapp = "$ROT\twin\avatarforcing"; Py = '.venv\Scripts\python.exe';
-       Arg = @('-u', 'af_server.py', '--minne', '7'); Env = @{ PYTORCH_CUDA_ALLOC_CONF = 'expandable_segments:True' }; Match = 'af_server.py' },
+    # Röst och ansikte i en och samma process (twin/gpu/tvilling_gpu.py, research/stacken-under-huven-2026-12-06.md):
+    # Windows tidsdelar grafikkortet mellan processer, i en process körs de samtidigt. Samma portar som förut (8797, 8794).
+    @{ Namn = 'Röst och ansikte (en process)'; Port = 8794; Mapp = "$ROT\twin\gpu";    Py = '.venv\Scripts\python.exe';
+       Arg = @('-u', 'tvilling_gpu.py', '--minne', '12');
+       Env = @{ HF_HUB_OFFLINE = '1'; HF_HUB_DISABLE_SYMLINKS_WARNING = '1'; PYTORCH_CUDA_ALLOC_CONF = 'expandable_segments:True' };
+       Match = 'tvilling_gpu.py|voice_server_vox.py|af_server.py' },
     @{ Namn = 'Appen';                  Port = 8790; Mapp = "$ROT\twin\app";               Py = '..\..\brain\.venv\Scripts\python.exe';
        Arg = @('-u', 'server.py');
        Env = @{ TWIN_FACE_URL = 'http://127.0.0.1:8794'; TWIN_TTS_URL = 'http://127.0.0.1:8797'; TWIN_HOST = '0.0.0.0' }; Match = '(?<![\w])server\.py' }
@@ -92,7 +94,7 @@ foreach ($t in $TJANSTER) {
     Start-Process $py -WorkingDirectory $t.Mapp -WindowStyle Hidden -ArgumentList $t.Arg `
         -RedirectStandardOutput "$LOGG\$fil.log" -RedirectStandardError "$LOGG\$fil.err.log"
     foreach ($k in $spara.Keys) { [Environment]::SetEnvironmentVariable($k, $spara[$k]) }
-    if (-not (Wait-Port $t.Port 180)) { Write-Host "$($t.Namn) svarar inte efter 3 minuter: se $LOGG\$fil.err.log" -ForegroundColor Red }
+    if (-not (Wait-Port $t.Port 420)) { Write-Host "$($t.Namn) svarar inte efter 7 minuter: se $LOGG\$fil.err.log" -ForegroundColor Red }
 }
 
 Show-Status

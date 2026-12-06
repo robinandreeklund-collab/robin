@@ -46,7 +46,11 @@ def ref_for(humor: str) -> str:
 _PROMPT: dict = {}  # (referens, utskrift, humörklipp) -> VoxCPM:s promptcache
 
 
-def _strom(text: str, kw: dict):
+STEG = int(__import__('os').environ.get('VOX_STEG', '10'))  # brussteg per ljudbit (LocDiT)
+CFG = float(__import__('os').environ.get('VOX_CFG', '2.0'))
+
+
+def _strom(text: str, kw: dict, steg: int | None = None, cfg: float | None = None):
     """VoxCPM:s strömning med promptcachen byggd en gång per röst och humör. generate_streaming byggde om den vid
     varje fras: läste och kodade om referensklippet (17,6 s) och humörklippet genom ljudkodaren innan första ljudet."""
     import re as _re
@@ -58,11 +62,11 @@ def _strom(text: str, kw: dict):
                                                              prompt_wav_path=kw.get("prompt_wav_path"),
                                                              reference_wav_path=kw.get("reference_wav_path"))
         gen = M.tts_model._generate_with_prompt_cache(target_text=text, prompt_cache=_PROMPT.get(nyckel) if kw else None,
-                                                      min_len=2, max_len=4096, inference_timesteps=10, cfg_value=2.0,
+                                                      min_len=2, max_len=4096, inference_timesteps=steg or STEG, cfg_value=cfg or CFG,
                                                       retry_badcase=False, streaming=True)
     except Exception as e:  # noqa: BLE001 - som förut om något i den interna vägen har ändrats
         print("röst: promptcachen gick inte, kör utan:", e, flush=True)
-        yield from M.generate_streaming(text=text, cfg_value=2.0, inference_timesteps=10, **kw)
+        yield from M.generate_streaming(text=text, cfg_value=cfg or CFG, inference_timesteps=steg or STEG, **kw)
         return
     try:
         for wav, _, _ in gen:
@@ -71,7 +75,7 @@ def _strom(text: str, kw: dict):
         gen.close()
 
 
-def tala(text: str, humor: str = "neutral", roll: str = "robin"):
+def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | None = None, cfg: float | None = None):
     """Ger ljudbitar (float32, 24 kHz) medan de genereras. roll: "robin" (hans klonade röst) eller en annan röst
     med ett eget referensklipp i ljud/roller/<roll>.wav (+ .txt); finns inget klipp används modellens egen röst."""
     text = text.strip()
@@ -85,7 +89,7 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin"):
         kw = dict(reference_wav_path=str(rf)) if rf.exists() else {}
     with LOCK, torch.no_grad():
         borjat = False
-        for c in _strom(text, kw):
+        for c in _strom(text, kw, steg, cfg):
             w = np.asarray(c, np.float32).squeeze()
             w = resample_poly(w, SR_UT, sr).astype(np.float32) if sr != SR_UT else w
             if not borjat:  # modellen börjar ibland med upp till 1,2 s helt tyst ljud: hoppa över det (60 ms kvar)
@@ -115,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         humor = parse_qs(u.query).get("humor", ["neutral"])[0]
         roll = parse_qs(u.query).get("roll", ["robin"])[0]
+        steg = int(parse_qs(u.query)["steg"][0]) if "steg" in parse_qs(u.query) else None  # prov: mat_rost.py
+        cfg = float(parse_qs(u.query)["cfg"][0]) if "cfg" in parse_qs(u.query) else None
         if u.path == "/reload_humor":  # klippen läses vid varje anrop, inget att ladda om
             return self._json(b'{"ok": true}')
         if u.path not in ("/say_stream", "/say"):
@@ -127,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.end_headers()
-            for w in tala(text, humor, roll):
+            for w in tala(text, humor, roll, steg, cfg):
                 forsta = forsta or time.perf_counter() - t0
                 ljud_s += len(w) / SR_UT
                 pcm = (np.clip(w, -1, 1) * 32767).astype("<i2").tobytes()
@@ -137,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     break
         else:
-            delar = list(tala(text, humor, roll))
+            delar = list(tala(text, humor, roll, steg, cfg))
             forsta = time.perf_counter() - t0
             w = np.concatenate(delar) if delar else np.zeros(1, np.float32)
             ljud_s = len(w) / SR_UT
