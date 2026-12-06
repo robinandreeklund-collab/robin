@@ -5,7 +5,9 @@ Per klipp (MediaPipe FaceLandmarker på varje bildruta):
   fördröjn. vid bästa korrelationen, i ms (positiv = munnen kommer efter ljudet).
   identitet SFace-likhet (cosinus) mot bilder ur originalvideon; >0,6 brukar räknas som samma person.
   skärpa    Laplace-varians i munnen (normaliserad storlek), i procent av originalets.
-  tänder    ljus och detalj i öppen mun (95:e percentilen av ljusstyrkan innanför läpparna), i procent av originalets.
+  tänder    ljus och detalj i öppen mun (95:e percentilen av ljusstyrkan innanför läpparna) delat med kindernas
+            ljusstyrka i samma bild, i procent av originalets. Utan kinderna mätte det mest belysningen: ansiktet ur
+            källfotot är ~24 % ljusare än originalvideon (2026-12-06).
   darr      hur mycket stabila ansiktspunkter skakar mellan bildrutor (andra differensen), i procent av originalets;
             lägre = lugnare.
 
@@ -69,7 +71,10 @@ def analyse(video: str, sface, refs=None, max_frames=None):
             cv2.fillPoly(mask, [p[INNER].astype(np.int32)], 255)
             lum = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)[mask > 0]
             if lum.size > 30:
-                teeth.append(np.percentile(lum, 95))
+                g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
+                kind = np.concatenate([g[max(0, int(y) - 6):int(y) + 6, max(0, int(x) - 6):int(x) + 6].ravel()
+                                       for x, y in p[[50, 280, 101, 330]]])
+                teeth.append(np.percentile(lum, 95) / max(1.0, float(np.median(kind))))
         if i % 10 == 0:
             five = np.array([p[list(ix)].mean(0) for ix in FIVE], np.float32)
             face_box = np.array([*p.min(0), *(p.max(0) - p.min(0)), *five.ravel(), 1.0], np.float32)
