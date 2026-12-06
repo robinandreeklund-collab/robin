@@ -30,6 +30,8 @@ MAX_LEN = 320  # minnena är korta (högst ~400 tecken); kort längd håller VRA
 # hjärna och röst blev 2-3 gånger långsammare i Meet-repetitionen. start_tvillingen.ps1 kör därför rerankern på CPU
 # (offentligt hämtas inga minnen alls; hemma kostar det ~150 ms). CUDA_VISIBLE_DEVICES='' i skriptet gjorde inget:
 # PowerShell tar bort en variabel som sätts till tom sträng.
+# Tillbaka på GPU (2026-12-06): med llama-server i stället för LM Studio finns plats (30,1 av 32,6 GB, inget i delat
+# minne). 10 kandidater 9 ms och frågans inbäddning 10 ms; röst, ansikte och hjärna som förut (mat_gpu alla3).
 DEV = os.environ.get("RERANKER_ENHET", "cuda")
 if DEV == "cuda" and not torch.cuda.is_available():
     DEV = "cpu"

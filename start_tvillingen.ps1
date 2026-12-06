@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force $LOGG | Out-Null
 # namn, port, mapp, python, argument, miljö, matchning för -Stoppa
 $TJANSTER = @(
     @{ Namn = 'Reranker (minnet)';      Port = 8799; Mapp = $ROT;                          Py = 'twin\voice\.venv\Scripts\python.exe';
-       Arg = @('-u', 'brain\reranker_server.py');  Env = @{ HF_HUB_OFFLINE = '1'; RERANKER_ENHET = 'cpu' };  Match = 'reranker_server.py' },
+       Arg = @('-u', 'brain\reranker_server.py');  Env = @{ HF_HUB_OFFLINE = '1'; RERANKER_ENHET = 'cuda' };  Match = 'reranker_server.py' },
     @{ Namn = 'Igenkänning (ansikte/röst)'; Port = 8792; Mapp = "$ROT\twin\voice";        Py = '.venv\Scripts\python.exe';
        Arg = @('-u', 'voice_server.py', '--bara-igenkanning'); Env = @{ HF_HUB_DISABLE_SYMLINKS_WARNING = '1' }; Match = 'voice_server.py' },
     # Röst och ansikte i en och samma process (twin/gpu/tvilling_gpu.py, research/stacken-under-huven-2026-12-06.md):
