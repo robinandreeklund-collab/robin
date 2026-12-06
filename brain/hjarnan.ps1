@@ -20,7 +20,12 @@ if (-not (Test-Path $LLAMA)) { Write-Host "Hittar inte $LLAMA" -ForegroundColor 
 
 # LM Studio får inte ligga kvar med modellen (dubbelt grafikminne) eller på porten
 $lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
-if (Test-Path $lms) { & $lms unload --all 2>$null | Out-Null; & $lms server stop 2>$null | Out-Null }
+# (lms skriver t.ex. "No models to unload." på stderr, och med Stop avbröt PowerShell 5 hela skriptet på det)
+if (Test-Path $lms) {
+    $ErrorActionPreference = 'Continue'
+    & $lms unload --all 2>&1 | Out-Null; & $lms server stop 2>&1 | Out-Null
+    $ErrorActionPreference = 'Stop'
+}
 
 # -c 24576 -np 2: två platser om 12288 (samtalet och bakgrund/spekulativ start), som i LM Studio.
 # --cache-reuse 256: återanvänd cachen även när en bit mitt i prompten ändrats (KV-förskjutning).

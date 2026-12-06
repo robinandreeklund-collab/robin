@@ -78,6 +78,7 @@ def main():
     with torch.cuda.stream(torch.cuda.current_stream() if a.utan_strommar else s_rost):
         vs.M = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=True, device="cuda")
         vs.kort_cache(vs.M)
+        vs.las_lora(vs.M)
     for h in ["neutral", "glad"]:
         for _ in vs.tala("Hej, nu är jag igång och redo att prata.", h):
             pass

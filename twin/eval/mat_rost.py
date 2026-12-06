@@ -35,10 +35,11 @@ MENINGAR = [
 ]
 
 
-def say(text, steg, cfg):
+def say(text, steg, cfg, lora=None):
     c = http.client.HTTPConnection("127.0.0.1", 8797, timeout=120)
     t0 = time.perf_counter()
-    c.request("POST", f"/say_stream?humor=neutral&steg={steg}&cfg={cfg}", text.encode("utf-8"))
+    c.request("POST", f"/say_stream?humor=neutral&steg={steg}&cfg={cfg}" + ("" if lora is None else f"&lora={lora}"),
+              text.encode("utf-8"))
     r = c.getresponse()
     forsta, delar = None, []
     while len(h := r.read(4)) == 4:
@@ -70,22 +71,27 @@ def main():
     ap.add_argument("--steg", default="10,8,6,5,4")
     ap.add_argument("--cfg", default="2.0")
     ap.add_argument("--varv", type=int, default=2, help="varv per mening för fartens median")
+    ap.add_argument("--lora", default="", help="t.ex. 0,1: jämför basrösten och röst-LoRA:n (servern växlar)")
     a = ap.parse_args()
     UT.mkdir(parents=True, exist_ok=True)
     say("Warm up, please.", 10, 2.0)
     prov = []
-    for cfg in [float(x) for x in a.cfg.split(",")]:
-        for steg in [int(x) for x in a.steg.split(",")]:
-            for i, (sprak, text) in enumerate(MENINGAR):
-                fart = []
-                for v in range(a.varv):
-                    w, f, rtf = say(text, steg, cfg)
-                    fart.append((f, rtf))
-                fil = UT / f"s{steg}_c{cfg}_{i}.wav"
-                sf.write(fil, w, SR)
-                prov.append({"steg": steg, "cfg": cfg, "i": i, "sprak": sprak, "text": text, "fil": str(fil),
-                             "forsta": float(np.median([x[0] for x in fart])), "rtf": float(np.median([x[1] for x in fart]))})
-            print(f"steg {steg} cfg {cfg}: genererat", flush=True)
+    loror = [int(x) for x in a.lora.split(",")] if a.lora else [None]
+    for lora in loror:
+        for cfg in [float(x) for x in a.cfg.split(",")]:
+            for steg in [int(x) for x in a.steg.split(",")]:
+                say("Warm up, please.", steg, cfg, lora)
+                for i, (sprak, text) in enumerate(MENINGAR):
+                    fart = []
+                    for v in range(a.varv):
+                        w, f, rtf = say(text, steg, cfg, lora)
+                        fart.append((f, rtf))
+                    fil = UT / f"s{steg}_c{cfg}{'' if lora is None else f'_lora{lora}'}_{i}.wav"
+                    sf.write(fil, w, SR)
+                    prov.append({"steg": steg, "cfg": cfg, "lora": lora, "i": i, "sprak": sprak, "text": text,
+                                 "fil": str(fil), "forsta": float(np.median([x[0] for x in fart])),
+                                 "rtf": float(np.median([x[1] for x in fart]))})
+                print(f"lora {lora} steg {steg} cfg {cfg}: genererat", flush=True)
 
     # bedömning (efter genereringen, så att den inte stör farten)
     import librosa
@@ -109,12 +115,16 @@ def main():
         segs, _ = asr.transcribe(w16, language=p["sprak"], beam_size=1)
         p["utskrift"] = " ".join(s.text for s in segs).strip()
         p["wer"] = wer(p["text"], p["utskrift"])
-    print(f"\n{'steg':>4} {'cfg':>4} {'första':>7} {'RTF':>5} {'likhet':>7} {'WER':>5}")
-    for cfg in sorted({p["cfg"] for p in prov}):
-        for steg in [int(x) for x in a.steg.split(",")]:
-            g = [p for p in prov if p["steg"] == steg and p["cfg"] == cfg]
-            print(f"{steg:>4} {cfg:>4} {np.median([p['forsta'] for p in g]):>7.3f} {np.median([p['rtf'] for p in g]):>5.3f} "
-                  f"{np.mean([p['likhet'] for p in g]):>7.4f} {np.mean([p['wer'] for p in g]):>5.3f}")
+    print(f"\n{'lora':>4} {'steg':>4} {'cfg':>4} {'första':>7} {'RTF':>5} {'likhet':>7} {'sv-lik':>7} {'WER':>5} {'sv-WER':>6}")
+    for lora in loror:
+        for cfg in sorted({p["cfg"] for p in prov}):
+            for steg in [int(x) for x in a.steg.split(",")]:
+                g = [p for p in prov if p["steg"] == steg and p["cfg"] == cfg and p["lora"] == lora]
+                sv = [p for p in g if p["sprak"] == "sv"]
+                print(f"{str(lora):>4} {steg:>4} {cfg:>4} {np.median([p['forsta'] for p in g]):>7.3f} "
+                      f"{np.median([p['rtf'] for p in g]):>5.3f} {np.mean([p['likhet'] for p in g]):>7.4f} "
+                      f"{np.mean([p['likhet'] for p in sv]):>7.4f} {np.mean([p['wer'] for p in g]):>5.3f} "
+                      f"{np.mean([p['wer'] for p in sv]):>6.3f}")
     (UT / "resultat.json").write_text(json.dumps(prov, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

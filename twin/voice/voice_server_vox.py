@@ -56,6 +56,51 @@ def kort_cache(m):
     tm.residual_lm.setup_cache(1, KV_LANGD, tm.device, dt)
 
 
+# Röst-LoRA tränad på Robins egna inspelningar (twin/voice/lora/trana.py; vikterna i twin/private/, aldrig i git).
+# Den slås ihop med basvikterna (W += B·A·alpha/r) i stället för att köras som extra lager: ingen extra räkning per
+# steg, och det fungerar efter torch.compile eftersom vikterna ändras på plats. VOX_LORA=av stänger av den.
+LORA_DIR = Path(__import__("os").environ.get("VOX_LORA", str(HERE.parent / "private" / "voice_lora" / "lora")))
+_LORA: list = []  # (vikt, basvikt på CPU, sammanslagen vikt på CPU)
+LORA_PA = False
+
+
+def las_lora(m) -> bool:
+    global LORA_PA
+    fil = LORA_DIR / "lora_weights.safetensors"
+    if not fil.exists():
+        return False
+    import json
+    from safetensors.torch import load_file
+    c = json.loads((LORA_DIR / "lora_config.json").read_text(encoding="utf-8"))
+    skala = c["alpha"] / c["r"]
+    sd = load_file(str(fil))
+    vikter = {n.replace("_orig_mod.", ""): p for n, p in m.tts_model.named_parameters()}
+    with torch.no_grad():
+        for k in sd:
+            if not k.endswith(".lora_A"):
+                continue
+            bas = k[: -len("lora_A")]
+            w = vikter[bas + "weight"]
+            orig = w.data.float().cpu()
+            ny = (orig + (sd[bas + "lora_B"].float() @ sd[k].float()) * skala).to(w.dtype)
+            _LORA.append((w, orig.to(w.dtype).pin_memory(), ny.pin_memory()))
+    satt_lora(True)
+    print(f"röst-LoRA: {len(_LORA)} lager sammanslagna från {LORA_DIR}", flush=True)
+    return True
+
+
+def satt_lora(pa: bool):
+    """Byter mellan basrösten och LoRA-rösten (bara för jämförelser, mat_rost.py --lora)."""
+    global LORA_PA
+    if not _LORA or pa == LORA_PA:
+        return
+    with torch.no_grad():
+        for w, orig, ny in _LORA:
+            w.data.copy_(ny if pa else orig, non_blocking=True)
+    torch.cuda.synchronize()
+    LORA_PA = pa
+
+
 _PROMPT: dict = {}  # (referens, utskrift, humörklipp) -> VoxCPM:s promptcache
 
 
@@ -101,18 +146,45 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | Non
         rf = HERE / "ljud" / "roller" / f"{roll}.wav"
         kw = dict(reference_wav_path=str(rf)) if rf.exists() else {}
     with LOCK, torch.no_grad():
-        borjat = False
+        borjat, vant = False, np.zeros(0, np.float32)
         for c in _strom(text, kw, steg, cfg):
             w = np.asarray(c, np.float32).squeeze()
             w = resample_poly(w, SR_UT, sr).astype(np.float32) if sr != SR_UT else w
-            if not borjat:  # modellen börjar ibland med upp till 1,2 s helt tyst ljud: hoppa över det (60 ms kvar)
-                nz = np.flatnonzero(np.abs(w) > 0.003)
-                if not len(nz):
+            if not borjat:  # tyst eller brusigt ljud före talet hoppas över (60 ms kvar)
+                t = _tal_index(w)
+                if not len(t):
                     continue
-                w = w[max(0, nz[0] - int(0.06 * SR_UT)):]
+                w = w[max(0, t[0] - int(0.06 * SR_UT)):]
                 borjat = True
-            yield w
+            # Tystnad efter talet hålls tillbaka (högst SLUT_VANT s, så att uppspelningen aldrig svälter) tills nytt
+            # tal kommer; tar frasen slut skickas bara SLUT_KVAR s av den. Fraserna genereras var för sig, och utan
+            # detta lade röst-LoRA:n (tränad på klipp med marginaler) upp till 0,6 s tystnad i varje skarv.
+            t = _tal_index(w)
+            if len(t):
+                ut, vant = np.concatenate([vant, w[: t[-1]]]), w[t[-1]:]
+            else:
+                ut, vant = np.zeros(0, np.float32), np.concatenate([vant, w])
+            if len(vant) > SLUT_VANT * SR_UT:
+                ut, vant = np.concatenate([ut, vant[: -int(SLUT_VANT * SR_UT)]]), vant[-int(SLUT_VANT * SR_UT):]
+            if len(ut):
+                yield ut
+        if borjat and len(vant):
+            yield vant[: int(SLUT_KVAR * SR_UT)]
         torch.cuda.empty_cache()  # kortet delas med hjärnan, ansiktet och hörseln
+
+
+SLUT_VANT, SLUT_KVAR = 0.4, 0.12
+
+
+def _tal_index(w: np.ndarray, troskel: float = 0.02) -> np.ndarray:
+    """Sampelpositioner (slutet av varje 10 ms-ruta) där ljudnivån (RMS) är tal. Brus och andning före talet ligger
+    under 0,02; LoRA-rösten kunde börja med 0,6-0,8 s brus på ~0,017 som den gamla gränsen (|x| > 0,003) släppte igenom."""
+    h = SR_UT // 100
+    n = len(w) // h
+    if not n:
+        return np.zeros(0, int)
+    r = np.sqrt((w[: n * h].reshape(n, h) ** 2).mean(1))
+    return (np.flatnonzero(r > troskel) + 1) * h
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -134,6 +206,9 @@ class Handler(BaseHTTPRequestHandler):
         roll = parse_qs(u.query).get("roll", ["robin"])[0]
         steg = int(parse_qs(u.query)["steg"][0]) if "steg" in parse_qs(u.query) else None  # prov: mat_rost.py
         cfg = float(parse_qs(u.query)["cfg"][0]) if "cfg" in parse_qs(u.query) else None
+        if "lora" in parse_qs(u.query):  # jämförelse bas/LoRA (mat_rost.py --lora); väntar på pågående tal
+            with LOCK:
+                satt_lora(parse_qs(u.query)["lora"][0] == "1")
         if u.path == "/reload_humor":  # klippen läses vid varje anrop, inget att ladda om
             return self._json(b'{"ok": true}')
         if u.path not in ("/say_stream", "/say"):
@@ -189,6 +264,7 @@ def main():
     t = time.time()
     M = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=True, device="cuda")
     kort_cache(M)
+    las_lora(M)
     for h in ["neutral", "glad"]:  # uppvärmning och kompilering
         for _ in tala("Hej, nu är jag igång och redo att prata.", h):
             pass
