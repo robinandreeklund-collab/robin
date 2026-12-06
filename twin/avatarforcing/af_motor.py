@@ -57,6 +57,7 @@ TRT = os.environ.get("AF_TRT", "1") == "1"  # bildavkodaren i TensorRT (trt_avko
 # Transformerns framåtsteg genom torch.compile (Triton slår ihop normering, adaLN, RoPE och elementvisa steg) innan
 # brusborttagningen spelas in som CUDA-graf: 15,2 -> 10,0 ms per block (opt_brus.py, 2026-12-06). ~30 s mer vid start.
 KOMPILERA = os.environ.get("AF_KOMPILERA", "1") == "1"
+ELEV = os.environ.get("AF_ELEV", "0")  # eleven (destill.py): "1" = private/destill/elev_k2.pt, eller en sökväg
 
 os.chdir(_cwd)
 
@@ -186,6 +187,16 @@ class Motor:
             lora.ladda(self.G.flow_transformer, ck["sd"], r=ck["r"], alpha=ck["r"])
             self.stil = True
             print(f"rörelsestil: {lf.name} (steg {ck['steg']}, kontroll {ck['kontroll']:.4f} mot {ck['fore']:.4f})", flush=True)
+        # Eleven (destill.py): K steg och en variant i stället för 8 steg i tre (AF_ELEV=sökväg, eller 1 = standardfilen)
+        self.elev_steg = None
+        ef = ELEV if ELEV not in ("", "0", "1") else (str(PRIV / "destill" / "elev_k2.pt") if ELEV == "1" else "")
+        if ef and Path(ef).exists():
+            import elev
+            ck = torch.load(ef, map_location="cpu", weights_only=False)
+            elev.lagg_till(self.G.flow_transformer, ck["r"], float(ck["r"]))
+            elev.ladda(self.G.flow_transformer, ck["dl"])
+            self.elev_steg = [float(t) for t in ck["steg"]]
+            print(f"elev: {Path(ef).name}, {len(self.elev_steg)} steg {self.elev_steg}", flush=True)
         lora.SKALA[0] = 0.0
         torch.cuda.empty_cache()
         self.nfe, self.a_cfg, self.u_cfg = nfe, a_cfg, u_cfg
@@ -427,6 +438,13 @@ class Motor:
 
     def _brus_for(self, dim: int | None = None) -> "graf.Brus":
         """Grafen för läget som gäller nu (stegen och LoRA-skalan är inbakade)."""
+        if self.elev_steg is not None:
+            key = ("elev", lora.SKALA[0])
+            b = self._brus.get(key)
+            if b is None:
+                b = self._brus[key] = graf.BrusElev(self.G, self.elev_steg, self.r_s, BLOCK, 2,
+                                                    dim or self.r_s.shape[-1], pool=self._graf_pool)
+            return b
         key = (tuple(round(float(t), 3) for t in self.G.denoising_step_list), lora.SKALA[0])
         b = self._brus.get(key)
         if b is None:

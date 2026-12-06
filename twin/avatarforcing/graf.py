@@ -237,6 +237,104 @@ class Brus:
             _FAST["aktiv"] = False
 
 
+class BrusElev:
+    """Brusborttagning med eleven (destill.py, elev.py): K steg, en variant (allt villkor på en gång), batch 1.
+    Cachen är en vy av lärarens ljudvariant (index 1) i G.kv_cache: init_cache och sessionsbyten (byt_till) fungerar
+    som förut, och eleven läser och skriver bara sin del."""
+
+    def __init__(self, G, steg: list, r_s: torch.Tensor, block: int, ctx: int, dim: int, pool=None):
+        import elev
+        self.elev = elev
+        self.G, self.block, self.ctx = G, block, ctx
+        ftm = G.flow_transformer
+        tbl = G.scheduler.timesteps.detach().double().cpu()
+        sig = G.scheduler.sigmas.detach().double().cpu()
+
+        def sigma(t):
+            return 0.0 if t == 0 else float(sig[(tbl - t).abs().argmin()])
+        ts = [float(t) for t in steg] + [0.0]
+        self.plan = [(i, sigma(ts[i]), sigma(ts[i + 1])) for i in range(len(steg))]
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            self.pw = ftm.compute_wr_embedded(wr=r_s, seq_len=block + ctx, train=False)
+            self.pa = ftm.precompute_timestep_adaLN(timestep_list=[float(t) for t in steg], batch_size=1, seq_len=block,
+                                                    context_len=ctx, device=r_s.device)
+            t0 = ftm.t_embedder(torch.zeros(block + ctx, device=r_s.device)).unflatten(0, (1, block + ctx))
+            self.pa0 = (ftm.adaLN_modulation(t0).chunk(6, dim=-1), t0, ftm.final_layer.adaLN_modulation(t0).chunk(2, dim=-1))
+        self.x_in = torch.zeros(1, ctx, dim, device="cuda")
+        self.noise = torch.zeros(1, block, dim, device="cuda")
+        self.pc = None
+        self.out = None
+        self.graph = None
+        self.pool = pool
+        self.freq_src = next(m.freqs_cis for m in ftm.modules() if hasattr(m, "freqs_cis") and torch.is_tensor(m.freqs_cis))
+        self.freq_buf = torch.zeros_like(self.freq_src[:block + ctx])
+
+    def _cache(self):
+        return [({"k": s["k"][1:2], "v": s["v"][1:2]}, {"k": c["k"][1:2], "v": c["v"][1:2]}) for s, c in self.G.kv_cache]
+
+    def villkor(self, a, u, mo):
+        return self.G.flow_transformer.compute_condition(wa=a, wa_user=u, motion_user=mo, train=False)
+
+    def _kropp(self):
+        ftm, cache = self.G.flow_transformer, self._cache()
+        x_t = torch.cat([self.x_in, self.noise], 1)
+        for i, st, stp in self.plan:
+            v = ftm.forward_with_precomputed(x=x_t, precomputed_c=self.pc, precomputed_adaLN=self.pa[i],
+                                             precomputed_wr=self.pw, start_pos=0, kv_cache_list=cache, update_kv_cache=False)
+            vt = v.float()[:, self.ctx:]
+            ny = x_t[:, self.ctx:].float()
+            x0 = ny - st * vt
+            r = stp / st
+            ny = r * ny + ((1.0 - stp) - r * (1.0 - st)) * x0
+            x_t = torch.cat([x_t[:, :self.ctx], ny.to(x_t.dtype)], 1)
+        ftm.forward_with_precomputed(x=x_t, precomputed_c=self.pc, precomputed_adaLN=self.pa0, precomputed_wr=self.pw,
+                                     start_pos=0, kv_cache_list=cache, update_kv_cache=True)
+        return x_t
+
+    def kor(self, x_prev, pc, start_pos: int, eager: bool = False, brus=None) -> torch.Tensor:
+        self.x_in.copy_(x_prev)
+        if brus is None:
+            self.noise.normal_()
+        else:
+            self.noise.copy_(brus)
+        self.freq_buf.copy_(self.freq_src[start_pos:start_pos + self.block + self.ctx])
+        if self.pc is None:
+            self.pc = pc.clone()
+        else:
+            self.pc.copy_(pc)
+        _FAST.update(aktiv=True, buf=self.freq_buf)
+        self.elev.DLinear.PA[0] = True
+        try:
+            if eager:
+                with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+                    return self._kropp().clone()
+            if self.graph is None:
+                self._spela_in()
+        finally:
+            self.elev.DLinear.PA[0] = False
+            _FAST["aktiv"] = False
+        self.graph.replay()
+        return self.out.clone()
+
+    def _spela_in(self):  # (anropas med PA och _FAST påslagna)
+        cache = [d for s, c in self.G.kv_cache for d in (s, c)]
+        spar = [(d["k"].clone(), d["v"].clone()) for d in cache]
+        nz = self.noise.clone()
+        st = torch.cuda.Stream()
+        st.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(st), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            for _ in range(2):
+                self._kropp()
+        torch.cuda.current_stream().wait_stream(st)
+        for (k, v), d in zip(spar, cache):
+            d["k"].copy_(k)
+            d["v"].copy_(v)
+        self.noise.copy_(nz)
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph, pool=self.pool), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            self.out = self._kropp()
+
+
 class Inspelad:
     """En ren GPU-funktion (inga sidoeffekter, fasta former) som CUDA-graf: första anropet spelar in, sedan kopieras
     bara indata in och grafen spelas upp. Utdata är grafens egen tensor (skrivs över vid nästa anrop)."""
