@@ -147,10 +147,27 @@
           }
         }
       };
-      setInterval(rita, 40);
+      // En bild i inspelningen per bild från tvillingen (requestVideoFrameCallback + requestFrame), som test_demo.mjs.
+      // Förut ritade en setInterval på 40 ms och captureStream(25) tog bilder i egen takt: timerns hack blev
+      // 0,12-0,36 s "frysningar" i inspelningen fast Meet levererade alla bilder. Utan bilder från tvillingen (inte
+      // ansluten än, eller videon står) ritar en reservtimer, så att titelkort och textning ändå kommer med.
+      const spar = c.captureStream(0).getVideoTracks()[0];
+      let senast = 0, kopplad = null;
+      const ruta = () => { rita(); spar.requestFrame(); senast = performance.now(); };
+      const koppla = (v) => {
+        kopplad = v;
+        const cb = () => { if (kopplad !== v) return; ruta(); v.requestVideoFrameCallback(cb); };
+        v.requestVideoFrameCallback(cb);
+      };
+      setInterval(() => {
+        const v = tvilling();
+        if (v && v !== kopplad && v.requestVideoFrameCallback) koppla(v);
+        if (performance.now() - senast > 80) ruta();
+      }, 40);
+      ruta();
       window.__samBild = () => c.toDataURL('image/jpeg', 0.85).split(',')[1];  // test: en bild av inspelningen
       mix.connect(recMix);  // tvillingens röst (avtappad från Meet) + frågorna (kopplas i fraga())
-      const strom = new MediaStream([c.captureStream(25).getVideoTracks()[0], ...recMix.stream.getAudioTracks()]);
+      const strom = new MediaStream([spar, ...recMix.stream.getAudioTracks()]);
       rec = new MediaRecorder(strom, { mimeType: 'video/webm;codecs=vp9,opus', videoBitsPerSecond: 6e6 });
       rec.ondataavailable = async (e) => {
         if (!e.data.size) return;
