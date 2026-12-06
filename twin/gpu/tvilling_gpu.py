@@ -33,9 +33,13 @@ def main():
     ap.add_argument("--nfe", type=int, default=10)
     ap.add_argument("--minne", type=float, default=float(os.environ.get("GPU_MINNE_GB", "11")),
                     help="tak för grafikminnet i GB (utan tak tog uppstarten 28,5 GB och trängde ut hjärnan)")
+    ap.add_argument("--gpu-klass", default=os.environ.get("GPU_KLASS", "normal"),
+                    help="Windows schemaläggningsprioritet på grafikkortet för den här processen (gpu_prio.py)")
     ap.add_argument("--utan-strommar", action="store_true", help="jämförelse: allt på standardströmmen")
     a = ap.parse_args()
 
+    import gpu_prio
+    print(f"grafikkortsprioritet {a.gpu_klass}: status {gpu_prio.satt(os.getpid(), a.gpu_klass):#x}", flush=True)
     import torch
     torch.cuda.set_per_process_memory_fraction(a.minne / (torch.cuda.get_device_properties(0).total_memory / 2**30))
     lo, hi = torch.cuda.get_stream_priority_range() if hasattr(torch.cuda, "get_stream_priority_range") else (0, -1)

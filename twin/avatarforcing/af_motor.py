@@ -805,6 +805,23 @@ class Motor:
         return int(d.argmin())
 
 
+TID = os.environ.get("AF_TID") == "1"  # tid per del i varje block (profilering i den riktiga servern)
+_TIDER: dict = {}
+
+
+def _tid(t0, namn=None, slut=False):
+    if not TID:
+        return None
+    torch.cuda.synchronize()
+    t = time.perf_counter()
+    if namn:
+        _TIDER.setdefault(namn, []).append((t - t0) * 1000)
+    if slut and len(_TIDER["avkoda"]) % 20 == 0:
+        print("AF_TID " + " ".join(f"{k} {np.median(v[-20:]):.0f}/{np.percentile(v[-20:], 95):.0f}"
+                                   for k, v in _TIDER.items()), flush=True)
+    return t
+
+
 class Session:
     """Ett svar (eller en lyssnarstund) som börjar i tomgångsbild c."""
 
@@ -976,7 +993,7 @@ class Session:
             self.user_motion.append(last)
         self.user_motion.append(t)
 
-    def step(self, final: bool, lyssna: bool = False, hel: bool = False) -> list[np.ndarray]:
+    def step(self, final: bool, lyssna: bool = False, hel: bool = False) -> list[np.ndarray]:  # noqa: C901
         """Bilderna som ljudet hittills räcker till. hel: även sista blocket lämnas helt (levande session: allt
         modellen ritat visas, annars hoppade rörelsen fram vid bytet till lyssnande)."""
         m = self.m
@@ -1006,8 +1023,11 @@ class Session:
                 if lyssna and self.user_motion:
                     fr = [self.user_motion[max(0, min(i, len(self.user_motion) - 1))] for i in range(self.k - 2, self.k + BLOCK)]
                     mo = m.G.encode_user_motion([f if f is not None else m.still_frame for f in fr])
+                _t = _tid(None)
                 cond = m.villkor(None if lyssna else win, win if lyssna else None, mo)
+                _t = _tid(_t, "villkor")
                 x = m.denoise(self.x[:, -2:], cond, self.pos - 2)
+                _t = _tid(_t, "brus")
                 x = torch.cat([x[:, :-BLOCK], self._mot_drift(x[:, -BLOCK:])], 1)
                 self.x = torch.cat([self.x, x[:, -BLOCK:]], 1)[:, -CLIP:]
                 vis = x[:, -BLOCK:]
@@ -1018,7 +1038,9 @@ class Session:
                                       for j in range(BLOCK)], device="cuda")[None, :, None]
                     vis = idle_fort * (1 - w) + vis.float() * w
                 vis = self._skarv(vis)
+                _t = _tid(_t, "drift+skarv")
                 frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt)
+                _tid(_t, "avkoda", slut=True)
             take = BLOCK if (not final or hel) else min(BLOCK, n_tot - self.k)
             out += frames[:take]
             self.last_lat = vis[:, take - 1].to(x.dtype)  # det som visades (avslutningen glider därifrån)
