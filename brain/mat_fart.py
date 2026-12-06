@@ -44,9 +44,10 @@ def fraga(q):
             "tecken": len(d["choices"][0]["message"]["content"] or "")}
 
 
-def kor(lage, modell):
+def kor(lage, modell, utkast=None):
     lms("unload", "robin-hjarna")
-    lms("load", modell, *LADDA, "--speculative-draft-mtp" if lage == "pa" else "--no-speculative-draft-mtp")
+    mtp = ["--speculative-draft-mtp"] + (["--speculative-draft-max-tokens", str(utkast)] if utkast else [])
+    lms("load", modell, *LADDA, *(mtp if lage == "pa" else ["--no-speculative-draft-mtp"]))
     fraga("Hej")  # uppvärmning och promptcache för systemprompten
     ensam = [fraga(q) for q in FRAGOR for _ in range(2)]
     last = []
@@ -69,15 +70,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bara", choices=["av", "pa"])
     ap.add_argument("--modell", default=MODELL, help="t.ex. en fil med MTP-huvud (unsloth/Qwen3.5-9B-MTP-GGUF)")
+    ap.add_argument("--utkast", type=int, help="max antal utkasttoken per steg med MTP")
     a = ap.parse_args()
     ut = {}
     for lage in ([a.bara] if a.bara else ["av", "pa"]):
-        ut[lage] = kor(lage, a.modell)
+        ut[lage] = kor(lage, a.modell, a.utkast)
         print(lage, json.dumps(ut[lage], ensure_ascii=False), flush=True)
     # tillbaka till det vanliga läget
     lms("unload", "robin-hjarna")
     lms("load", MODELL, *LADDA, "--no-speculative-draft-mtp")
-    namn = "mat_fart_mtp" + ("" if a.modell == MODELL else "_" + a.modell.split("/")[-1].lower())
+    namn = "mat_fart_mtp" + ("" if a.modell == MODELL else "_" + a.modell.split("/")[-1].lower()) + (
+        f"_utkast{a.utkast}" if a.utkast else "")
     (HERE / "data" / f"{namn}.json").write_text(json.dumps(ut, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
