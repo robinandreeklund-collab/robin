@@ -1734,7 +1734,7 @@ class DualServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
 
-HALSA_TJANSTER = [("LM Studio (hjärnan)", "http://127.0.0.1:1234/api/v0/models"),
+HALSA_TJANSTER = [("Hjärnan (llama-server)", "http://127.0.0.1:1234/health"),
                   ("Reranker (minnet)", "http://127.0.0.1:8799/"),
                   ("Igenkänning (ansikte/röst)", VOICE_URL + "/"),
                   ("Rösten (TTS)", TTS_URL + "/"),

@@ -1,7 +1,7 @@
 ﻿# Startar hela tvillingen i rätt ordning: det som redan kör lämnas i fred.
 #   .\start_tvillingen.ps1            starta det som saknas och visa läget
 #   .\start_tvillingen.ps1 -Status    bara visa läget
-#   .\start_tvillingen.ps1 -Stoppa    stoppa tvillingens egna tjänster (inte LM Studio eller Home Assistant)
+#   .\start_tvillingen.ps1 -Stoppa    stoppa tvillingens egna tjänster och hjärnan (inte Home Assistant)
 # Loggarna hamnar i %LOCALAPPDATA%\Tvillingen\loggar (utanför repot). Läget syns också på http://127.0.0.1:8790/halsa
 param([switch]$Status, [switch]$Stoppa)
 
@@ -40,25 +40,21 @@ function Wait-Port([int]$port, [int]$sek) {
 
 function Show-Status {
     $rader = @(
-        [pscustomobject]@{ Tjänst = 'LM Studio (hjärnan)'; Port = 1234; Läge = $(if (Test-Port 1234) { 'kör' } else { 'NERE' }) },
+        [pscustomobject]@{ Tjänst = 'Hjärnan (llama-server)'; Port = 1234; Läge = $(if (Test-Port 1234) { 'kör' } else { 'NERE' }) },
         [pscustomobject]@{ Tjänst = 'Home Assistant';      Port = 8123; Läge = $(if (Test-Port 8123) { 'kör' } else { 'NERE' }) }
     )
     foreach ($t in $TJANSTER) {
         $rader += [pscustomobject]@{ Tjänst = $t.Namn; Port = $t.Port; Läge = $(if (Test-Port $t.Port) { 'kör' } else { 'NERE' }) }
     }
     $rader | Format-Table -AutoSize | Out-Host
-    $lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
-    if ((Test-Path $lms) -and (Test-Port 1234)) {
-        $ps = & $lms ps 2>$null | Out-String
-        foreach ($m in 'robin-hjarna', 'robin-minne') {
-            if ($ps -notmatch $m) { Write-Host "VARNING: modellen $m är inte laddad i LM Studio." -ForegroundColor Yellow }
-        }
-    }
+    try { $m = (Invoke-RestMethod -TimeoutSec 2 http://127.0.0.1:1234/v1/models).data.id } catch { $m = @() }
+    if ($m -notcontains 'robin-hjarna') { Write-Host 'VARNING: hjärnan (robin-hjarna) svarar inte på 1234.' -ForegroundColor Yellow }
 }
 
 if ($Status) { Show-Status; return }
 
 if ($Stoppa) {
+    & (Join-Path $ROT 'brain\hjarnan.ps1') -Stoppa
     foreach ($t in $TJANSTER) {
         Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match $t.Match } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false -ErrorAction SilentlyContinue; Write-Host "stoppade $($t.Namn) ($($_.ProcessId))" }
@@ -66,12 +62,8 @@ if ($Stoppa) {
     return
 }
 
-# 1. LM Studio: servern startas om den inte kör (modellerna laddar LM Studio själv enligt sina inställningar)
-if (-not (Test-Port 1234)) {
-    $lms = Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe'
-    if (Test-Path $lms) { Write-Host 'Startar LM Studio-servern ...'; & $lms server start | Out-Null; [void](Wait-Port 1234 60) }
-    else { Write-Host 'LM Studio hittades inte: starta det för hand.' -ForegroundColor Yellow }
-}
+# 1. Hjärnan: egen llama-server på 1234 (brain\hjarnan.ps1). LM Studio används inte längre för tvillingen.
+& (Join-Path $ROT 'brain\hjarnan.ps1')
 
 # 2. Home Assistant i WSL (hemstyrningen)
 if (-not (Test-Port 8123)) {
