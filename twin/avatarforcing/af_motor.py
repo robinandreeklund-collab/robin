@@ -57,7 +57,10 @@ TRT = os.environ.get("AF_TRT", "1") == "1"  # bildavkodaren i TensorRT (trt_avko
 # Transformerns framåtsteg genom torch.compile (Triton slår ihop normering, adaLN, RoPE och elementvisa steg) innan
 # brusborttagningen spelas in som CUDA-graf: 15,2 -> 10,0 ms per block (opt_brus.py, 2026-12-06). ~30 s mer vid start.
 KOMPILERA = os.environ.get("AF_KOMPILERA", "1") == "1"
-ELEV = os.environ.get("AF_ELEV", "0")  # eleven (destill.py): "1" = private/destill/elev_k2.pt, eller en sökväg
+# Eleven (destill.py): 2 steg i en variant i stället för 8 steg i tre. "1" = private/destill/elev_k2.pt, eller en
+# sökväg; "0" = läraren. Mätt 2026-12-06 (mat.py, mat_gpu alla3): identitet 0,64 = 0,64, skärpa 41 % (39), darr 99 %
+# (110), synk 0,36 (0,37-0,45 mellan körningar); block 59-75 ms (79), hjärnan 27 tok/s (24) när alla tre räknar.
+ELEV = os.environ.get("AF_ELEV", "1")
 
 os.chdir(_cwd)
 
