@@ -6,7 +6,7 @@
   const ut = (o) => { try { window.__samUt(JSON.stringify(o)); } catch (e) { /* test */ } };
   let actx = null, dest = null, mix = null, rec = null, vtrack = null, recMix = null;
   let niva = 0, textning = '', textningT = 0, textningS = 0, sprak = '', sprakT = 0, kort = null, titel = null;
-  let scen = null, scenT = 0, ritaKamera = () => {}, renInspelning = false;
+  let scen = null, scenT = 0, ritaKamera = () => {}, renInspelning = false, ram = null;
   const NAMN = (window.__samNamn || 'Sam');
   // Det Sam håller upp för kameran. Allt är ritat här (inga foton): en whiteboard med en skiss av tvillingens
   // arkitektur med ett medvetet fel (ett molnmoln), en kodsnutt med buggar att granska, och en gummianka.
@@ -107,7 +107,8 @@
         const v = tvilling();  // tvillingens kamera är 16:9 (1280x720): hela bilden, ingenting beskärs
         // Sam håller upp något: tvillingen glider åt vänster och Sams kamera visas stort till höger
         const visas = scen && SCENER[scen], dx = visas ? -300 * Math.min(1, (pn - scenT) / 500) : 0;
-        if (v) { const sk = Math.min(W / v.videoWidth, H / v.videoHeight), w = v.videoWidth * sk, h = v.videoHeight * sk; g.drawImage(v, (W - w) / 2 + dx, (H - h) / 2, w, h); }
+        const kb = ram || v, kw = ram ? ram.displayWidth : (v && v.videoWidth), kh = ram ? ram.displayHeight : (v && v.videoHeight);
+        if (kb && kw) { const sk = Math.min(W / kw, H / kh), w = kw * sk, h = kh * sk; g.drawImage(kb, (W - w) / 2 + dx, (H - h) / 2, w, h); }
         if (visas) {
           const a = Math.min(1, (pn - scenT) / 500), KW = 640, KH = 360, KX = W - 24 - KW, KY = 150;
           g.save(); g.globalAlpha = a; g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 24;
@@ -147,21 +148,38 @@
           }
         }
       };
-      // En bild i inspelningen per bild från tvillingen (requestVideoFrameCallback + requestFrame), som test_demo.mjs.
-      // Förut ritade en setInterval på 40 ms och captureStream(25) tog bilder i egen takt: timerns hack blev
-      // 0,12-0,36 s "frysningar" i inspelningen fast Meet levererade alla bilder. Utan bilder från tvillingen (inte
+      // En bild i inspelningen per bild från tvillingen: bilderna läses direkt ur tvillingens spår
+      // (MediaStreamTrackProcessor) och varje ny bild ritas och skickas med requestFrame. Förut ritade en setInterval på
+      // 40 ms och captureStream(25) tog bilder i egen takt (0,12-0,36 s "frysningar"), och requestVideoFrameCallback
+      // följde fönstrets egen ritning (glapp på 133 ms fast Meet levererade allt). Utan bilder från tvillingen (inte
       // ansluten än, eller videon står) ritar en reservtimer, så att titelkort och textning ändå kommer med.
       const spar = c.captureStream(0).getVideoTracks()[0];
       let senast = 0, kopplad = null;
       const ruta = () => { rita(); spar.requestFrame(); senast = performance.now(); };
       const koppla = (v) => {
-        kopplad = v;
-        const cb = () => { if (kopplad !== v) return; ruta(); v.requestVideoFrameCallback(cb); };
-        v.requestVideoFrameCallback(cb);
+        const t = v.srcObject.getVideoTracks()[0];
+        if (window.MediaStreamTrackProcessor && t) {
+          kopplad = t;
+          const kopia = t.clone(), r = new MediaStreamTrackProcessor({ track: kopia }).readable.getReader();
+          (async () => {
+            for (;;) {
+              const { value: f, done } = await r.read();
+              if (done || kopplad !== t) { if (f) f.close(); break; }
+              if (ram) ram.close();
+              ram = f; ruta();
+            }
+            try { r.cancel(); } catch (e) { /* redan stängd */ }
+            kopia.stop();
+          })();
+        } else if (v.requestVideoFrameCallback) {
+          kopplad = v;
+          const cb = () => { if (kopplad !== v) return; ruta(); v.requestVideoFrameCallback(cb); };
+          v.requestVideoFrameCallback(cb);
+        }
       };
       setInterval(() => {
-        const v = tvilling();
-        if (v && v !== kopplad && v.requestVideoFrameCallback) koppla(v);
+        const v = tvilling(), t = v && v.srcObject.getVideoTracks()[0];
+        if (v && kopplad !== t && kopplad !== v) { if (ram) { ram.close(); ram = null; } koppla(v); }
         if (performance.now() - senast > 80) ruta();
       }, 40);
       ruta();

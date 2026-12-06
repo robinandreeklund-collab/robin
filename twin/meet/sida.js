@@ -364,9 +364,19 @@
       }
       if (!basta) return null;
       const sk = Math.min(1, 1024 / Math.max(basta.videoWidth, basta.videoHeight));  // 1024: kod och whiteboard ska gå att läsa
-      const c = document.createElement('canvas'); c.width = Math.round(basta.videoWidth * sk); c.height = Math.round(basta.videoHeight * sk);
-      c.getContext('2d').drawImage(basta, 0, 0, c.width, c.height);
-      return c.toDataURL('image/jpeg', 0.8).split(',')[1];
+      // JPEG-kodningen utanför huvudtråden (convertToBlob): toDataURL i 1024 stoppade sidan ~0,1 s varje gång (var
+      // 1,5:e s medan han lyssnar), och tvillingens egen video stod still lika länge (repetition 12: 0,13 s-frysningar
+      // en gång i sekunden medan Sam visade något)
+      const w = Math.round(basta.videoWidth * sk), h = Math.round(basta.videoHeight * sk);
+      if (typeof OffscreenCanvas === 'undefined') {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(basta, 0, 0, w, h);
+        return c.toDataURL('image/jpeg', 0.8).split(',')[1];
+      }
+      const oc = new OffscreenCanvas(w, h); oc.getContext('2d').drawImage(basta, 0, 0, w, h);
+      return oc.convertToBlob({ type: 'image/jpeg', quality: 0.8 }).then((bl) => new Promise((ok) => {
+        const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.readAsDataURL(bl);
+      }));
     },
     nyTur() {
       tavla.pa = false; tavla.img = null; chip = null;

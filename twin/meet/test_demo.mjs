@@ -76,13 +76,26 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
   // och WebRTC levererade alla bilder (repetition 10, 2026-12-06).
   const cvSpar = cv.captureStream(0).getVideoTracks()[0];
   const mott = { n: 0, luckor: 0, max: 0, t: 0 };  // bilder som mottagaren visade, och glapp över 100 ms mellan dem
-  const ritaB = (nu) => {
-    if (b.videoWidth) { cg.drawImage(b, 0, 0, 1280, 720); cvSpar.requestFrame(); }
-    if (mott.t) { const dt = nu - mott.t; mott.max = Math.max(mott.max, dt); if (dt > 100) mott.luckor++; }
-    mott.t = nu; mott.n++;
+  // Bilderna läses direkt ur det mottagna spåret (MediaStreamTrackProcessor): rVFC följde fönstrets egen ritning och
+  // gav glapp på 133 ms fast WebRTC levererade allt (repetition 11-12: 98 sådana "frysningar" i inspelningen).
+  const rakna = (nu) => { if (mott.t) { const dt = nu - mott.t; mott.max = Math.max(mott.max, dt); if (dt > 100) mott.luckor++; } mott.t = nu; mott.n++; };
+  const vt = fran.getVideoTracks()[0];
+  if (window.MediaStreamTrackProcessor && vt) {
+    (async () => {
+      const r = new MediaStreamTrackProcessor({ track: vt.clone() }).readable.getReader();
+      for (;;) {
+        const { value: f, done } = await r.read(); if (done) break;
+        cg.drawImage(f, 0, 0, 1280, 720); f.close(); cvSpar.requestFrame(); rakna(performance.now());
+      }
+    })();
+  } else {
+    const ritaB = (nu) => {
+      if (b.videoWidth) { cg.drawImage(b, 0, 0, 1280, 720); cvSpar.requestFrame(); }
+      rakna(nu);
+      b.requestVideoFrameCallback(ritaB);
+    };
     b.requestVideoFrameCallback(ritaB);
-  };
-  b.requestVideoFrameCallback(ritaB);
+  }
   // Chromes egna mått på mottagarsidan (det mötet upplever): frysningar enligt WebRTC-statistiken och tappade bilder
   let forraStat = null;
   const rtcStat = async () => {
