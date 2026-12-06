@@ -43,10 +43,23 @@ def ref_for(humor: str) -> str:
     return str(f if f.exists() else REF)
 
 
+KV_LANGD = int(__import__("os").environ.get("VOX_KV", "2048"))
+
+
+def kort_cache(m):
+    """VoxCPM2 lägger upp en statisk KV-cache på 8192 positioner, och varje ljudsteg räknar uppmärksamhet över alla och
+    kopierar hela cachen per lager. Ett långt yttrande med referensen använder ~450 positioner. 2048 gav RTF 0,138 mot
+    0,226 (39 % snabbare, research/stacken-under-huven-2026-12-06.md steg 2)."""
+    tm = m.tts_model
+    dt = tm.base_lm.kv_cache.kv_cache.dtype
+    tm.base_lm.setup_cache(1, KV_LANGD, tm.device, dt)
+    tm.residual_lm.setup_cache(1, KV_LANGD, tm.device, dt)
+
+
 _PROMPT: dict = {}  # (referens, utskrift, humörklipp) -> VoxCPM:s promptcache
 
 
-STEG = int(__import__('os').environ.get('VOX_STEG', '10'))  # brussteg per ljudbit (LocDiT)
+STEG = int(__import__('os').environ.get('VOX_STEG', '8'))  # brussteg per ljudbit (LocDiT): 8 lika bra som 10 i mat_rost.py, RTF 0,139 mot 0,156
 CFG = float(__import__('os').environ.get('VOX_CFG', '2.0'))
 
 
@@ -175,6 +188,7 @@ def main():
     from voxcpm import VoxCPM
     t = time.time()
     M = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=True, device="cuda")
+    kort_cache(M)
     for h in ["neutral", "glad"]:  # uppvärmning och kompilering
         for _ in tala("Hej, nu är jag igång och redo att prata.", h):
             pass
