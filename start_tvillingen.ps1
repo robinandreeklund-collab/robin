@@ -63,7 +63,9 @@ if ($Stoppa) {
 }
 
 # 1. Hjärnan: egen llama-server på 1234 (brain\hjarnan.ps1). LM Studio används inte längre för tvillingen.
-& (Join-Path $ROT 'brain\hjarnan.ps1')
+# Normal prioritet under uppstarten: med idle flyttade Windows ut hjärnans minne ur grafikkortet medan röst och
+# ansikte startade (de tar mest minne då), och första frågan fick vänta tills det kom tillbaka. Idle sätts sist.
+& (Join-Path $ROT 'brain\hjarnan.ps1') -GpuKlass normal
 
 # 2. Home Assistant i WSL (hemstyrningen)
 if (-not (Test-Port 8123)) {
@@ -88,6 +90,14 @@ foreach ($t in $TJANSTER) {
     foreach ($k in $spara.Keys) { [Environment]::SetEnvironmentVariable($k, $spara[$k]) }
     if (-not (Wait-Port $t.Port 420)) { Write-Host "$($t.Namn) svarar inte efter 7 minuter: se $LOGG\$fil.err.log" -ForegroundColor Red }
 }
+
+# Hjärnan på idle först nu, när allt har startat (rösten och ansiktet före hjärnan på grafikkortet), och ett kort
+# anrop så att allt den behöver ligger i grafikkortets minne före första frågan
+& (Join-Path $ROT 'brain\hjarnan.ps1') -GpuKlass idle
+try {
+    Invoke-RestMethod -TimeoutSec 60 -Method Post -ContentType 'application/json' http://127.0.0.1:1234/v1/chat/completions `
+        -Body '{"model":"robin-hjarna","messages":[{"role":"user","content":"Hej"}],"max_tokens":4}' | Out-Null
+} catch { }
 
 Show-Status
 Write-Host "Loggar: $LOGG"

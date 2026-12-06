@@ -49,6 +49,7 @@ import graf  # noqa: E402
 # CUDA-grafer för brusborttagningen (graf.py): hela blocket i ett paket, så att ansiktet hinner med realtid även när
 # språkmodellen skriver samtidigt. AF_GRAF=0 kör den gamla vägen.
 GRAF = os.environ.get("AF_GRAF", "1") == "1"
+TRT = os.environ.get("AF_TRT", "1") == "1"  # bildavkodaren i TensorRT (trt_avkodare.py)
 
 os.chdir(_cwd)
 
@@ -219,7 +220,15 @@ class Motor:
             s_r, r_s_lambda, feats = self.G.encode_image_into_latent(ref.cuda())
             self.r_s = self.G.motion_autoencoder.dec.direction(r_s_lambda)
         self.s_r = s_r.unsqueeze(1)
+        self.feats1 = feats  # en uppsättning (TensorRT-motorn upprepar själv: 10 gånger mindre inbakat)
         self.feats10 = [f.repeat_interleave(BLOCK, dim=0) for f in feats]
+        self._trt = None
+        if TRT:  # bildavkodaren i TensorRT (trt_avkodare.py): 8,8 i stället för 24 ms per block, närmare fp32
+            try:
+                import trt_avkodare
+                self._trt = trt_avkodare.ladda(self, hashlib.md5(open(bild, "rb").read()).hexdigest()[:10])
+            except Exception as e:  # noqa: BLE001 - PyTorch-vägen fungerar alltid
+                print(f"TensorRT-avkodaren gick inte ({type(e).__name__}: {e}), kör PyTorch", flush=True)
         side = x1 - x0
         # Stillbildens ansikte i rutan (mitt, bredd, haka): stabiliseringen siktar hit, och masken byggs runt det.
         self.still_geo = self._geo(crop)
@@ -518,7 +527,7 @@ class Motor:
             out[:len(c), STYR.index(k)] += c
         return out
 
-    def _dec_flode(self, lat10: torch.Tensor):
+    def _dec_flode(self, lat10: torch.Tensor, feats10: list | None = None):
         """Som G.decode_block, men ger också avkodarens finaste rörelsefält (10, 512, 512, 2): för varje pixel i
         bilden, var i källbilden (normerat -1..1) den hämtas. Repots avkodare räknar ut det men lämnar bara 64x64."""
         dec = self.G.motion_autoencoder.dec
@@ -528,7 +537,7 @@ class Motor:
         out = dec.conv1(out, latent[:, 0])
         i, skip, skip_flow, flow = 1, None, None, None
         for conv1, conv2, to_rgb, to_flow, feat in zip(dec.convs[::2], dec.convs[1::2], dec.to_rgbs, dec.to_flows,
-                                                       self.feats10):
+                                                       self.feats10 if feats10 is None else feats10):
             out = conv1(out, latent[:, i])
             out = conv2(out, latent[:, i + 1])
             if out.size(2) == 8:
@@ -598,7 +607,7 @@ class Motor:
         """lat10 (1,10,D), stt (3,10): skala, dx, dy (stabiliseringen i rutans pixlar) -> (10, S, S, 3) uint8 BGR."""
         work = min(side, int(round(HEL_STORLEK / (1 - 2 * HEL_INSET))))
         if DETALJ > 0:
-            img, flow = self._dec_flode(lat10)
+            img, flow = self._trt(lat10.float()) if self._trt is not None else self._dec_flode(lat10)
             img = self._detaljer(img, flow, work)
         else:
             img = self.G.decode_block(lat10, self.s_r, self.feats10, BLOCK, 1)

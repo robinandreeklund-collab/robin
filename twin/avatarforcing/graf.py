@@ -94,6 +94,38 @@ def lappa_avkodare():
     sd._graf_lappad = True
 
 
+def lappa_modconv():
+    """Avkodarens ModulatedConv2d (StyleGAN2) räknade nya faltningsvikter för varje bild (vikt * stil, demodulerad)
+    och körde en grupperad faltning med dem. Samma sak matematiskt: skala indata med stilen, falta med de fasta
+    vikterna och lägg demoduleringen på utdata (d[b,o] = 1/sqrt(sum_i W²[o,i]·s[b,i]² + 1e-8)). Fasta vikter går att
+    bygga till TensorRT (trt_avkodare.py: Myelin klarade inte faltning med beräknade vikter) och slipper skapa
+    vikterna per bild."""
+    import torch.nn.functional as F
+    import models.avatarforcing.styledecoder as sd
+    if getattr(sd, "_modconv_lappad", False):
+        return
+
+    def fram(self, input, style):
+        batch = input.shape[0]
+        s = self.modulation(style)  # (B, Cin)
+        w = self.scale * self.weight[0]  # (Cout, Cin, k, k)
+        x = input * s[:, :, None, None]
+        if self.upsample:
+            out = F.conv_transpose2d(x, w.transpose(0, 1), padding=0, stride=2)
+        elif self.downsample:
+            out = F.conv2d(self.blur(x), w, padding=0, stride=2)
+        else:
+            out = F.conv2d(x, w, padding=self.padding)
+        if self.demodulate:
+            d = torch.rsqrt((s * s) @ w.pow(2).sum([2, 3]).t() + 1e-8)  # (B, Cout)
+            out = out * d[:, :, None, None]
+        if self.upsample:
+            out = self.blur(out)
+        return out
+    sd.ModulatedConv2d.forward = fram
+    sd._modconv_lappad = True
+
+
 class Brus:
     """Brusborttagning för ett läge (stegen och LoRA-skalan är inbakade i grafen)."""
 

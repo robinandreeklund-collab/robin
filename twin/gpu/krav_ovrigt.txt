@@ -147,3 +147,12 @@ websockets==17.4
 wetext==0.2.1
 xxhash==4.1.0
 yarl==1.25.1
+# TensorRT för ansiktets avkodare (twin/avatarforcing/trt_avkodare.py). torch-tensorrt från PyTorchs cu128-index med
+# --no-deps (PyPI-paketet drar in TensorRT för CUDA 13 och krockar), tensorrt-cu12 för sig:
+#   uv pip install --index-url https://download.pytorch.org/whl/cu128 --no-deps torch-tensorrt==2.11.0+cu128
+#   uv pip install tensorrt-cu12==10.15.1.29 dllist psutil onnx
+torch-tensorrt==2.11.0+cu128
+tensorrt-cu12==10.15.1.29
+dllist==2.0.0
+psutil==7.2.2
+onnx==1.23.2
