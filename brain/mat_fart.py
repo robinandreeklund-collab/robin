@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 URL = "http://127.0.0.1:1234/api/v0/chat/completions"
-MODELL = "qwen3.5-9b@q4_k_m"
+MODELL = "qwen3.5-9b@q8_0"
 LADDA = ["--gpu", "max", "--context-length", "12288", "--parallel", "2", "--identifier", "robin-hjarna", "-y"]
 SYSTEM = (HERE / "persona_publik.md").read_text(encoding="utf-8")
 FRAGOR = ["Hej! Hur har din dag varit?", "Vad jobbar du med just nu?", "Berätta om något roligt du gjort i helgen.",
