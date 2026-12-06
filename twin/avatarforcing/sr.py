@@ -40,7 +40,6 @@ def modell():
         m = SRVGGNetCompact()
         m.load_state_dict(torch.load(VIKTER, map_location="cpu", weights_only=True)["params"])
         _M = m.eval().half().cuda().to(memory_format=torch.channels_last)  # 6,6 ms/bild mot 9,5
-        torch.backends.cudnn.benchmark = True
     return _M
 
 
@@ -53,4 +52,16 @@ def skala(img: torch.Tensor, ut: int) -> torch.Tensor:
     y = F.interpolate(y, size=(ut, ut), mode="area")
     if BLAND < 1:
         y = BLAND * y + (1 - BLAND) * F.interpolate(x, size=(ut, ut), mode="bicubic", align_corners=False)
+    return y.clamp(0, 1) * 2 - 1
+
+
+@torch.no_grad()
+def skala_rekt(img: torch.Tensor, hw: tuple, bland: float = BLAND) -> torch.Tensor:
+    """Som skala, men för ett rektangulärt utsnitt: img (N,3,h,w) i [-1,1] -> (N,3,H,W) med hw = (W, H)."""
+    x = ((img.float() + 1) / 2).clamp(0, 1)
+    with torch.autocast("cuda", enabled=False):
+        y = modell()(x.half().contiguous(memory_format=torch.channels_last)).float()
+    y = F.interpolate(y, size=(hw[1], hw[0]), mode="area")
+    if bland < 1:
+        y = bland * y + (1 - bland) * F.interpolate(x, size=(hw[1], hw[0]), mode="bicubic", align_corners=False)
     return y.clamp(0, 1) * 2 - 1

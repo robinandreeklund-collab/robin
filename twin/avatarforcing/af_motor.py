@@ -29,6 +29,10 @@ HEL = True  # hela bilden ritas av modellen (inget inklistrat i stillbilden: då
 HEL_INSET = 0.04  # så mycket av rutan skärs bort runt om (döljer kanterna när stabiliseringen flyttar bilden)
 UPPSKALA = os.environ.get("AF_UPPSKALA", "1") == "1"  # sr.py
 DETALJ = float(os.environ.get("AF_DETALJ", "1.0"))  # finstruktur från källfotot (0 = av; då sr.py/bilinjär)
+# Real-ESRGAN bara i munnen (8 % av bilden): skärpan i munnen 27 -> 43 % av originalvideons (twin/eval/mat.py),
+# synk och identitet oförändrade, ~8 ms mer per block med alla tre igång (2026-12-06)
+MUNSR = os.environ.get("AF_MUNSR", "1") == "1"
+MUNSR_BLAND = float(os.environ.get("AF_MUNSR_BLAND", "1.0"))  # andel Real-ESRGAN i munnen (resten bikubisk)  # Real-ESRGAN (sr.py) bara i munnen, där fotots detaljer inte används
 DETALJ_TOL = 0.10  # hur olika fotot och modellens bild får vara innan fotots detaljer tonas bort
 HEL_STORLEK = int(os.environ.get("AF_STORLEK", "1280" if (UPPSKALA or DETALJ > 0) else "768"))  # px, kvadratisk bild
 REPO = HERE / "AvatarForcing"
@@ -232,6 +236,9 @@ class Motor:
         side = x1 - x0
         # Stillbildens ansikte i rutan (mitt, bredd, haka): stabiliseringen siktar hit, och masken byggs runt det.
         self.still_geo = self._geo(crop)
+        self.mun_ruta = self._mun_ruta(crop) if MUNSR and sr.VIKTER.exists() else None
+        if self.mun_ruta is not None:
+            sr.modell()
         m = np.zeros((side, side), np.float32)
         k = max(8, side // 14)  # mjuk kant så att ansiktsrutan smälter in i bilden runt om
         top = 0 if y0 < PAD else k  # överkanten ligger i den förlängda bakgrunden: ingen kant där (håret ska med)
@@ -319,6 +326,26 @@ class Motor:
         p, s = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_crop))).face_landmarks[0],             rgb_crop.shape[0]
         return np.array([(p[234].x + p[454].x) / 2 * s, (p[33].y + p[263].y + p[152].y) / 3 * s,
                          (p[454].x - p[234].x) * s, p[152].y * s], np.float32)
+
+    def _mun_ruta(self, rgb_crop, marg: float = 0.85):
+        """Fast ruta runt munnen i modellens 512-bild (x0, y0, x1, y1, delbara med 4): läpparnas mitt ± marg ·
+        munbredden åt sidorna, och mer nedåt (käken öppnas nedåt). Ur källfotot en gång; huvudet rör sig lite i rutan,
+        så marginalen täcker det."""
+        import mediapipe as mp
+        from mediapipe.tasks import python as mpt
+        from mediapipe.tasks.python import vision
+        lm = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+            base_options=mpt.BaseOptions(model_asset_path=str(HERE.parent / "gaussian" / "face_landmarker.task")),
+            num_faces=1))
+        p = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_crop))).face_landmarks[0]
+        cx, cy = (p[61].x + p[291].x) / 2 * 512, (p[13].y + p[14].y) / 2 * 512
+        mw = abs(p[291].x - p[61].x) * 512
+        x0, x1 = cx - marg * mw - mw / 2, cx + marg * mw + mw / 2
+        y0, y1 = cy - 0.6 * mw, cy + 1.1 * mw
+        q = lambda v: int(min(512, max(0, round(v / 4) * 4)))
+        ruta = (q(x0), q(y0), q(x1), q(y1))
+        print(f"munruta {ruta} i 512-bilden ({(ruta[2] - ruta[0]) * (ruta[3] - ruta[1]) / 512 ** 2:.0%} av ytan)", flush=True)
+        return ruta
 
     def _user_tensor(self, rgb_face):
         return self.dp.transform(image=rgb_face)["image"][None]
@@ -574,7 +601,21 @@ class Motor:
             diff = F.avg_pool2d((lag - bas).abs().mean(1, keepdim=True), k, 1, k // 2)
             m = torch.exp(-(diff / DETALJ_TOL) ** 2)
             m = F.avg_pool2d(m, k, 1, k // 2)
-            return (bas + DETALJ * m * (warped - lag)).clamp(-1, 1)
+            ut = bas + DETALJ * m * (warped - lag)
+            if self.mun_ruta is not None:  # munnen: Real-ESRGAN i stället för bikubisk där fotots detaljer inte används
+                x0, y0, x1, y1 = self.mun_ruta
+                f = side / 512
+                X0, Y0, X1, Y1 = round(x0 * f), round(y0 * f), round(x1 * f), round(y1 * f)
+                hw = X1 - X0, Y1 - Y0
+                skarp = sr.skala_rekt(img[:, :, y0:y1, x0:x1], hw, MUNSR_BLAND)
+                if not hasattr(self, "_mun_kant") or self._mun_kant.shape[-2:] != hw:
+                    yy = torch.linspace(0, 1, hw[1], device=img.device)[:, None]
+                    xx = torch.linspace(0, 1, hw[0], device=img.device)[None, :]
+                    kant = lambda t: torch.clamp(torch.minimum(t, 1 - t) / 0.2, 0, 1)
+                    self._mun_kant = (kant(yy) * kant(xx))[None, None]
+                v = self._mun_kant * (1 - m[:, :, Y0:Y1, X0:X1])
+                ut[:, :, Y0:Y1, X0:X1] = ut[:, :, Y0:Y1, X0:X1] + v * (skarp - bas[:, :, Y0:Y1, X0:X1])
+            return ut.clamp(-1, 1)
 
     def _decode_hel(self, lat10: torch.Tensor, side: int) -> list[np.ndarray]:
         """Helbilden helt på grafikkortet: avkodning, fotots detaljer (i arbetsstorleken, inte hela rutans 1828 px med
