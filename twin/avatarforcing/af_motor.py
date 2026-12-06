@@ -54,6 +54,9 @@ import graf  # noqa: E402
 # språkmodellen skriver samtidigt. AF_GRAF=0 kör den gamla vägen.
 GRAF = os.environ.get("AF_GRAF", "1") == "1"
 TRT = os.environ.get("AF_TRT", "1") == "1"  # bildavkodaren i TensorRT (trt_avkodare.py)
+# Transformerns framåtsteg genom torch.compile (Triton slår ihop normering, adaLN, RoPE och elementvisa steg) innan
+# brusborttagningen spelas in som CUDA-graf: 15,2 -> 10,0 ms per block (opt_brus.py, 2026-12-06). ~30 s mer vid start.
+KOMPILERA = os.environ.get("AF_KOMPILERA", "1") == "1"
 
 os.chdir(_cwd)
 
@@ -199,6 +202,10 @@ class Motor:
         self._graf_pool = torch.cuda.graph_pool_handle() if GRAF else None
         if GRAF:
             graf.installera(self.G)
+            if KOMPILERA:
+                ftm = self.G.flow_transformer
+                ftm.forward_with_precomputed = torch.compile(ftm.forward_with_precomputed, dynamic=False)
+        self._wa_graf = None  # wav2vec2 som CUDA-graf för blockens fasta längd (_wa)
         graf.lappa_avkodare()  # koordinatnätet på kortet (snabbare även utan grafer)
 
         # helbilden och ansiktsrutan (samma utsnitt som repots preprocess_face, men vi sparar var den sitter)
@@ -355,6 +362,12 @@ class Motor:
         a = self.dp.wav2vec_preprocessor(audio16, sampling_rate=SR, return_tensors="pt").input_values
         need = n_frames * HOP
         a = a[:, :need] if a.shape[1] >= need else F.pad(a, (0, need - a.shape[1]))
+        if GRAF and n_frames == CTX_F + BLOCK + 2 + LA_F:
+            # blockens villkor har alltid samma längd: som CUDA-graf 6,7 -> 2,3 ms, samma resultat (opt_brus.py)
+            if self._wa_graf is None:
+                self._wa_graf = graf.Inspelad(lambda x: self.G.audio_encoder.inference(x, seq_len=n_frames),
+                                              pool=self._graf_pool)
+            return self._wa_graf(a.cuda(non_blocking=True)).clone()  # grafens utdata skrivs över vid nästa anrop
         return self.G.audio_encoder.inference(a.cuda(), seq_len=n_frames)
 
     def fonster(self, buf: np.ndarray, k: int, final: bool) -> np.ndarray | None:
