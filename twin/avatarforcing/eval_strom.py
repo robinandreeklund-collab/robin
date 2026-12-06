@@ -22,6 +22,7 @@ EVAL = Path(__file__).resolve().parent.parent / "private" / "eval"
 def main():
     mapp = sys.argv[1] if sys.argv[1:] else "af_strom"
     U = sys.argv[2] if sys.argv[2:] else "http://127.0.0.1:8794"
+    X = ("&" + sys.argv[3]) if sys.argv[3:] else ""  # t.ex. w=600&q=82 (mötets storlek)
     ut = EVAL / mapp
     ut.mkdir(exist_ok=True)
     for wav in sorted((EVAL / "ljud").glob("*.wav")):
@@ -32,7 +33,7 @@ def main():
         for i in range(0, len(p) + 1, 9600):
             fin = i + 9600 >= len(p)
             b = urllib.request.urlopen(urllib.request.Request(
-                f"{U}/stream?sid={sid}&state=%7B%22c%22%3A300%7D&final={int(fin)}", data=p[i:i + 9600], method="POST"),
+                f"{U}/stream?sid={sid}&state=%7B%22c%22%3A300%7D&final={int(fin)}{X}", data=p[i:i + 9600], method="POST"),
                 timeout=60).read()
             n, o = struct.unpack_from("<I", b)[0], 4
             for _ in range(n):

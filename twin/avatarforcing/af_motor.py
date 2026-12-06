@@ -61,6 +61,8 @@ KOMPILERA = os.environ.get("AF_KOMPILERA", "1") == "1"
 # sökväg; "0" = läraren. Mätt 2026-12-06 (mat.py, mat_gpu alla3): identitet 0,64 = 0,64, skärpa 41 % (39), darr 99 %
 # (110), synk 0,36 (0,37-0,45 mellan körningar); block 59-75 ms (79), hjärnan 27 tok/s (24) när alla tre räknar.
 ELEV = os.environ.get("AF_ELEV", "1")
+# utstorlekar (px) som får en egen avkodningsgraf vid start, utöver AF_STORLEK: mötet och mobilen hämtar 600 px
+UT_STORLEKAR = [int(v) for v in os.environ.get("AF_UT_STORLEKAR", "600").split(",") if v.strip()]
 
 os.chdir(_cwd)
 
@@ -441,11 +443,15 @@ class Motor:
         """Spelar in graferna för lyssnande och tal direkt vid start (annars fick första svaret vänta på inspelningen)."""
         t = time.perf_counter()
         x = (np.random.default_rng(0).standard_normal(16000 * 2) * 1000).astype("<i2")
-        for lyssna in (True, False):
-            s = Session(self, 0)
-            pcm = np.repeat(x, 3)[::2].tobytes()  # ~2 s, 24 kHz
-            s.lagg_ljud(pcm, "user" if lyssna else "avatar")
-            s.step(False, lyssna=lyssna)
+        self._varmar = True
+        for ut in [None] + UT_STORLEKAR:  # avkodningens graf per utstorlek (1280 och mötets 600)
+            for lyssna in (True, False):
+                s = Session(self, 0)
+                s.ut_w = ut
+                pcm = np.repeat(x, 3)[::2].tobytes()  # ~2 s, 24 kHz
+                s.lagg_ljud(pcm, "user" if lyssna else "avatar")
+                s.step(False, lyssna=lyssna)
+        self._varmar = False
         lora.SKALA[0] = 0.0
         print(f"förvärmning (grafer för lyssnande och tal): {time.perf_counter() - t:.1f} s", flush=True)
 
@@ -625,17 +631,19 @@ class Motor:
         fotot flyttas med avkodarens rörelsefält, och det som är finare än modellens 512 px (hårstrån, porer, tyg)
         läggs på. Där fotot inte stämmer med det modellen ritar (öppen mun, tänder, slutna ögon) används bara
         modellens bild."""
-        if not hasattr(self, "_src_hi") or self._src_hi.shape[-1] != side:
+        hi = self.__dict__.setdefault("_src_hi_d", {})  # per storlek: graferna (en per utstorlek) pekar på sin egen
+        if side not in hi:
             x0, y0, x1, y1 = self.box
             src = cv2.cvtColor(self.fullp[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)
             if src.shape[0] != side:
                 src = cv2.resize(src, (side, side), interpolation=cv2.INTER_AREA)
-            self._src_hi = (torch.from_numpy(src).cuda().permute(2, 0, 1)[None].float() / 127.5 - 1)
+            hi[side] = (torch.from_numpy(src).cuda().permute(2, 0, 1)[None].float() / 127.5 - 1)
+        src_hi = hi[side]
         with torch.autocast("cuda", enabled=False):
             img = img.float()
             grid = F.interpolate(flow.float().permute(0, 3, 1, 2), size=(side, side), mode="bilinear",
                                  align_corners=False).permute(0, 2, 3, 1)
-            warped = F.grid_sample(self._src_hi.expand(len(img), -1, -1, -1), grid, mode="bilinear",
+            warped = F.grid_sample(src_hi.expand(len(img), -1, -1, -1), grid, mode="bilinear",
                                    padding_mode="border", align_corners=False)
             lag = F.interpolate(F.interpolate(warped, size=(512, 512), mode="area"), size=(side, side), mode="bicubic",
                                 align_corners=False)
@@ -652,22 +660,24 @@ class Motor:
                 X0, Y0, X1, Y1 = round(x0 * f), round(y0 * f), round(x1 * f), round(y1 * f)
                 hw = X1 - X0, Y1 - Y0
                 skarp = sr.skala_rekt(img[:, :, y0:y1, x0:x1], hw, MUNSR_BLAND)
-                if not hasattr(self, "_mun_kant") or self._mun_kant.shape[-2:] != hw:
+                kd = self.__dict__.setdefault("_mun_kant_d", {})
+                if hw not in kd:
                     yy = torch.linspace(0, 1, hw[1], device=img.device)[:, None]
                     xx = torch.linspace(0, 1, hw[0], device=img.device)[None, :]
                     kant = lambda t: torch.clamp(torch.minimum(t, 1 - t) / 0.2, 0, 1)
-                    self._mun_kant = (kant(yy) * kant(xx))[None, None]
-                v = self._mun_kant * (1 - m[:, :, Y0:Y1, X0:X1])
+                    kd[hw] = (kant(yy) * kant(xx))[None, None]
+                v = kd[hw] * (1 - m[:, :, Y0:Y1, X0:X1])
                 ut[:, :, Y0:Y1, X0:X1] = ut[:, :, Y0:Y1, X0:X1] + v * (skarp - bas[:, :, Y0:Y1, X0:X1])
             return ut.clamp(-1, 1)
 
-    def _decode_hel(self, lat10: torch.Tensor, side: int) -> list[np.ndarray]:
+    def _decode_hel(self, lat10: torch.Tensor, side: int, S: int = HEL_STORLEK) -> list[np.ndarray]:
         """Helbilden helt på grafikkortet: avkodning, fotots detaljer (i arbetsstorleken, inte hela rutans 1828 px med
         v5), och sedan stabilisering, utsnitt och förminskning till HEL_STORLEK i ett enda grid_sample. Med v5 i 1280
         px tog det förut 43-46 ms/bild (warpAffine och resize på processorn i full rutstorlek). Grafikkortsdelen är
         en CUDA-graf (graf.Inspelad): ett paket i stället för hundratals anrop, som annars fick vänta bakom
         språkmodellen (145 ms i stället för 55 när den skrev samtidigt)."""
         n = lat10.shape[1]
+        _t = _tid(None)
         Ms = self.stabil_M(lat10[0]) if getattr(self, "stabil", None) is not None else None
         if Ms is None:
             sc, tx, ty = np.ones(n), np.zeros(n), np.zeros(n)
@@ -681,16 +691,28 @@ class Motor:
             sc, tx, ty = Mn[:, 0, 0], Mn[:, 0, 2], Mn[:, 1, 2]
         stt = torch.from_numpy(np.stack([sc, tx, ty]).astype(np.float32)).cuda()
         if GRAF:
-            if getattr(self, "_hel_graf", None) is None:
-                self._hel_graf = graf.Inspelad(lambda l, s3: self._hel_gpu(l, s3, side), pool=self._graf_pool)
-            arr = self._hel_graf(lat10.float(), stt)
+            # en graf per utstorlek (mötet 600 px, datorn 1280): bilden ritas direkt i den storlek mottagaren vill ha.
+            # Förut alltid 1280 och sedan förminskning på processorn: graf 27, kopia 5 och JPEG 8 ms per block.
+            # Grafer spelas bara in under uppvärmningen (forvarm): en inspelning mitt i drift krockar med röstens
+            # räkning i samma process. Storlekar som inte är inspelade ritas i 1280 och förminskas av servern.
+            gd = self.__dict__.setdefault("_hel_grafer", {})
+            if S not in gd:
+                if S == HEL_STORLEK or getattr(self, "_varmar", False):  # (1280 spelas in redan när tomgången ritas)
+                    gd[S] = graf.Inspelad(lambda l, s3, S=S: self._hel_gpu(l, s3, side, S), pool=self._graf_pool)
+                else:
+                    S = HEL_STORLEK
+            _t = _tid(_t, "avk:stabil")
+            arr = gd[S](lat10.float(), stt)
+            _t = _tid(_t, "avk:graf")
         else:
-            arr = self._hel_gpu(lat10, stt, side)
-        return list(arr.cpu().numpy())
+            arr = self._hel_gpu(lat10, stt, side, S)
+        ut = list(arr.cpu().numpy())
+        _tid(_t, "avk:kopia")
+        return ut
 
-    def _hel_gpu(self, lat10: torch.Tensor, stt: torch.Tensor, side: int) -> torch.Tensor:
+    def _hel_gpu(self, lat10: torch.Tensor, stt: torch.Tensor, side: int, S: int = HEL_STORLEK) -> torch.Tensor:
         """lat10 (1,10,D), stt (3,10): skala, dx, dy (stabiliseringen i rutans pixlar) -> (10, S, S, 3) uint8 BGR."""
-        work = min(side, int(round(HEL_STORLEK / (1 - 2 * HEL_INSET))))
+        work = min(side, int(round(S / (1 - 2 * HEL_INSET))))
         if DETALJ > 0:
             img, flow = self._trt(lat10.float()) if self._trt is not None else self._dec_flode(lat10)
             img = self._detaljer(img, flow, work)
@@ -698,7 +720,6 @@ class Motor:
             img = self.G.decode_block(lat10, self.s_r, self.feats10, BLOCK, 1)
             img = F.interpolate(img.float(), size=(work, work), mode="bilinear", align_corners=False)
         r = work / side
-        S = HEL_STORLEK
         i0 = HEL_INSET * work
         nw = work - 2 * i0
         u = (torch.arange(S, device="cuda", dtype=torch.float32) + 0.5) * nw / S + i0 - 0.5  # målpixel i arbetsrutan
@@ -708,20 +729,26 @@ class Motor:
         sy = (gy[None] - ty[:, None, None]) / sc[:, None, None]
         grid = torch.stack([(2 * sx + 1) / work - 1, (2 * sy + 1) / work - 1], -1)
         with torch.autocast("cuda", enabled=False):
-            ut = F.grid_sample(img.float(), grid, mode="bilinear", padding_mode="border", align_corners=False)
+            # i de små utstorlekarna är omsamplingen 1:1 med delpixelförskjutning (stabiliseringen): bikubiskt, annars
+            # blev munnen mjukare än när 1280-bilden förminskades (skärpa 24 mot 26 %, mat.py)
+            ut = F.grid_sample(img.float(), grid, mode="bilinear" if S >= HEL_STORLEK else "bicubic",
+                               padding_mode="border", align_corners=False)
         return ((ut.clamp(-1, 1) + 1) * 127.5).round().byte().flip(1).permute(0, 2, 3, 1).contiguous()
 
     def decode(self, lat10: torch.Tensor, gest: np.ndarray | None = None, tyst: np.ndarray | None = None,
-               filt: dict | None = None) -> list[np.ndarray]:
+               filt: dict | None = None, ut: int | None = None) -> list[np.ndarray]:
         """10 latenter -> 10 helbilder (BGR, v4-bildens storlek), stabiliserade (se stabil_fit). filt: darrfiltrets
         tillstånd för en ström (efter justera: dess vinkelkorrigering per bild lade själv till darr, 0,08 -> 0,10)."""
+        _t = _tid(None)
         lat10 = self.justera(lat10, gest, tyst)
         if filt is not None:
             lat10, filt["st"] = self.darr(lat10, filt.get("st"))
+        _tid(_t, "avk:justera+darr")
         x0, y0, x1, y1 = self.box
         side = x1 - x0
         if HEL:
-            return self._decode_hel(lat10, side)
+            S = HEL_STORLEK if not ut or ut >= HEL_STORLEK else max(256, int(ut) // 2 * 2)
+            return self._decode_hel(lat10, side, S)
         if DETALJ > 0:  # finstrukturen från källfotot (se _detaljer)
             img, flow = self._dec_flode(lat10)
             img = self._detaljer(img, flow, side)
@@ -1149,7 +1176,8 @@ class Session:
                     vis = idle_fort * (1 - w) + vis.float() * w
                 vis = self._skarv(vis)
                 _t = _tid(_t, "drift+skarv")
-                frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt)
+                frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt,
+                                  ut=getattr(self, "ut_w", None))
                 _tid(_t, "avkoda", slut=True)
             take = BLOCK if (not final or hel) else min(BLOCK, n_tot - self.k)
             out += frames[:take]
@@ -1174,5 +1202,5 @@ class Session:
                 blk = lat[:, i:i + BLOCK]
                 if blk.shape[1] < BLOCK:
                     blk = torch.cat([blk, blk[:, -1:].expand(1, BLOCK - blk.shape[1], -1)], 1)
-                out += m.decode(blk, self._gest(self.k + i), np.ones(BLOCK), self._filt)
+                out += m.decode(blk, self._gest(self.k + i), np.ones(BLOCK), self._filt, ut=getattr(self, "ut_w", None))
         return out[:n], (r + n) % N

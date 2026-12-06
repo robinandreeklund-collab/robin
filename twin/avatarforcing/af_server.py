@@ -123,6 +123,7 @@ class H(BaseHTTPRequestHandler):
             if s is None:
                 s = SESS[sid] = am.Session(M, self._state(q))
             s.t = time.time()
+            s.ut_w = w  # motorn ritar direkt i den bredd som skickas
             if bild:  # kamerabild: användarens ansikte -> rörelsen för bildrutorna som kommer
                 s.lagg_kamera(body)
                 return s, [], None, s.k
@@ -165,7 +166,11 @@ class H(BaseHTTPRequestHandler):
         if len(SESS) < fore:  # sessionernas KV-minne är fritt: lämna tillbaka det till kortet, som delas med hjärnan och
             import torch      # rösten (annars växte servern 4,2 -> 5,4 GB och tryckte ut dem i delat minne: osynkat)
             gpu_run(torch.cuda.empty_cache)
+        _tj = time.perf_counter()
         jpgs = list(_JPEG.map(lambda f: jpg(f, w, qual), frames))  # parallellt: 22 ms -> 3 ms per block
+        if am.TID and jpgs:
+            am._TIDER.setdefault("srv:jpeg", []).append((time.perf_counter() - _tj) * 1000)
+            am._TIDER.setdefault("srv:allt", []).append((time.perf_counter() - t0) * 1000)
         if jpgs:
             print(f"{'lyssna' if lyssna else 'ström'} {sid[:6]}: {len(jpgs)} bilder på {time.perf_counter() - t0:.2f} s",
                   flush=True)
