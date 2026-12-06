@@ -83,8 +83,6 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
     b.requestVideoFrameCallback(ritaB);
   };
   b.requestVideoFrameCallback(ritaB);
-  };
-  b.requestVideoFrameCallback(ritaB);
   // Chromes egna mått på mottagarsidan (det mötet upplever): frysningar enligt WebRTC-statistiken och tappade bilder
   let forraStat = null;
   const rtcStat = async () => {
