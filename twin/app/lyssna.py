@@ -30,6 +30,10 @@ PAUSE_MS = 600          # tystnad som avslutar en färdig mening
 LONG_MS = 1600          # tystnad som avslutar en mening som slutar mitt i
 FRAGA_MS = 450          # tystnad som räcker när tolkningen redan slutar med frågetecken (en färdig fråga)
 SMART_MS = 200          # engelska/tyska: räcker när texten ser färdig ut OCH Smart Turn hör ett avslut (turslut.py)
+# Efter ett påstående (punkt) väntas lite längre än efter en fråga: med ljudet i bitar om 64 ms (förut 256) gäller
+# gränsen exakt, och pausen mellan två meningar i samma tur ("Okay, company policy before we continue. Can you see
+# this?") räckte då för att han skulle börja svara mitt i (repetition 13).
+SMART_PUNKT_MS = 450
 SMART_P = 0.9
 SMART_P_SV = 0.95       # svenska (egen Smart Turn, twin/turslut_sv/trana.py): 2 % falska slut, 64 % av turerna efter 200 ms
 PAUS_START_S = 0.15     # så lång tystnad innan pausens tolkning startar (var 0,25 s; tolkningen är flaskhalsen)
@@ -314,7 +318,7 @@ class Session:
                     print("turslut:", e, flush=True)
                     self._smart_p = 0.0
             if self._smart_p >= (SMART_P_SV if sprak == "sv" else SMART_P):
-                need = SMART_MS
+                need = SMART_MS if partial.rstrip().endswith("?") else SMART_PUNKT_MS
         if trailing_ms >= need and covered:
             return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
                     "asr_ljud_s": getattr(self, "asr_ljud_s", None),

@@ -174,6 +174,16 @@ class Motor:
         agent = af.InferenceAgent(opt)
         os.chdir(_cwd)
         self.agent, self.G, self.dp = agent, agent.G, agent.data_processor
+        # Ansiktsdetektorn (face_alignment, SFD) sätter torch.backends.cudnn.benchmark = True i VARJE anrop, och flaggan
+        # gäller hela processen: efter första kamerabilden med ett ansikte provkörde rösten algoritmer för varje ny
+        # mening (första ljudet 2,8 s i stället för 0,13) och detektorns eget anrop tog 5-8 s (503 från proxyn, första
+        # frågan i ett möte 5 s sen). Kroken stänger av flaggan igen precis innan nätet räknar. (2026-12-07)
+        try:
+            self.dp.fa.face_detector.face_detector.register_forward_pre_hook(
+                lambda *_: setattr(torch.backends.cudnn, "benchmark", False))
+        except AttributeError as e:
+            print("OBS: kunde inte kroka ansiktsdetektorn (cudnn.benchmark kan slås på):", e, flush=True)
+        torch.backends.cudnn.benchmark = False
         # Mindre grafikminne (kortet delas med språkmodellen): ansiktsdetektorns landmärkesmodell används aldrig (bara
         # rutan behövs), och vikterna kan ligga i bf16 (allt körs ändå under bf16-autocast).
         self.dp.fa.face_alignment_net = None
@@ -1106,7 +1116,23 @@ class Session:
                 mo = None
                 if lyssna and self.user_motion:
                     fr = [self.user_motion[max(0, min(i, len(self.user_motion) - 1))] for i in range(self.k - 2, self.k + BLOCK)]
-                    mo = m.G.encode_user_motion([f if f is not None else m.still_frame for f in fr])
+                    # Varje kamerabild kodas en gång (en bild i taget, fast form) och raden sparas: förut kodades
+                    # blockets 12 rutor om varje gång fast kameran ger en ny bild varannan sekund, och det allra
+                    # första anropet tog 8 s (cuDNN valde algoritm för 12 bilder): första frågan i ett möte fick
+                    # vänta 5 s (repetition 13).
+                    mc = self.__dict__.setdefault("_mo_rad", {})
+                    rader = []
+                    for f in fr:
+                        if f is None:
+                            rader.append(m.still_row)
+                            continue
+                        r = mc.get(id(f))
+                        if r is None:
+                            if len(mc) > 64:
+                                mc.clear()
+                            r = mc[id(f)] = (f, m.G.encode_user_motion([f]))  # (bilden hålls kvar: id() får inte återanvändas)
+                        rader.append(r[1])
+                    mo = torch.cat(rader, 1)
                 _t = _tid(None)
                 cond = m.villkor(None if lyssna else win, win if lyssna else None, mo)
                 _t = _tid(_t, "villkor")

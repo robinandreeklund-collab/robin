@@ -250,28 +250,27 @@ async function levSteg() {
 
 function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(true)').catch(() => {}); }
 
+let senBild = null;
 async function svara(text, sprak = null) {
   tur = true;
   if (fortsattning && Date.now() - fortsattning.t < 15000) { text = fortsattning.text.replace(/\s+$/, '') + ' ' + text; logg('fortsättning på frågan, slås ihop'); }
   fortsattning = null; fragaNu = text; fragaT = Date.now();
   avbruten = false; avbrytCtl = new AbortController(); avbrytSid = randomUUID(); sagtNu = '';
-  await kor('__tvilling.lyssna(false)');
-  await kor('__tvilling.horUnderTal(true)').catch(() => {});
-  await kor('__tvilling.nyTur()').catch(() => {});
+  await kor('(__tvilling.lyssna(false), __tvilling.horUnderTal(true), __tvilling.nyTur(), __tvilling.rit(), 1)');  // ett anrop i stället för fyra
   logg(`hörde${sprak && sprak !== 'sv' ? ' (' + sprak + ')' : ''}: "${text}"`);
-  await kor('__tvilling.rit()').catch(() => {});  // nollställ sidans bildstatistik (sena bilder per svar)
   const t0 = Date.now();
   if (levPagar) await levPagar;  // lyssnarbilder som redan är på väg ska ligga före talet
   const frame = levIgang ? null : await kor('__tvilling.frys()');
   // stillbild av den man pratar med (bara i minnet); hjärnan tittar på den när frågan gäller att se ("ser du mig?")
-  const bild = await kor('__tvilling.bild()').catch(() => null);
+  // (den senaste bilden från var-sekund-fångsten duger: en ny fångst kostade 30-60 ms av varje svar)
+  const bild = senBild && Date.now() - senBild.t < 1300 ? senBild.b : await kor('__tvilling.bild()').catch(() => null);
   let res;
   try { res = await fetch(`${SERVER}/api/rt`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: avbrytCtl.signal,
     body: JSON.stringify({ text, vem: VEM, ...(levIgang ? { lsid: LSID } : { frame }), kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}), ...(sprak ? { sprak } : {}) }),
   }); } catch (e) { if (avbruten) return; throw e; }
   const las = res.body.getReader(), dek = new TextDecoder();
-  let buf = '', forsta = null, svar = '', resume = 0;
+  let buf = '', forsta = null, svar = '', resume = 0, tider = {};
   const klar = new Promise((r) => { klarCb = r; });
   for (;;) {
     let value, done;
@@ -287,7 +286,8 @@ async function svara(text, sprak = null) {
       if (ev.type === 'av') {
         forsta ??= Date.now() - t0;
         if (ev.text) { svar += (svar ? ' ' : '') + ev.text; sagtNu = svar; }
-        await kor(`__tvilling.push(${JSON.stringify({ audio: ev.audio, sr: ev.sr, frames: ev.frames, text: ev.text })})`);  // text: textningen
+        const pr = await kor(`__tvilling.push(${JSON.stringify({ audio: ev.audio, sr: ev.sr, frames: ev.frames, text: ev.text })})`);  // text: textningen
+        if (pr && typeof pr === 'object') tider = { ...pr, push_ms: Date.now() - t0 };
       } else if (ev.type === 'end') resume = ev.resume || 0;
       else if (ev.type === 'tavla') { const pa = await kor(`__tvilling.tavla(${JSON.stringify(ev)})`).catch((e) => logg('tavlan:', e.message)); logg(`tavlan: ${ev.typ || ev.op || ''} ${pa ? 'visas' : 'visas inte'}`); }
       else if (ev.type === 'skill') { await kor(`__tvilling.skill(${JSON.stringify(ev)})`).catch(() => {}); logg(`skill: ${ev.titel}`); }
@@ -295,7 +295,7 @@ async function svara(text, sprak = null) {
     }
   }
   await kor(`__tvilling.slut(${Number(resume)})`);
-  logg(`svarade på ${(forsta ?? 0) / 1000} s: "${svar}"`);
+  logg(`svarade på ${(forsta ?? 0) / 1000} s (första paketet i sidan efter ${tider.push_ms ?? '?'} ms, bilden ${tider.bild_ms ?? '?'} ms senare, ${tider.klippt_ms ?? 0} ms lyssnarbilder klippta): "${svar}"`);
   await Promise.race([klar, vila(120000)]);
   const rs = await kor('__tvilling.rit()').catch(() => null);  // bilder som kom > 60 ms efter förra (hack i bilden)
   if (rs) logg(`bilder: ${rs.n} visade, ${rs.sena} sena (> 60 ms), längsta ${rs.max} ms, ${rs.hopp} överhoppade`);
@@ -349,8 +349,9 @@ await fetch(`${SERVER}/api/ny_session`, { method: 'POST', headers: { 'Content-Ty
 setInterval(async () => {
   if (tur) return;
   const b = await kor('__tvilling.bild()').catch(() => null);
+  if (b) senBild = { b, t: Date.now() };
   if (b) fetch(`${SERVER}/api/kamera?kanal=meet`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: Buffer.from(b, 'base64') }).catch(() => {});
-}, 1500);
+}, 1000);
 logg(`lyssnar (pratar med "${VEM}"). Stäng Chrome eller tryck Ctrl+C för att avsluta.`);
 
 // Styrport (bara 127.0.0.1): POST /fraga med en text = som om någon i mötet sa den (test, eller "säg hej" i demon).

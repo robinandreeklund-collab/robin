@@ -19,6 +19,7 @@
   let talar = false, fryst = false, lyssnar = false, tNext = 0, slutResume = null;
   let horUnderTal = false;  // avbrott: mötesljudet går till roboten även medan tvillingen pratar
   const kallor = [];  // ljudkällorna som är schemalagda för talet (stoppas vid avbrott)
+  let tonBmp = null, tonT0 = 0, koMs = 0; const TON_S = 0.12;
   let lev = false, tLev = 0, talSlut = null;  // levande ström: allt i en tidslinje som slutar vid tLev
   let idleNasta = 0, idleT = 0, visadIdx = 0, cur = null;
   const pcs = [];
@@ -44,24 +45,50 @@
     vtrack = canvas.captureStream(0).getVideoTracks()[0];
     setInterval(() => { if (performance.now() - senastBild > 250) skickaBild(); }, 250);
     mix = actx.createGain();
-    const sp = actx.createScriptProcessor(4096, 1, 1);
-    const tyst = actx.createGain(); tyst.gain.value = 0;
-    mix.connect(sp); sp.connect(tyst); tyst.connect(actx.destination);
-    sp.onaudioprocess = (e) => {
-      const x = e.inputBuffer.getChannelData(0);
-      for (let i = 0; i < x.length; i += 16) nivaMax = Math.max(nivaMax, Math.abs(x[i]));
+    // Mötesljudet till roboten i bitar om 64 ms, räknat i en AudioWorklet (egen tråd). Förut ScriptProcessor med 4096
+    // prover (85 ms) och minst 0,2 s per bit: turslut och avbrott märktes upp till 0,26 s senare än de hördes. Med
+    // ScriptProcessor 1024 på huvudtråden hackade bilden i stället (47 anrop/s bredvid ritningen).
+    const skickaPcm = (y, topp) => {
+      nivaMax = Math.max(nivaMax, topp);
       if (!(lyssnar && !talar) && !horUnderTal) return;
-      const n = Math.floor(x.length / 3), y = new Int16Array(n);
-      for (let i = 0; i < n; i++) { const v = (x[3 * i] + x[3 * i + 1] + x[3 * i + 2]) / 3; y[i] = Math.max(-32768, Math.min(32767, v * 32767)); }
-      pcm16.push(y); pcmLen += n;
-      if (pcmLen >= SR_UT * 0.2) {
-        const all = new Int16Array(pcmLen); let o = 0; for (const b of pcm16) { all.set(b, o); o += b.length; }
-        pcm16 = []; pcmLen = 0;
-        const u8 = new Uint8Array(all.buffer); let s = '';
-        for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-        ut({ typ: 'ljud', b64: btoa(s) });
-      }
+      const u8 = new Uint8Array(y.buffer, y.byteOffset, y.byteLength); let s = '';
+      for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+      ut({ typ: 'ljud', b64: btoa(s) });
     };
+    const tyst = actx.createGain(); tyst.gain.value = 0; tyst.connect(actx.destination);
+    const medSkript = () => {  // reserv om sidan inte tillåter en worklet
+      const sp = actx.createScriptProcessor(2048, 1, 1);
+      mix.connect(sp); sp.connect(tyst);
+      sp.onaudioprocess = (e) => {
+        const x = e.inputBuffer.getChannelData(0); let topp = 0;
+        for (let i = 0; i < x.length; i += 16) topp = Math.max(topp, Math.abs(x[i]));
+        const n = Math.floor(x.length / 3), y = new Int16Array(n);
+        for (let i = 0; i < n; i++) { const v = (x[3 * i] + x[3 * i + 1] + x[3 * i + 2]) / 3; y[i] = Math.max(-32768, Math.min(32767, v * 32767)); }
+        skickaPcm(y, topp);
+      };
+    };
+    const kod = `registerProcessor('tvilling-in', class extends AudioWorkletProcessor {
+      constructor() { super(); this.y = new Int16Array(1024); this.n = 0; this.r = []; this.topp = 0; }
+      process(ins) {
+        const x = ins[0] && ins[0][0]; if (!x) return true;
+        for (let i = 0; i < x.length; i++) {
+          const v = x[i]; const a = v < 0 ? -v : v; if (a > this.topp) this.topp = a;
+          this.r.push(v);
+          if (this.r.length === 3) { const m = (this.r[0] + this.r[1] + this.r[2]) / 3; this.r.length = 0; this.y[this.n++] = Math.max(-32768, Math.min(32767, m * 32767)); }
+        }
+        if (this.n >= 1024) { const ut = this.y.slice(0, this.n); this.port.postMessage({ y: ut, topp: this.topp }, [ut.buffer]); this.n = 0; this.topp = 0; }
+        return true;
+      }
+    });`;
+    try {
+      const url = URL.createObjectURL(new Blob([kod], { type: 'text/javascript' }));
+      actx.audioWorklet.addModule(url).then(() => {
+        const nod = new AudioWorkletNode(actx, 'tvilling-in', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+        nod.port.onmessage = (e) => skickaPcm(e.data.y, e.data.topp);
+        mix.connect(nod); nod.connect(tyst);
+        ut({ typ: 'logg', text: 'mötesljudet via AudioWorklet (64 ms)' });
+      }).catch((e) => { ut({ typ: 'logg', text: 'ingen AudioWorklet (' + e.message + '), ScriptProcessor i stället' }); medSkript(); });
+    } catch (e) { medSkript(); }
     setInterval(rita, 8);  // inte requestAnimationFrame: den stannar när fönstret är dolt
   }
 
@@ -144,7 +171,12 @@
       rit.hopp += i;
       const pn = performance.now(); if (rit.t) { const dt = pn - rit.t; rit.max = Math.max(rit.max, dt); if (dt > 60) rit.sena++; } rit.t = pn; rit.n++;
       const f = kö[i]; kö.splice(0, i + 1);
-      if (f.bmp !== 'fel') { if (cur && cur !== f && cur.bmp && cur.bmp !== 'fel') cur.bmp.close(); cur = f; if (f.idx !== undefined) visadIdx = f.idx; komponera(); }
+      if (f.bmp !== 'fel') {
+        if (cur && cur !== f && cur.bmp && cur.bmp !== 'fel') {
+          if (f.ton) { if (tonBmp) tonBmp.close(); tonBmp = cur.bmp; tonT0 = now; } else cur.bmp.close();
+        }
+        cur = f; if (f.idx !== undefined) visadIdx = f.idx; komponera();
+      }
     } else if (performance.now() - senastBild > 120) komponera();  // inga nya ansiktsbilder: tavlan och texten ändå
     if (lev) {  // levande: talet är slut när dess sista bild har visats; lyssnandet fortsätter i samma ström
       if (talar && talSlut !== null && now >= talSlut) { talar = false; talSlut = null; ut({ typ: 'klar' }); }
@@ -195,6 +227,10 @@
     faceX += (mal - faceX) * 0.12; if (Math.abs(mal - faceX) < 0.5) faceX = mal;
     if (ok(cur)) {
       g.drawImage(cur.bmp, faceX, 0, FACE, FACE);
+      if (tonBmp) {  // svaret klipper in: den sista lyssnarbilden tonas ut över talets första bilder
+        const a = 1 - (actx.currentTime - tonT0) / TON_S;
+        if (a <= 0) { tonBmp.close(); tonBmp = null; } else { g.globalAlpha = a; g.drawImage(tonBmp, faceX, 0, FACE, FACE); g.globalAlpha = 1; }
+      }
       try { ritaSidor(); } catch (e) { /* aldrig stoppa bilden */ }
     }
     if (tavla.pa) ritaTavla(pn);
@@ -327,7 +363,19 @@
     push(ev) {
       init();
       const now = actx.currentTime;
-      if (!talar) { talar = true; ut({ typ: 'talar' }); if (!lev) { tNext = now + BUFFERT_S; kö = []; } }
+      const forsta = !talar;
+      if (!talar) {
+        talar = true; ut({ typ: 'talar' });
+        if (!lev) { tNext = now + BUFFERT_S; kö = []; }
+        else {
+          // Svaret klipper in: lyssnarbilderna som låg i förväg (upp till 0,7 s) kastas, och den första talbilden tonas
+          // in över den sista lyssnarbilden (TON_S). Förut väntade svaret på hela kön: 0,35-0,9 s av svarstiden.
+          const klipp = now + 0.02 + FORSKJUT_S;
+          koMs = Math.max(0, Math.round((tLev - klipp) * 1000));
+          for (const f of kö) if (f.t > klipp && f.bmp && f.bmp !== 'fel') f.bmp.close();
+          kö = kö.filter((f) => f.t <= klipp); tLev = Math.min(tLev, klipp);
+        }
+      }
       let dur = (ev.frames || []).length / FPS;
       // bilden: i tidslinjen (levande: efter det som redan visas); rösten FORSKJUT_S före sina bilder
       const bildStart = lev ? Math.max(tLev, now + 0.02 + FORSKJUT_S) : Math.max(tNext, now + 0.02) + FORSKJUT_S;
@@ -345,8 +393,9 @@
         while (texter.length > 40) texter.shift();
       }
       const fr = ev.frames || [], steg = fr.length ? dur / fr.length : 0;
-      fr.forEach((f, k) => kö.push({ t: bildStart + k * steg, blob: blob(f) }));
+      fr.forEach((f, k) => kö.push({ t: bildStart + k * steg, blob: blob(f), ton: forsta && lev && k === 0 }));
       if (lev) tLev = bildStart + dur; else tNext = bildStart - FORSKJUT_S + dur;
+      if (forsta) return { bild_ms: Math.round((bildStart - now) * 1000), klippt_ms: koMs };
       return Math.round(((lev ? tLev : tNext) - now) * 1000);
     },
     slut(resume) {
