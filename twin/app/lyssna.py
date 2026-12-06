@@ -31,6 +31,7 @@ LONG_MS = 1600          # tystnad som avslutar en mening som slutar mitt i
 FRAGA_MS = 450          # tystnad som räcker när tolkningen redan slutar med frågetecken (en färdig fråga)
 SMART_MS = 200          # engelska/tyska: räcker när texten ser färdig ut OCH Smart Turn hör ett avslut (turslut.py)
 SMART_P = 0.9
+SMART_P_SV = 0.95       # svenska (egen Smart Turn, twin/turslut_sv/trana.py): 2 % falska slut, 64 % av turerna efter 200 ms
 PAUS_START_S = 0.15     # så lång tystnad innan pausens tolkning startar (var 0,25 s; tolkningen är flaskhalsen)
 MAX_S = 25.0            # längsta yttrande
 NOISE_S = 3.0           # så länge utan tal innan det räknas som brus
@@ -299,19 +300,20 @@ class Session:
                 return self._done(partial)
             return {**base, "state": "listening"}
         need = LONG_MS if looks_unfinished(partial) else FRAGA_MS if partial.rstrip().endswith("?") else PAUSE_MS
-        # Turslut från ljudet (turslut.py, Smart Turn v3): engelska och tyska, när texten redan ser färdig ut. Hör
-        # modellen ett avslut räcker 200 ms tystnad; annars gäller gränserna ovan (svenska finns inte i modellen).
+        # Turslut från ljudet (turslut.py): Smart Turn v3.2 för engelska och tyska, egen svensk modell för svenska,
+        # när texten redan ser färdig ut. Hör modellen ett avslut räcker 200 ms tystnad; annars gäller gränserna ovan.
+        sprak = getattr(self, "lang", None) or "sv"
         if (need < LONG_MS and trailing_ms >= SMART_MS and covered and partial.rstrip()[-1:] in ("?", ".", "!")
-                and getattr(self, "lang", None) in ("en", "de") and turslut.finns()):
+                and turslut.finns(sprak)):
             if getattr(self, "_smart_n", None) != n:  # en gång per ljudbit
                 self._smart_n = n
                 try:
-                    self._smart_p, ms = turslut.sannolikhet(self.a16[:n])
+                    self._smart_p, ms = turslut.sannolikhet(self.a16[:n], sprak)
                     self.marks["smart_ms"] = ms
                 except Exception as e:  # noqa: BLE001 - utan modellen gäller tystnadsgränserna
                     print("turslut:", e, flush=True)
                     self._smart_p = 0.0
-            if self._smart_p >= SMART_P:
+            if self._smart_p >= (SMART_P_SV if sprak == "sv" else SMART_P):
                 need = SMART_MS
         if trailing_ms >= need and covered:
             return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
