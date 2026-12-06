@@ -112,6 +112,11 @@ let sid = randomUUID(), skickar = Promise.resolve(), tur = false, klarCb = null;
 // Pratar någon i minst 0,7 s och det inte bara är "mm", "yeah" eller "okay", tystnar han direkt, historiken får bara
 // det som hann sägas, och samma lyssning fortsätter: det personen säger blir nästa fråga.
 let avbrytSid = null, avbrytCtl = null, avbruten = false, sagtNu = '';
+// Fortsättning: pausade personen mitt i frågan ("Any last words before I hang up, Robin? ... Or whoever you are.")
+// hann han börja svara och blev avbruten av resten av frågan. Avbryts han inom FORTS_MS, eller innan mer än
+// reaktionen hunnit höras, är det nya en fortsättning: båda delarna blir en fråga (repetition 10, 2026-12-06).
+let fragaNu = '', fragaT = 0, fortsattning = null;
+const FORTS_MS = 3500;
 const AVBRYT_TAL_S = 0.5;  // "mm", "yeah", "okay" är kortare än så (och filtreras på text när den finns)
 // Eko: hör han sin egen röst (testsidan, där mötet och roboten är samma sida, eller högtalare i ett rum) ska det aldrig
 // räknas som ett avbrott. I testläget krävs därför igenkänd text som inte liknar det han själv säger; i Meet (som
@@ -173,6 +178,8 @@ async function avbrottIn(pcm, s) {
     try { avbrytCtl.abort(); } catch { /* */ }
     const r2 = await kor('__tvilling.avbryt()').catch(() => ({ sagt: '' }));
     await kor('__tvilling.horUnderTal(false)').catch(() => {});
+    const baraReaktion = !(r2.sagt || '').replace(/^[^.!?…]*(\.\.\.|…)\s*/, '').trim();
+    fortsattning = (Date.now() - fragaT < FORTS_MS || baraReaktion) && fragaNu ? { text: fragaNu, t: Date.now() } : null;
     logg(`avbruten efter ${Date.now() - t0} ms (${st.tal_s ?? '?'} s tal: "${del}"); hann säga: "${(r2.sagt || '').slice(0, 80)}"`);
     fetch(`${SERVER}/api/avbruten`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vem: VEM, kanal: 'meet', sagt: r2.sagt || '' }) }).catch(() => {});
     tur = false; klarCb = null;
@@ -245,11 +252,14 @@ function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(tr
 
 async function svara(text, sprak = null) {
   tur = true;
+  if (fortsattning && Date.now() - fortsattning.t < 15000) { text = fortsattning.text.replace(/\s+$/, '') + ' ' + text; logg('fortsättning på frågan, slås ihop'); }
+  fortsattning = null; fragaNu = text; fragaT = Date.now();
   avbruten = false; avbrytCtl = new AbortController(); avbrytSid = randomUUID(); sagtNu = '';
   await kor('__tvilling.lyssna(false)');
   await kor('__tvilling.horUnderTal(true)').catch(() => {});
   await kor('__tvilling.nyTur()').catch(() => {});
   logg(`hörde${sprak && sprak !== 'sv' ? ' (' + sprak + ')' : ''}: "${text}"`);
+  await kor('__tvilling.rit()').catch(() => {});  // nollställ sidans bildstatistik (sena bilder per svar)
   const t0 = Date.now();
   if (levPagar) await levPagar;  // lyssnarbilder som redan är på väg ska ligga före talet
   const frame = levIgang ? null : await kor('__tvilling.frys()');
@@ -287,6 +297,8 @@ async function svara(text, sprak = null) {
   await kor(`__tvilling.slut(${Number(resume)})`);
   logg(`svarade på ${(forsta ?? 0) / 1000} s: "${svar}"`);
   await Promise.race([klar, vila(120000)]);
+  const rs = await kor('__tvilling.rit()').catch(() => null);  // bilder som kom > 60 ms efter förra (hack i bilden)
+  if (rs) logg(`bilder: ${rs.n} visade, ${rs.sena} sena (> 60 ms), längsta ${rs.max} ms, ${rs.hopp} överhoppade`);
   if (avbruten) return;  // avbrottet har redan tagit över lyssnandet
   avbrytSid = null; await kor('__tvilling.horUnderTal(false)').catch(() => {});
   slappTur();

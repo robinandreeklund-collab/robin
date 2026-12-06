@@ -451,6 +451,11 @@ SKRATT_NEJ = re.compile(r"\b(nervous|nervös|aufgeregt|nerv\w*|sad|ledsen|trauri
 # utrop i början av ett svar som redan har fått en förinspelad reaktion (server.py, valj_kvitto)
 KVITTO_ORD = re.compile(r"^\s*((hmm+|hm+|mm+|mhm|right|okay|ok|yeah|yes|ah|oh|ooh|well|ja+|okej|oj|also|alltså|nja|tja)"
                         r"\b[\s,.!…]*)+", re.I)
+# Reaktionens egna fraser upprepade av modellen: "Oh! Okay, let me have a look at this... Let me have a look at this...
+# No way." (repetition 9, 2026-12-06). Stryks tillsammans med utropen ovan.
+KVITTO_FRAS = re.compile(r"^\s*(let me (see|think|look|have a look)( at (this|that|it))?( here)?( what we have here)?|"
+                         r"(good|great|interesting) question|let's see|lass mich (mal )?(überlegen|sehen|schauen)|"
+                         r"mal sehen|gute frage|låt (mig|mej) (se|tänka|kolla)|bra fråga|vi får se)\b[\s,.!…]*", re.I)
 # Efter reaktionen fortsatte modellen ibland som på samma mening: "Right. and my system waits ..." (2026-12-06)
 BINDEORD_START = re.compile(r"^\s*(and|so|but|because|och|så|men|eftersom|för att|und|aber|weil)\b[\s,]*", re.I)
 _PERSONNAMN = {"t": 0.0, "re": None}
@@ -770,8 +775,18 @@ class Twin:
             self._skapad = skapad
             fran = max(skapad, datetime.now() - timedelta(minutes=30)).isoformat(timespec="seconds")
         rows = self.con.execute(
-            "SELECT roll, text, meddelanden FROM samtal WHERE person = ? AND tid >= ? ORDER BY id DESC LIMIT ?",
+            "SELECT id, roll, text, meddelanden FROM samtal WHERE person = ? AND tid >= ? ORDER BY id DESC LIMIT ?",
             (self.listener, fran, config.HISTORY_TURNS)).fetchall()
+        if self.listener == PUBLIK and rows:
+            # Stegvis fönster: när det glider en replik per fråga ändras början av historiken varje gång, och
+            # språkmodellen räknar om hela historiken (promptcachen gäller bara ett oförändrat prefix): 1-3 s till första
+            # ordet i Meet-repetitionen mot 0,1-0,5 s med kort historik. Nu ligger början still tills fönstret är fullt,
+            # och klipps då ner till hälften på en gång. (Offentligt finns ingen sammanfattning som behöver glidet.)
+            ankare = getattr(self, "_hist_ankare", 0)
+            rows = [r for r in rows if r["id"] >= ankare]
+            if len(rows) >= config.HISTORY_TURNS:
+                rows = rows[: config.HISTORY_TURNS // 2]
+                self._hist_ankare = rows[-1]["id"]
         out = []
         for r in reversed(rows):
             if r["meddelanden"]:
@@ -1393,7 +1408,9 @@ class Twin:
                     if not answer and SKRATT_START.match(ok):
                         self._skratt_svar = getattr(self, "_svar_nr", 0)
                     if redan_sagt and not answer:  # reaktionen hördes redan: inget nytt "Hmm," eller "Okay," först
-                        ok = BINDEORD_START.sub("", KVITTO_ORD.sub("", ok)).lstrip()
+                        for _ in range(3):  # "Okay, let me see here, hmm..." kan blanda utrop och fraser
+                            ok = KVITTO_FRAS.sub("", KVITTO_ORD.sub("", ok))
+                        ok = BINDEORD_START.sub("", ok).lstrip()
                         if not ok:
                             continue
                         ok = ok[:1].upper() + ok[1:]

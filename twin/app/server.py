@@ -317,6 +317,10 @@ def varm_upp():
 
 RT_AKTIVA = [0]  # svar som räknas just nu (röst/ansikte/hjärna på grafikkortet)
 RT_AKTIVA_LAS = threading.Lock()
+# Pågående svar per kanal (mötet): /api/avbruten stoppar dem direkt. Förut märkte servern avbrottet först när nästa
+# paket skulle skrivas, och ansiktstråden väntade upp till FORE_MAX_S på uppspelningen. Under tiden höll det
+# avbrutna svaret ansiktets ström, och mötet såg en stillbild i 1,7-2,4 s (repetition 10, 2026-12-06).
+RT_PAGAR: dict = {}
 
 
 def hittills_senare(twin, lock, vanta_s: float = 0.5):
@@ -1049,6 +1053,9 @@ class Handler(BaseHTTPRequestHandler):
             kan = req.get("kanal")
             tw, lk = twin_for(vem_i_kanal(req.get("vem"), kan), False, kan)
             sagt = (req.get("sagt") or "").strip()
+            with RT_AKTIVA_LAS:  # svaret som pågår i kanalen slutar räkna röst, ansikte och hjärna nu
+                for nk in RT_PAGAR.get(kan, []):
+                    nk["v"] = True
 
             def klipp():  # när hjärnan har skrivit klart (den håller låset) och sparat hela svaret
                 with lk:
@@ -1211,6 +1218,9 @@ class Handler(BaseHTTPRequestHandler):
         paket = []  # per av-paket: när ljudet kom från rösten, ansiktets tid, när det skickades och hur länge det tog
 
         nerkopplad = {"v": False}  # mottagaren har kopplat ner (avbrott i mötet): sluta räkna röst och ansikte
+        if kanal:
+            with RT_AKTIVA_LAS:
+                RT_PAGAR.setdefault(kanal, []).append(nerkopplad)
 
         def emit(obj):
             if nerkopplad["v"]:
@@ -1337,6 +1347,8 @@ class Handler(BaseHTTPRequestHandler):
             # ansiktet ritar en kort tankepaus i stället för att stå still.
             spelat = {"t0": None, "s": 0.0}
             while True:
+                if nerkopplad["v"]:  # avbrutet (/api/avbruten): släpp ansiktets ström direkt
+                    break
                 # I takt: högst FORE_MAX_S före uppspelningen. Förut ritades hela reaktionen direkt, just när hjärnan
                 # läste bilden och rösten startade, och rösten fick sitt första ljud först efter 1,5-2,8 s.
                 if spelat["t0"] and spelat["t0"] + spelat["s"] - time.perf_counter() > FORE_MAX_S and not pcm_q.empty():
@@ -1542,6 +1554,8 @@ class Handler(BaseHTTPRequestHandler):
             last.klar.set()  # avbrutet svar: mättråden ska inte gå kvar
             with RT_AKTIVA_LAS:
                 RT_AKTIVA[0] -= 1
+                if kanal and nerkopplad in RT_PAGAR.get(kanal, []):
+                    RT_PAGAR[kanal].remove(nerkopplad)
 
     def _chat(self, text: str, who: str, frame: int | None = None, proactive: bool = False):
         self.send_response(200)

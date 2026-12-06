@@ -139,6 +139,10 @@ FAMILJ_SVAR = re.compile(r"\b(kids?|kiddos|children|child|kinder|kind|barnen|bar
                          r"sons?|daughters?|söhne|sohn|tochter|töchter|dotter|döttrar|söner|sonen)\b", re.I)
 
 
+# Familjen nämnd utan att någon frågat: "family time", "Family matters stay between us" (repetition 9, 2026-12-06).
+FAMILJ_FORBI = re.compile(r"\b(famil(y|ies|ie|ien|j|jen|jer)|partner|married|verheiratet)\b", re.I)
+
+
 def lacka(s: str, familj_ok: bool = True) -> str | None:
     """Vilken sorts privat uppgift meningen innehåller, eller None. Används på varje mening i publikt läge.
     familj_ok=False: frågan gällde inte familjen, så barn och partner nämns inte alls."""
@@ -151,7 +155,7 @@ def lacka(s: str, familj_ok: bool = True) -> str | None:
             return namn
     if publik_namn(s):
         return "namn"
-    if not familj_ok and FAMILJ_SVAR.search(s):
+    if not familj_ok and (FAMILJ_SVAR.search(s) or FAMILJ_FORBI.search(s)):
         return "familj i förbigående"
     return None
 

@@ -71,20 +71,48 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
   // som intervjuaren: videon ritas på en canvas i 1280x720 (MediaRecorder låser annars storleken vid första bilden,
   // och WebRTC börjar lågupplöst), och den verkliga upplösningen loggas
   const cv = document.createElement('canvas'); cv.width = 1280; cv.height = 720; const cg = cv.getContext('2d');
-  setInterval(() => { if (b.videoWidth) cg.drawImage(b, 0, 0, 1280, 720); }, 40);
+  // Varje mottagen bild ritas när den kommer (requestVideoFrameCallback) och skickas till inspelningen med requestFrame.
+  // Förut ritade en setInterval på 40 ms: timerns egna hack blev 0,12-0,36 s "frysningar" i inspelningen, fast sidan
+  // och WebRTC levererade alla bilder (repetition 10, 2026-12-06).
+  const cvSpar = cv.captureStream(0).getVideoTracks()[0];
+  const mott = { n: 0, luckor: 0, max: 0, t: 0 };  // bilder som mottagaren visade, och glapp över 100 ms mellan dem
+  const ritaB = (nu) => {
+    if (b.videoWidth) { cg.drawImage(b, 0, 0, 1280, 720); cvSpar.requestFrame(); }
+    if (mott.t) { const dt = nu - mott.t; mott.max = Math.max(mott.max, dt); if (dt > 100) mott.luckor++; }
+    mott.t = nu; mott.n++;
+    b.requestVideoFrameCallback(ritaB);
+  };
+  b.requestVideoFrameCallback(ritaB);
+  };
+  b.requestVideoFrameCallback(ritaB);
+  // Chromes egna mått på mottagarsidan (det mötet upplever): frysningar enligt WebRTC-statistiken och tappade bilder
+  let forraStat = null;
+  const rtcStat = async () => {
+    let v = null; (await syster.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'video') v = r; });
+    if (!v) return '';
+    const nu = { f: v.freezeCount || 0, fs: v.totalFreezesDuration || 0, d: v.framesDropped || 0, p: v.totalPausesDuration || 0 };
+    const f = forraStat || { f: 0, fs: 0, d: 0, p: 0 }; forraStat = nu;
+    const m = { ...mott }; mott.n = 0; mott.luckor = 0; mott.max = 0;
+    return ' | mottagaren: ' + m.n + ' bilder, ' + m.luckor + ' glapp > 100 ms (längsta ' + Math.round(m.max) + ' ms), WebRTC-frysningar ' + (nu.f - f.f) + ' (' + (nu.fs - f.fs).toFixed(2) + ' s), tappade ' + (nu.d - f.d);
+  };
   setInterval(() => logg('upplösning ' + b.videoWidth + 'x' + b.videoHeight), 30000);
-  const strom = new MediaStream([cv.captureStream(25).getVideoTracks()[0], ...rec.stream.getAudioTracks()]);
+  const strom = new MediaStream([cvSpar, ...rec.stream.getAudioTracks()]);
   const mr = new MediaRecorder(strom, { mimeType: 'video/webm;codecs=vp9,opus', videoBitsPerSecond: 6e6 }), bitar = [];
   mr.ondataavailable = (e) => bitar.push(e.data); mr.start(1000);
   await new Promise((r) => setTimeout(r, 8000));  // roboten ska hinna börja lyssna
+  await rtcStat();  // nollställ
   const t00 = performance.now();
   for (let i = 0; i < ${filer.length}; i++) {
     if (VISA[i] && scen !== VISA[i]) { scen = VISA[i]; ritaSam(); await new Promise((r) => setTimeout(r, 1500)); }
     const ab = await ac.decodeAudioData(await (await fetch('/fraga' + i + '.wav')).arrayBuffer());
     const k = ac.createBufferSource(); k.buffer = ab; k.connect(mic); if (!${REN}) k.connect(rec); k.start();
-    const slutFraga = performance.now() + ab.duration * 1000;
-    await new Promise((r) => setTimeout(r, ab.duration * 1000 + 200));
+    // frågans slut = sista ljudet i filen (rösten lägger tystnad efter), och svarets början mäts på 20 ms när
+    // (förut 250 ms-steg: 0,98 / 1,23 / 1,48 / 1,74 s var bara stegen)
+    const kd = ab.getChannelData(0); let sist = kd.length - 1; while (sist > 0 && Math.abs(kd[sist]) < 0.01) sist--;
+    const slutFraga = performance.now() + (sist / ab.sampleRate) * 1000;
+    await new Promise((r) => setTimeout(r, (sist / ab.sampleRate) * 1000));
     let borjade = 0, tyst = 0, avbrot = false;
+    for (let u = 0; u < 400 && !borjade; u++) { if (niva() > 0.02 && performance.now() > slutFraga + 150) borjade = performance.now(); else await new Promise((r) => setTimeout(r, 20)); }
     for (let t = 0; t < 4 * 120; t++) {
       const n = niva();
       if (n > 0.02) { if (!borjade) borjade = performance.now(); tyst = 0; } else if (borjade) tyst += 250;
@@ -111,7 +139,7 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
       if (!borjade && t > 4 * 25) break;
       await new Promise((r) => setTimeout(r, 250));
     }
-    logg('fråga ' + (i + 1) + ': ' + (borjade ? 'svaret började ' + ((borjade - slutFraga) / 1000).toFixed(2) + ' s efter frågan, klart vid ' + ((performance.now() - t00) / 1000).toFixed(0) + ' s' : 'INGET SVAR'));
+    logg('fråga ' + (i + 1) + ': ' + (borjade ? 'svaret började ' + ((borjade - slutFraga) / 1000).toFixed(2) + ' s efter frågan, klart vid ' + ((performance.now() - t00) / 1000).toFixed(0) + ' s' : 'INGET SVAR') + await rtcStat());
     if (scen && VISA[i + 1] !== scen) { scen = null; ritaSam(); }
     await new Promise((r) => setTimeout(r, AVB[i + 1] ? 0 : 800));
   }

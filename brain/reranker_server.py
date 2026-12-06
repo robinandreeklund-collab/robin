@@ -26,6 +26,10 @@ MAX_LEN = 320  # minnena är korta (högst ~400 tecken); kort längd håller VRA
 # GPU som standard igen (2026-12-05): på CPU tog 10 riktiga kandidater 140-175 ms i varje svar, på GPU 22-30 ms.
 # Förut (med Qwen 27B) spillde språkmodellen då över i delat minne; med 9B toppar grafikminnet på ~31,3 av 32,6 GB
 # och rösten och ansiktet höll realtid utan ett glapp (generalrepetitionen). RERANKER_ENHET=cpu om det blir trångt.
+# Med 9B Q8_0 (2026-12-06) blev det trångt: 31 av 32,6 GB, och 0,43 GB av språkmodellen låg i delat minne, så
+# hjärna och röst blev 2-3 gånger långsammare i Meet-repetitionen. start_tvillingen.ps1 kör därför rerankern på CPU
+# (offentligt hämtas inga minnen alls; hemma kostar det ~150 ms). CUDA_VISIBLE_DEVICES='' i skriptet gjorde inget:
+# PowerShell tar bort en variabel som sätts till tom sträng.
 DEV = os.environ.get("RERANKER_ENHET", "cuda")
 if DEV == "cuda" and not torch.cuda.is_available():
     DEV = "cpu"
