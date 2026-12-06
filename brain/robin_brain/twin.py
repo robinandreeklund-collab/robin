@@ -53,6 +53,7 @@ LEKORD = re.compile(r"\b(saga|sagan|sagor|berättelse|hitta på|låtsas|leka?|g�
 SAMPLING = {"repeat_penalty": config.REPEAT_PENALTY}
 
 SENTENCE = re.compile(r"(.+?[.!?…]+[\"”']?)(\s+|$)", re.S)
+KLAUSUL = re.compile(r"(?<=[,;:—–])\s+")  # mellanslaget efter ett kommatecken (Repeats._nasta)
 
 
 def _words(s: str) -> list[str]:
@@ -94,6 +95,17 @@ class Repeats:
         n = getattr(self, "n_hist", 0)
         return any(len(w & old) / len(w | old) >= (0.85 if i < n else 0.6) for i, old in enumerate(self.said))
 
+    def _nasta(self, ready: str):
+        """Nästa hela mening, eller för svarets första bit redan första bisatsen (minst 4 ord före ett kommatecken):
+        rösten väntade annars på hela första meningen, 0,3-0,4 s, och efter reaktionen blev det en tyst paus."""
+        if (m := SENTENCE.match(ready)) and m.group(2):
+            return m
+        if not getattr(self, "forsta_ut", False):
+            for k in KLAUSUL.finditer(ready):  # första kommatecknet med minst 4 ord före ("Okay, so I run ..., ")
+                if len(ready[:k.start()].split()) >= 4:
+                    return re.match(r"(.{%d})(\s+)" % k.start(), ready, re.S)
+        return None
+
     def feed(self, delta: str) -> str:
         """Tar emot text, ger tillbaka hela meningar som inte är upprepningar."""
         if getattr(self, "lakt", False):  # bakgrunden har börjat läcka: resten av svaret är också läcka
@@ -103,7 +115,7 @@ class Repeats:
         if (m := LEAK_OPEN.search(self.buf)):  # ett internt block har börjat men inte slutat: vänta in slutet
             ready = self.buf[:m.start()]
         out = ""
-        while (m := SENTENCE.match(ready)) and m.group(2):  # hel mening: skiljetecken följt av mellanslag
+        while (m := self._nasta(ready)):  # hel mening: skiljetecken följt av mellanslag (första biten: en hel bisats)
             s = m.group(1)
             ready, self.buf = ready[m.end():], self.buf[m.end():]
             if LECK_FORM.search(s):
@@ -120,7 +132,7 @@ class Repeats:
             if s and getattr(self, "engelska_ok", False):  # svenskt "Okej, men ..." först i engelska svar (9B)
                 s = re.sub(r"^\s*okej,?\s+men\b", "Okay, but", s, flags=re.I)
                 s = re.sub(r"^\s*okej\b", "Okay", s, flags=re.I)
-            if s and getattr(self, "publik", False) and (sort := integritet.lacka(s)):  # offentligt: integritetsvakten (vakt.py)
+            if s and getattr(self, "publik", False) and (sort := integritet.lacka(s, getattr(self, "familj_ok", True))):  # offentligt: integritetsvakten (vakt.py)
                 integritet.logga("ut: mening struken", s, kategori=sort)
                 continue
             if s and re.fullmatch(r"\s*(och|eller)\s+(sådär|så\s+där)\s*[.!?…]*", s, re.I):  # "Och sådär." som egen mening
@@ -133,6 +145,7 @@ class Repeats:
                 self.sadar = True
             if s and not self._repeat(s):
                 self._add(s)
+                self.forsta_ut = True
                 out += s + " "
         return out
 
@@ -175,7 +188,7 @@ class Repeats:
         s = re.sub(r"<[^>]*>?", " ", s).strip()  # ofullständiga taggar sist i svaret
         self.buf = ""
         s = self._lead(s) if s else s
-        if s and getattr(self, "publik", False) and (sort := integritet.lacka(s)):
+        if s and getattr(self, "publik", False) and (sort := integritet.lacka(s, getattr(self, "familj_ok", True))):
             integritet.logga("ut: mening struken", s, kategori=sort)
             s = ""
         return (ut_ + ("" if not s or self._repeat(s) else s)).strip()
@@ -676,8 +689,11 @@ class Twin:
         # med i varje svar, och bara namnregexen i utgången skyddade ("three kids", fotbollen från repetitionen,
         # Meet-demon 2026-12-05). Mindre bakgrund ger också kortare inläsning i modellen.
         pub = self.listener == PUBLIK
+        # Inga minnen alls offentligt (2026-12-06): namnfiltret släppte igenom minnen utan namn, och den tyska demon sa
+        # "Dienstag und Mittwoch bin ich im Büro in Stockholm, wenn die Kinder schlafen". Även jobbminnena har kunder,
+        # tvister, kollegor och schemat; den offentliga personan (persona_publik.md) räcker för en demo.
         if pub:
-            memories, examples, dagbok, eps = [m for m in memories if not publik_namn(m.get("text", ""))], None, None, None
+            memories, examples, dagbok, eps = [], None, None, None
         mem = "\n".join(fmt(m) for m in memories)
         core = "" if pub else self._core()
         dag = "\n".join(f"- {d['datum']}: {d['text']}" for d in dagbok or [])
@@ -1270,12 +1286,12 @@ class Twin:
                               # Granskning av det någon håller upp (flyttat ur skillen: där lockade det fram påhittade
                               # skisser när ingen bild fanns, modellprovet 2026-12-06)
                               "Håller personen upp något: säg först kort vad du ser, så att det märks att du tittar. "
+                              # Inget facit här (Robin 2026-12-06: synen ska vara på riktigt). Förut stod buggarna i
+                              # Sams kod och molnet på whiteboarden uppräknade, då behövde modellen inte titta.
                               "En skiss av din egen arkitektur: jämför med det du vet om dig själv och peka ut felen "
-                              "konkret och med humor (till exempel en molntjänst där allt är lokalt). Kod: läs varje rad "
-                              "och hitta de verkliga buggarna, värst först, med radnummer (time.sleep i en async-funktion "
-                              "fryser hela event-loopen; ett synkront modellanrop som väntar in hela svaret; röst och "
-                              "ansikte i tur och ordning i stället för en pipeline; naiv uppdelning på punkt). Kalla inte "
-                              "korrekt kod för fel. Läs aldrig upp kod tecken för tecken.\n</bakgrund>")
+                              "konkret och med humor. Kod: läs varje rad och hitta de verkliga buggarna, värst först, "
+                              "med radnummer. Kalla inte korrekt kod för fel. Läs aldrig upp kod tecken för tecken.\n"
+                              "</bakgrund>")
             user = [{"type": "text", "text": ctx + text},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + look}}]
             if self._sprak_nu in SPRAK_LEDTRAD:
@@ -1317,6 +1333,7 @@ class Twin:
         rep = Repeats(messages[1:-1], gesture, drop_lead=not bad_om_rorelse)
         rep.engelska_ok = self._sprak_nu == "en"
         rep.publik = self.listener == PUBLIK
+        rep.familj_ok = bool(integritet.FAMILJ_SVAR.search(text) or re.search(r"\b(famil\w*|familj\w*|partner|married|gift|verheiratet)\b", text, re.I))
         try:  # pratade vi för mindre än 20 minuter sedan? Då hälsar tvillingen inte igen.
             sist = self.con.execute("SELECT tid FROM samtal WHERE person = ? AND roll = 'assistant' ORDER BY id DESC "
                                     "LIMIT 1", (self.listener,)).fetchone()

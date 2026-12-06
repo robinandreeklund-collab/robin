@@ -275,6 +275,33 @@ def varm_upp():
                                              headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=180) as r:
                     r.read()
+            # Röstens humörklipp och bildläsningen på engelska: första bildfrågan efter en omstart fick annars 1,5-3,3 s
+            # per fras i rösten och en lång tankepaus (mat_hack.py 2026-12-06).
+            VARM["steg"] = "röstens humör"
+            for humor in ["neutral"] + sorted(f.stem for f in (REPO / "twin" / "voice" / "ljud" / "humor").glob("*.wav")):
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(f"{TTS_URL}/say_stream?humor={humor}", method="POST",
+                                                data="Okay, let me see here.".encode()), timeout=60) as r:
+                        r.read()
+                except Exception as e:  # noqa: BLE001
+                    print("uppvärmning (röst):", humor, e, flush=True)
+            try:
+                import base64 as _b64
+                import io as _io
+                from PIL import Image, ImageDraw
+                bild = Image.new("RGB", (1024, 576), "white")
+                ImageDraw.Draw(bild).text((40, 40), "def reply(text):\n    time.sleep(0.5)\n    return text", fill="black")
+                ut = _io.BytesIO()
+                bild.save(ut, "JPEG", quality=80)
+                VARM["steg"] = "bilden"
+                req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/rt", method="POST", headers={"Content-Type": "application/json"},
+                                             data=json.dumps({"text": "Can you see what I'm showing you right now?", "vem": "publik",
+                                                              "kanal": "meet", "sprak": "en", "test": True,
+                                                              "bild": _b64.b64encode(ut.getvalue()).decode()}).encode())
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    r.read()
+            except Exception as e:  # noqa: BLE001
+                print("uppvärmning (bilden):", e, flush=True)
             try:  # publiktvillingen (Meet) och integritetsvaktens exempelbank: första mötesfrågan tog annars 2,2 s
                 VARM["steg"] = "publiken"
                 from robin_brain import vakt as integritet
@@ -296,6 +323,9 @@ def hittills_senare(twin, lock, vanta_s: float = 0.5):
     """Samtalet hittills (brain/robin_brain/samtal_hittills.py) skrivs om när svaret är färdigräknat: röst och ansikte
     är då klara (webbläsaren spelar bara upp), så hjärnan krockar inte med dem. Räknas ett annat svar väntar den;
     hinner den inte används förra sammanfattningen."""
+    if twin.listener == "publik":  # används aldrig offentligt (twin._context), och krockade med nästa fråga (mat_hack.py)
+        return
+
     def kor():
         time.sleep(vanta_s)
         for _ in range(4):
@@ -571,6 +601,10 @@ KVITTO_FRAGA = re.compile(r"\?|^\s*(what|why|how|who|which|when|where|can|could|
 KVITTO_ORD = re.compile(r"^\s*((hmm+|hm+|mm+|mhm|right|okay|ok|yeah|yes|ah|oh|ooh|so|well|ja+|okej|oj|also|alltså|"
                         r"nja|tja)\b[\s,.!…]*)+", re.I)
 KVITTON: dict = {}
+FYLL_S = 4  # tiondels sekunder tystnad per fyllnad (ett ansiktsblock om 10 bilder)
+FYLL_MARGINAL_S = 0.3
+FORE_MAX_S = 0.9  # ansiktet ritar högst så långt före uppspelningen (resten av grafikkortet till hjärna och röst)  # fyll när det som skickats räcker kortare än så (ansiktet tar ~0,4 s per block)
+KVITTO_BLOCK, KVITTO_LA = int(0.4 * 24000), int(0.28 * 24000)  # ansiktets block och framförhållning (af_motor)
 
 
 def ladda_kvitton():
@@ -592,6 +626,14 @@ def ladda_kvitton():
         tal = np.flatnonzero(np.abs(pcm) > 700)  # tystnad i början och slutet bort (60 ms kvar)
         if len(tal):
             pcm = pcm[max(0, tal[0] - 1440):min(len(pcm), tal[-1] + 1440)]
+        # Ansiktet ritar sitt första talblock först när det har 0,8 s ljud (af_motor.vanta_tal: (BLOCK + LA_F + 2)
+        # bilder). Kortare reaktioner ("Right, so...", "Ah, yeah...") fick vänta på rösten: bild efter 1,9-2,8 s i
+        # stället för 0,2 s (generalrepet 2026-12-06). Fylls ut med tystnad, som den lilla pausen före svaret.
+        # Hela block (2026-12-06, mat_hack.py): ansiktet ritar N block först när det har 0,4*N + 0,28 s ljud (0,28 s
+        # framförhållning). Med 0,84 s ritades bara första blocket, resten av reaktionen fastnade, fyllnaden trodde att
+        # ljudet tagit slut efter 0,2 s och lade 1-2 s tystnad framför rösten: luckan efter "Hmm, so...".
+        n_block = max(1, -(-(len(pcm) - KVITTO_LA) // KVITTO_BLOCK))
+        pcm = np.concatenate([pcm, np.zeros(max(0, n_block * KVITTO_BLOCK + KVITTO_LA - len(pcm)), np.int16)])
         KVITTON.setdefault((k["sprak"], k["sort"]), []).append({"text": k["text"], "pcm": pcm.astype("<i2").tobytes()})
     print(f"reaktioner: {sum(len(v) for v in KVITTON.values())} förinspelade", flush=True)
 
@@ -625,8 +667,43 @@ def valj_kvitto(text: str, sprak: str | None) -> dict | None:
     if not lista:
         return None
     import hashlib
-    k = lista[int(hashlib.sha1(t.lower().encode("utf-8")).hexdigest(), 16) % len(lista)]
-    return {**k, "gest": KVITTO_GEST[sort], "sort": sort}
+    i = int(hashlib.sha1(t.lower().encode("utf-8")).hexdigest(), 16) % len(lista)
+    # inte samma reaktion som i de två senaste svaren (demot 2026-12-06: "Right, so..." sex gånger av tio). Listan
+    # uppdateras först när /api/rt valt, så den spekulativa starten och /api/rt väljer fortfarande samma.
+    for _ in range(len(lista)):
+        if lista[i]["text"] not in KVITTO_SENASTE:
+            break
+        i = (i + 1) % len(lista)
+    return {**lista[i], "gest": KVITTO_GEST[sort], "sort": sort}
+
+
+KVITTO_SENASTE: list = []  # de två senast spelade reaktionerna
+
+TYST_MAX_S = 0.4  # längsta tystnad i röstens ljud (mellan meningar och vid komman)
+
+
+def kapa_tystnad(pcm: bytes, tyst: dict) -> bytes:
+    """Tar bort tystnad utöver TYST_MAX_S ur röstens ljud (24 kHz int16), räknat över bitarna och fraserna: VoxCPM
+    gjorde ibland 0,7-1,6 s paus mitt i ett svar, och mötet hörde det som ett hack (mat_hack.py 2026-12-06)."""
+    import numpy as np
+    a = np.frombuffer(pcm, np.int16)
+    hop = 240  # 10 ms
+    n = len(a) // hop
+    if n == 0:
+        return pcm
+    rms = np.sqrt((a[: n * hop].astype(np.float32).reshape(n, hop) ** 2).mean(axis=1))
+    maxn = int(TYST_MAX_S * 100)
+    behall = []
+    for i in range(n):
+        if rms[i] < 300:
+            tyst["n"] += 1
+            if tyst["n"] > maxn:
+                continue
+        else:
+            tyst["n"] = 0
+        behall.append(a[i * hop:(i + 1) * hop])
+    behall.append(a[n * hop:])
+    return np.concatenate(behall).astype("<i2").tobytes() if behall else b""
 
 # ---------------- spekulativ start ----------------
 # Hjärnan börjar svara när talet tystnat SPEK_MS och tolkningen hunnit ikapp, alltså innan pausen räknas som slut
@@ -1130,6 +1207,7 @@ class Handler(BaseHTTPRequestHandler):
         marks = {}
         import last_matning
         last = last_matning.Last()  # grafikkort, processor och andra processer under svaret (analys_lagg.py)
+        tidslinje = []  # röstens fraser (start, tid till första ljud, tecken) och fyllnaderna, i tur och ordning
         paket = []  # per av-paket: när ljudet kom från rösten, ansiktets tid, när det skickades och hur länge det tog
 
         nerkopplad = {"v": False}  # mottagaren har kopplat ner (avbrott i mötet): sluta räkna röst och ansikte
@@ -1153,6 +1231,9 @@ class Handler(BaseHTTPRequestHandler):
         after: list[str] = []  # gester som ska komma direkt när talet är slut (sten, sax, påse: handen efter "påse!")
         text_q: "queue.Queue[str | None]" = queue.Queue()
         pcm_q: "queue.Queue[tuple[bytes, str | None] | None]" = queue.Queue()
+        # True mellan fraser (en hel fras eller reaktion har kommit, nästa har inte börjat): bara där fyller
+        # ansiktstråden en lucka med tystnad. Mitt i en fras blev det pauser mitt i orden.
+        mellan_fraser = {"v": True}
         llm_done, t_first_piece = threading.Event(), {}  # hjärnan klar / när första frasen kom (se voice_worker)
 
         def recv_exact(r, n):
@@ -1165,6 +1246,8 @@ class Handler(BaseHTTPRequestHandler):
             return b
 
         style = {"humor": "neutral"}  # humöret från vald skill (brain/robin_brain/skills.py) styr rösten
+
+        tyst = {"n": 0}  # prov tystnad i rad i röstens ljud, över fraserna (kapa_tystnad)
 
         def voice_worker():  # text -> ljudbitar (strömmande röst)
             vu = urllib.parse.urlparse(TTS_URL)
@@ -1195,17 +1278,28 @@ class Handler(BaseHTTPRequestHandler):
                 humor_nu = ("glad" if style["humor"] in ("neutral", "vanlig", "lugn") and
                             (AUTO_GLAD.search(piece) or piece.rstrip().endswith("!")) else style["humor"])
                 # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
-                conn.request("POST", "/say_stream?humor=" + humor_nu, talord.skriv(piece, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
+                # tankstreck: VoxCPM gjorde 1-1,6 s paus vid "—" (mat_hack.py 2026-12-06); läses som ett kommatecken
+                upplast = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", piece)
+                conn.request("POST", "/say_stream?humor=" + humor_nu, talord.skriv(upplast, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
+                t_fras = time.perf_counter()
                 r = conn.getresponse()
                 first = True
                 while (hdr := recv_exact(r, 4)) is not None:
                     pcm = recv_exact(r, struct.unpack("<I", hdr)[0])
                     if pcm is None or nerkopplad["v"]:
                         break
+                    pcm = kapa_tystnad(pcm, tyst)
+                    if not pcm:
+                        continue
                     marks.setdefault("first_audio", time.perf_counter() - t0)
+                    if first:
+                        mellan_fraser["v"] = False
+                        marks.setdefault("rost_forsta", time.perf_counter() - t0)
+                        tidslinje.append(("röst", round(t_fras - t0, 3), round(time.perf_counter() - t_fras, 3), len(piece)))
                     pcm_q.put((pcm, piece if first else None))
                     first = False
                 conn.close()
+                mellan_fraser["v"] = True
             pcm_q.put(None)
 
         def face_call(pcm: bytes, final: bool):
@@ -1237,10 +1331,35 @@ class Handler(BaseHTTPRequestHandler):
             BPF = 960 * 2  # byte ljud per bildruta
             fras_nr, senast_gest = 0, -9.0
             sent_audio = [0]
-            while (item := pcm_q.get()) is not None:
+            # Luckor: reaktionen ("Hmm, so...") spelas direkt, men första meningen från rösten kommer ~0,6 s efter att
+            # reaktionen tagit slut. Då fick ansiktet inga bilder och frös (Robin 2026-12-06: "hack vid hmm.. okej
+            # so.."). Är det som redan skickats på väg att ta slut och inget nytt ljud kommit fylls med 0,4 s tystnad:
+            # ansiktet ritar en kort tankepaus i stället för att stå still.
+            spelat = {"t0": None, "s": 0.0}
+            while True:
+                # I takt: högst FORE_MAX_S före uppspelningen. Förut ritades hela reaktionen direkt, just när hjärnan
+                # läste bilden och rösten startade, och rösten fick sitt första ljud först efter 1,5-2,8 s.
+                if spelat["t0"] and spelat["t0"] + spelat["s"] - time.perf_counter() > FORE_MAX_S and not pcm_q.empty():
+                    time.sleep(0.02)
+                    continue
+                kvar = (spelat["t0"] + spelat["s"] - time.perf_counter() - FYLL_MARGINAL_S) if spelat["t0"] else None
+                if kvar is not None and not mellan_fraser["v"]:
+                    kvar = max(kvar, 0.05)  # mitt i en fras: vänta på rösten, men titta snart igen
+                try:
+                    item = pcm_q.get(timeout=max(0.005, kvar)) if kvar is not None else pcm_q.get()
+                except queue.Empty:
+                    if not mellan_fraser["v"]:
+                        continue
+                    item = (bytes(FYLL_S * 48000 // 10), None)
+                    tidslinje.append(("fyll", round(time.perf_counter() - t0, 3)))
+                    marks["fyllnad_s"] = round(marks.get("fyllnad_s", 0) + FYLL_S / 10, 1)
+                if item is None:
+                    break
                 pcm, piece = item
                 pend += pcm
-                text_pend = text_pend or piece
+                # reaktionen och första meningen kan hamna i samma paket: båda ska med i textningen (förut föll
+                # meningen bort, "Right, so... which meant ...")
+                text_pend = f"{text_pend} {piece}" if text_pend and piece else (text_pend or piece)
                 if piece:  # en ny fras börjar höras just nu: en liten gest som passar (hjärnans egna går före)
                     g = auto_gest(piece, style["humor"], fras_nr)
                     fras_nr += 1
@@ -1266,6 +1385,8 @@ class Handler(BaseHTTPRequestHandler):
                     emit(pkt)
                 except OSError:  # avbruten eller nerkopplad: inget mer att skicka (förut en traceback per avbrott)
                     return
+                spelat["t0"] = spelat["t0"] or time.perf_counter()
+                spelat["s"] += len(audio) / 48000
                 paket.append({"in": round(t_in, 3), "face_ms": round((t_face - t_in) * 1000), "ut": round(t_ut, 3),
                               "skick_ms": round((time.perf_counter() - t0 - t_ut) * 1000), "ljud_s": round(len(audio) / 48000, 3),
                               "bilder": len(frames), "kB": len(rad) // 1024})
@@ -1293,8 +1414,13 @@ class Handler(BaseHTTPRequestHandler):
         # ansiktstråden ritar direkt och behöver bildstorleken)
         kvitto = None if (proactive or halsa or test) else valj_kvitto(text, sprak)
         if kvitto:
+            KVITTO_SENASTE[:] = (KVITTO_SENASTE + [kvitto["text"]])[-2:]
             gestures.append(kvitto["gest"])
-            pcm_q.put((kvitto["pcm"], kvitto["text"]))
+            # i ansiktets block (första 0,68 s, sedan 0,4 s): hela reaktionen i ett anrop gav första bilden efter 0,5-0,7 s
+            kp, forsta_b = kvitto["pcm"], (KVITTO_BLOCK + KVITTO_LA) * 2
+            pcm_q.put((kp[:forsta_b], kvitto["text"]))
+            for i in range(forsta_b, len(kp), KVITTO_BLOCK * 2):
+                pcm_q.put((kp[i:i + KVITTO_BLOCK * 2], None))
             marks["first_audio"] = time.perf_counter() - t0
         buf, sent_first, full, short = "", False, [], ""
         sagt_forsta: list = []
@@ -1308,6 +1434,7 @@ class Handler(BaseHTTPRequestHandler):
                 if kvitto and not sagt_forsta:  # första frasen efter reaktionen ("Mhm." -> "Das ist ...")
                     phrase = phrase[:1].upper() + phrase[1:]
                 sagt_forsta.append(True)
+                marks.setdefault("fras1_ut", time.perf_counter() - t0)
                 text_q.put(phrase)
 
         def open_tag() -> bool:  # vänta med att dela när en tagg har börjat men inte slutat
@@ -1392,13 +1519,14 @@ class Handler(BaseHTTPRequestHandler):
             text_q.put(None)
             for w in workers:
                 w.join()
-            emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()}})
+            emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()},
+                  "tidslinje": tidslinje})
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
             rad = {"typ": "svar", "start": time.time() - (time.perf_counter() - t0), "fran": self.client_address[0],
                    "text": text[:80], "marks": {k: round(v, 3) for k, v in marks.items()},
                    "kvitto": kvitto["text"] if kvitto else None,
                    "turslut": TURSLUT.get(spek_nyckel(text, "", None, None).split("|", 3)[-1]),
-                   "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket}
+                   "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket, "tidslinje": tidslinje}
             last.stoppa(lambda r, rad=rad: rt_logg({**rad, "last": r}))
             if not test:
                 hittills_senare(twin, lock)

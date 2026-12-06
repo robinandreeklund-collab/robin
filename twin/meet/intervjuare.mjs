@@ -16,6 +16,7 @@ const argv = process.argv.slice(2);
 const flagga = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const URL_MOTE = argv.find((a) => /^https?:\/\//.test(a));
 const NAMN = flagga('namn', 'Sam');
+const ROBOT_STYR = Number(flagga('robot-styr', '8785'));  // mötesrobotens styrport (GET /tur: har tvillingen ordet?)
 const PORT = 9335;
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const FRAGOR = join(process.env.TEMP, 'meet_fragor');  // ljudet per fråga, sparat efter textens hash
@@ -39,12 +40,49 @@ const fragor = readFileSync(flagga('fragor', join(HERE, 'fragor.txt')), 'utf8').
 const REN = argv.includes('--ren');  // bara tvillingen i inspelningen (läppsynksmätningen): Sams frågor hörs inte där
 const segment = [];  // läppsynksprovet: när varje svar började och slutade i inspelningen, och med vilket försprång
 mkdirSync(FRAGOR, { recursive: true });
+// Sams påhittade röst pausar 0,5-0,8 s mellan meningarna ("Let's go piece by piece. Your ears first: ..."), och då
+// räknade tvillingen turen som slut och började svara mitt i frågan (generalrepet 2026-12-06). Pauser inne i en fråga
+// kortas till PAUS_MAX_MS, som när en människa pratar på. Gäller WAV med PCM16.
+const PAUS_MAX_MS = 220;
+function kortaPauser(wav) {
+  let o = 12, fmt = null, data = null;
+  while (o + 8 <= wav.length) {
+    const id = wav.toString('ascii', o, o + 4), n = wav.readUInt32LE(o + 4);
+    if (id === 'fmt ') fmt = { kanaler: wav.readUInt16LE(o + 10), sr: wav.readUInt32LE(o + 12), bitar: wav.readUInt16LE(o + 22) };
+    if (id === 'data') { data = { start: o + 8, n: Math.min(n, wav.length - o - 8) }; break; }
+    o += 8 + n + (n % 2);
+  }
+  if (!fmt || !data || fmt.bitar !== 16 || fmt.kanaler !== 1) return wav;
+  const prov = new Int16Array(wav.buffer.slice(wav.byteOffset + data.start, wav.byteOffset + data.start + data.n - (data.n % 2)));
+  const fon = Math.round(fmt.sr * 0.02), max = Math.round(fmt.sr * PAUS_MAX_MS / 1000);
+  const tyst = [];
+  for (let i = 0; i < prov.length; i += fon) {
+    let m = 0; for (let j = i; j < Math.min(i + fon, prov.length); j++) m = Math.max(m, Math.abs(prov[j]));
+    tyst.push(m < 500);
+  }
+  const forsta = tyst.indexOf(false), sista = tyst.lastIndexOf(false);
+  if (forsta < 0) return wav;
+  const ut = [];
+  let i = 0;
+  while (i < tyst.length) {
+    let j = i; while (j < tyst.length && tyst[j] === tyst[i]) j++;
+    const a = i * fon, b = Math.min(j * fon, prov.length);
+    const inne = tyst[i] && i > forsta && j <= sista;
+    ut.push(prov.subarray(a, inne && b - a > max ? a + max : b));
+    i = j;
+  }
+  const pcm = Buffer.concat(ut.map((x) => Buffer.from(x.buffer, x.byteOffset, x.byteLength)));
+  const huvud = Buffer.from(wav.subarray(0, data.start));
+  huvud.writeUInt32LE(pcm.length, data.start - 4);
+  huvud.writeUInt32LE(huvud.length - 8 + pcm.length, 4);
+  return Buffer.concat([huvud, pcm]);
+}
 for (const f of fragor) {  // varje fråga läses in en gång (VoxCPM, rollens referensklipp) och sparas
-  f.fil = join(FRAGOR, `${ROLL}_${createHash('sha1').update(f.text).digest('hex').slice(0, 12)}.wav`);
+  f.fil = join(FRAGOR, `${ROLL}_${createHash('sha1').update(f.text).digest('hex').slice(0, 12)}_k.wav`);
   if (existsSync(f.fil)) continue;
   const r = await fetch(`${TTS}/say?roll=${ROLL}`, { method: 'POST', body: f.text });
   if (!r.ok) { console.error('rösten svarade', r.status); process.exit(1); }
-  writeFileSync(f.fil, Buffer.from(await r.arrayBuffer()));
+  writeFileSync(f.fil, kortaPauser(Buffer.from(await r.arrayBuffer())));
   logg('inläst:', f.text);
 }
 if (BARA_LJUD) { for (const f of fragor) console.log(`${f.lang}	${f.fil}`); process.exit(0); }
@@ -78,7 +116,7 @@ lyss.push((m, p) => {
 });
 await cdp('Page.enable'); await cdp('Runtime.enable');
 await cdp('Runtime.addBinding', { name: '__samUt' });
-await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)};\n` + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)};\n` + readFileSync(join(HERE, 'scener.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
 await cdp('Page.navigate', { url: URL_MOTE });
 await vila(4000);
 
@@ -124,7 +162,12 @@ for (let i = 0; i < fragor.length; i++) {
     if (n > 0.02) { if (!borjade) borjadeT = Date.now(); borjade = true; tyst = 0; } else if (borjade) tyst += 250;
     const nasta = fragor[i + 1];
     if (nasta && nasta.avbryt && borjade && Date.now() - borjadeT > nasta.avbryt * 1000) { logg('  Sam avbryter'); break; }
-    if (borjade && tyst >= 2500) break;
+    // klart när tvillingen släppt ordet (robotens styrport, GET /tur) och det varit tyst en stund; utan styrporten som
+    // förut på tystnad. En paus mitt i svaret (bilden tolkas, rösten hinner inte med) avbröts annars av nästa fråga.
+    if (borjade && tyst >= 750) {
+      const har = await fetch(`http://127.0.0.1:${ROBOT_STYR}/tur`).then((r) => r.json()).then((j) => j.tur).catch(() => null);
+      if (har === false || (har === null && tyst >= 2500) || tyst >= 8000) break;
+    }
     if (!borjade && t > 25 * 4) { logg('  inget svar på 25 s'); break; }
     await vila(250);
   }

@@ -285,7 +285,7 @@ async function svara(text, sprak = null) {
     }
   }
   await kor(`__tvilling.slut(${Number(resume)})`);
-  logg(`svarade på ${(forsta ?? 0) / 1000} s: "${svar.slice(0, 160)}"`);
+  logg(`svarade på ${(forsta ?? 0) / 1000} s: "${svar}"`);
   await Promise.race([klar, vila(120000)]);
   if (avbruten) return;  // avbrottet har redan tagit över lyssnandet
   avbrytSid = null; await kor('__tvilling.horUnderTal(false)').catch(() => {});
@@ -348,6 +348,12 @@ createServer((req, res) => {
     const d = []; req.on('data', (c) => d.push(c));
     req.on('end', async () => { const ms = await kor(`__tvilling.forskjut(${Number(Buffer.concat(d).toString()) || 0})`); logg(`bilden ${ms} ms efter ljudet`); res.end(String(ms)); });
     return;
+  }
+  // GET /tur: har tvillingen ordet (svarar eller spelar fortfarande upp)? Intervjuaren väntar på det i stället för att
+  // gissa från tystnad: en paus när bilden tolkas räknades förut som slut, och Sam frågade mitt i svaret (2026-12-06)
+  if (req.method === 'GET' && req.url === '/tur') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    return res.end(JSON.stringify({ tur }));
   }
   if (req.method !== 'POST' || req.url !== '/fraga') { res.writeHead(404); return res.end(); }
   const d = []; req.on('data', (c) => d.push(c));

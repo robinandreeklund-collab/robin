@@ -19,16 +19,20 @@ HERE = Path(__file__).resolve().parent
 UT = HERE / "ljud" / "kvitton"
 UT.mkdir(parents=True, exist_ok=True)
 # sort: fraga (någon frågar något: tänker), pastaende (någon berättar: bekräftar), visar (någon visar något: förvånad)
+# Längre reaktioner (2026-12-06): rösten är klar först 0,6-1,4 s efter turen när språkmodellen skriver samtidigt, och
+# efter ett kort "Hmm." blev det en tyst lucka (mat_hack.py). 1,0-1,6 s tal täcker det, som när man tänker högt.
 FRASER = {
-    "en": {"fraga": ["Hmm.", "Hmm, so...", "Right, so...", "Okay, so...", "Ah, yeah..."],
-           "pastaende": ["Yeah.", "Mm.", "Right."],
-           "visar": ["Oh!", "Ooh, okay...", "Let me see..."]},
-    "sv": {"fraga": ["Hmm.", "Hmm, alltså...", "Jaa...", "Okej, så..."],
-           "pastaende": ["Mm.", "Ja."],
-           "visar": ["Oj!", "Okej, får se..."]},
-    "de": {"fraga": ["Hm.", "Also...", "Ja, also..."],
-           "pastaende": ["Ja.", "Mhm."],
-           "visar": ["Oh!", "Mal sehen..."]},
+    "en": {"fraga": ["Hmm, okay, so...", "Right, okay, so...", "Hmm, good question...", "Okay, so, well...",
+                     "Yeah, so, hmm...", "Hmm, let me think..."],
+           "pastaende": ["Yeah, yeah, so...", "Mm, right, okay...", "Right, okay, so..."],
+           "visar": ["Ooh, okay, let me see what we have here...", "Oh! Okay, let me have a look at this...",
+                     "Okay, let me see here, hmm..."]},
+    "sv": {"fraga": ["Hmm, alltså, okej...", "Jaa, alltså...", "Okej, så, ja...", "Hmm, bra fråga..."],
+           "pastaende": ["Mm, precis, ja...", "Ja, alltså..."],
+           "visar": ["Oj! Okej, får se vad vi har här...", "Okej, får se här, hmm..."]},
+    "de": {"fraga": ["Hm, also, gute Frage, ja...", "Ja, also, lass mich überlegen...", "Gute Frage, also, hm..."],
+           "pastaende": ["Ja, genau, also...", "Mhm, ja, also..."],
+           "visar": ["Oh! Mal sehen, was wir hier haben...", "Okay, mal sehen, hm, ja..."]},
 }
 
 
@@ -60,8 +64,9 @@ def main():
                     a16 = np.interp(np.arange(0, len(a), sr / 16000), np.arange(len(a)), a).astype(np.float32)
                     hort = " ".join(s.text for s in m.transcribe(a16, language=sprak, beam_size=3)[0])
                     lik = difflib.SequenceMatcher(None, norm(text), norm(hort)).ratio() if norm(text) else 0.0
-                    # korta fraser: det viktiga är längden (0,3-1,4 s) och att det inte blev något helt annat
-                    poang = lik - abs(d - 0.8) * 0.4 - (1.0 if d > 1.8 or d < 0.2 else 0.0)
+                    # det viktiga är längden (runt 1,4 s, 0,9-2,2 s) och att det inte blev något helt annat
+                    mal = 2.1 if sort == "visar" or sprak == "de" else 1.4  # bilder och tyska: hjärnan behöver längre
+                    poang = lik - abs(d - mal) * 0.4 - (1.0 if d > mal + 0.8 or d < 0.9 else 0.0)
                     if not bast or poang > bast[0]:
                         bast = (poang, b, hort, d)
                 fil = UT / f"{sprak}_{sort}_{i}.wav"

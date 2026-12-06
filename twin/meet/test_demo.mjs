@@ -18,6 +18,11 @@ const lista = spawnSync(process.execPath, [join(HERE, 'intervjuare.mjs'), '--bar
   .split(/\r?\n/).filter((r) => r.includes('\t')).map((r) => r.split('\t')[1]);
 const fran = Number(flagga('fran', '1')), till = Number(flagga('till', String(lista.length)));
 const filer = lista.slice(fran - 1, till);
+// Sams kamera: visa=scen (scener.js) och avbryt=s per rad, som intervjuare.mjs. Utan det tittade tvillingen på sin egen
+// bild som "den andra" (generalrepet 2026-12-06: en påhittad mustasch).
+const rader = readFileSync(flagga('fragor', join(HERE, 'fragor.txt')), 'utf8').split(/\r?\n/).filter((r) => r.trim() && !r.trim().startsWith('#'))
+  .map((r) => /^(?:sv|en|de)\|(?:(visa|forskjut|avbryt)=([\w.]+)\|)?/.exec(r.trim()) || []).slice(fran - 1, till);
+const VISA = rader.map((m) => (m[1] === 'visa' ? m[2] : null)), AVB = rader.map((m) => (m[1] === 'avbryt' ? Number(m[2]) : 0));
 // --avbryt N: på fråga N (räknat från 1) avbryter "Sam" 3 s in i svaret (avbryt.wav i meet_fragor) och provet mäter
 // hur snabbt tvillingen tystnar
 const AVBRYT = Number(flagga('avbryt', '0'));
@@ -29,7 +34,8 @@ console.log(`${filer.length} frågor`);
 
 const SIDA = `<!doctype html><meta charset=utf-8><title>testmöte</title>
 <body data-tvilling-test="i-mote" style="font:14px sans-serif;background:#222;color:#ddd">
-<video id=b autoplay playsinline width=640></video><pre id=st></pre>
+<video id=b autoplay playsinline width=480></video><video id=samv autoplay playsinline muted width=960></video><pre id=st></pre>
+<script src="/scener.js"></script>
 <script>
 const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POST', body: t }); };
 (async () => {
@@ -43,7 +49,18 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
   lokal.getTracks().forEach((t) => robot.addTrack(t, lokal));
   const ac = new AudioContext({ sampleRate: 48000 }), mic = ac.createMediaStreamDestination(), rec = ac.createMediaStreamDestination();
   mic.stream.getAudioTracks().forEach((t) => syster.addTrack(t, mic.stream));
-  syster.addTransceiver('video', { direction: 'recvonly' });
+  // Sams kamera: namnkort eller det Sam håller upp, till roboten som en vanlig deltagares video
+  const sc = document.createElement('canvas'); sc.width = 1280; sc.height = 720; const sg = sc.getContext('2d');
+  let scen = null;
+  const ritaSam = () => {
+    if (scen && window.__SCENER[scen]) return window.__SCENER[scen](sg, 1280, 720);
+    sg.fillStyle = '#1f2a36'; sg.fillRect(0, 0, 1280, 720); sg.fillStyle = '#5b8def'; sg.beginPath(); sg.arc(640, 360, 168, 0, 7); sg.fill();
+    sg.fillStyle = '#fff'; sg.font = 'bold 144px sans-serif'; sg.textAlign = 'center'; sg.textBaseline = 'middle'; sg.fillText('S', 640, 368);
+  };
+  ritaSam(); setInterval(ritaSam, 400);
+  const samStrom = sc.captureStream(5); samStrom.getVideoTracks().forEach((t) => syster.addTrack(t, samStrom));
+  robot.ontrack = (e) => { if (e.track.kind === 'video') samv.srcObject = new MediaStream([e.track]); };
+  const VISA = ${JSON.stringify(VISA)}, AVB = ${JSON.stringify(AVB)};
   const o = await syster.createOffer(); await syster.setLocalDescription(o); await robot.setRemoteDescription(o);
   const s = await robot.createAnswer(); await robot.setLocalDescription(s); await syster.setRemoteDescription(s);
   await new Promise((r) => setTimeout(r, 2500));
@@ -62,6 +79,7 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
   await new Promise((r) => setTimeout(r, 8000));  // roboten ska hinna börja lyssna
   const t00 = performance.now();
   for (let i = 0; i < ${filer.length}; i++) {
+    if (VISA[i] && scen !== VISA[i]) { scen = VISA[i]; ritaSam(); await new Promise((r) => setTimeout(r, 1500)); }
     const ab = await ac.decodeAudioData(await (await fetch('/fraga' + i + '.wav')).arrayBuffer());
     const k = ac.createBufferSource(); k.buffer = ab; k.connect(mic); if (!${REN}) k.connect(rec); k.start();
     const slutFraga = performance.now() + ab.duration * 1000;
@@ -85,12 +103,17 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
         borjade = 0; tyst = 0;  // vänta in svaret på avbrottet
         continue;
       }
-      if (borjade && tyst >= 3000) break;
+      if (AVB[i + 1] && borjade && performance.now() - borjade > AVB[i + 1] * 1000) { logg('Sam avbryter'); break; }
+      if (borjade && tyst >= 750) {  // klart när tvillingen släppt ordet (robotens styrport), som intervjuare.mjs
+        const har = await fetch('http://127.0.0.1:8786/tur').then((r) => r.json()).then((j) => j.tur).catch(() => null);
+        if (har === false || (har === null && tyst >= 3000) || tyst >= 8000) break;
+      }
       if (!borjade && t > 4 * 25) break;
       await new Promise((r) => setTimeout(r, 250));
     }
     logg('fråga ' + (i + 1) + ': ' + (borjade ? 'svaret började ' + ((borjade - slutFraga) / 1000).toFixed(2) + ' s efter frågan, klart vid ' + ((performance.now() - t00) / 1000).toFixed(0) + ' s' : 'INGET SVAR'));
-    await new Promise((r) => setTimeout(r, 800));
+    if (scen && VISA[i + 1] !== scen) { scen = null; ritaSam(); }
+    await new Promise((r) => setTimeout(r, AVB[i + 1] ? 0 : 800));
   }
   mr.stop(); await new Promise((r) => (mr.onstop = r));
   await fetch('/upp', { method: 'POST', body: new Blob(bitar) });
@@ -102,6 +125,7 @@ const fardig = new Promise((r) => { klar = r; });
 createServer((req, res) => {
   const m = /^\/fraga(\d+)\.wav$/.exec(req.url);
   if (m) { res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(readFileSync(filer[Number(m[1])])); }
+  if (req.url === '/scener.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }); return res.end(readFileSync(join(HERE, 'scener.js'))); }
   if (req.url === '/avbryt.wav') { res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(readFileSync(AVBRYT_FIL)); }
   if (req.url === '/logg' && req.method === 'POST') {
     const d = []; req.on('data', (c) => d.push(c)); req.on('end', () => { console.log('  sidan | ' + Buffer.concat(d).toString()); res.end('ok'); });

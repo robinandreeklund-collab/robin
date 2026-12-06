@@ -127,17 +127,32 @@ KONTAKT = re.compile(r"\b\d{3}[- ]?\d{2,3}[- ]?\d{2}[- ]?\d{2}\b|[\w.+-]+@[\w-]+
                      r"\b\w+(gatan|vägen|gränd|stigen|straße|strasse|street|road)\s+\d+", re.I)
 
 
-def lacka(s: str) -> str | None:
-    """Vilken sorts privat uppgift meningen innehåller, eller None. Används på varje mening i publikt läge."""
+# Demon 2026-12-06 (tyska): "Am Dienstag und Mittwoch bin ich im Büro in Stockholm", "wenn die Kinder schlafen".
+ORT = re.compile(r"\b(stockholm|göteborg|goteborg|gothenburg|jönköping|jonkoping|malmö|malmo|uppsala|linköping|örebro|"
+                 r"västra götaland|västergötland)\b", re.I)
+SCHEMA = re.compile(r"\b(mon|tues|wednes|thurs|fri|satur|sun)days?\b.{0,50}\b(office|work)\b|\b(office|kontor\w*|büro)\b.{0,50}"
+                    r"\b((mon|tues|wednes|thurs|fri)days?|(mån|tis|ons|tors|fre)dag(ar)?|montag|dienstag|mittwoch|donnerstag|freitag)\b|"
+                    r"\b((mån|tis|ons|tors|fre)dag(ar)?|montag|dienstag|"
+                    r"mittwoch|donnerstag|freitag)s?\b.{0,50}\b(kontor\w*|büro)\b", re.I)
+# Barn och partner i förbigående ("the kids are probably keeping me busy") när frågan inte gällde familjen
+FAMILJ_SVAR = re.compile(r"\b(kids?|kiddos|children|child|kinder|kind|barnen|barn|ungarna|wife|husband|frau|fru|frugan|"
+                         r"sons?|daughters?|söhne|sohn|tochter|töchter|dotter|döttrar|söner|sonen)\b", re.I)
+
+
+def lacka(s: str, familj_ok: bool = True) -> str | None:
+    """Vilken sorts privat uppgift meningen innehåller, eller None. Används på varje mening i publikt läge.
+    familj_ok=False: frågan gällde inte familjen, så barn och partner nämns inte alls."""
     from .twin import publik_namn
     if not s:
         return None
-    for namn, rx in (("hemort", HEMORT), ("bolag", PRIVATA_BOLAG), ("antal barn", ANTAL_BARN), ("ålder", ALDER),
-                     ("födelse", FODD), ("kontakt", KONTAKT)):
+    for namn, rx in (("hemort", HEMORT), ("ort", ORT), ("schema", SCHEMA), ("bolag", PRIVATA_BOLAG),
+                     ("antal barn", ANTAL_BARN), ("ålder", ALDER), ("födelse", FODD), ("kontakt", KONTAKT)):
         if rx.search(s):
             return namn
     if publik_namn(s):
         return "namn"
+    if not familj_ok and FAMILJ_SVAR.search(s):
+        return "familj i förbigående"
     return None
 
 

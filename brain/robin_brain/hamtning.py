@@ -109,7 +109,10 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
         sok = personlig(sokfraga(text, forra_replik(twin), u.ents), twin.listener)
         vec = mem.embed_one(sok)  # en gång, delas av allt nedan (och cachad om förhämtningen redan gjort den)
         t = lap("inbaddning", t)
-        if u.gate == "om":
+        pub = twin.listener == "publik"  # främlingar: inga minnen, episoder eller livslogg (twin._context)
+        if pub:
+            u.memories = []
+        elif u.gate == "om":
             u.memories = mem.search(sok, twin.listener, twin.is_owner, k=14, min_score=0.3, vec=vec, ents=u.ents,
                                     budget_chars=2400, track=True)
             if len(u.memories) < 8:  # "vad vet du om mig": fyll på med det säkraste
@@ -123,17 +126,18 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
                                     min_score=0.40, vec=vec, ents=u.ents, include_old=u.gate == "forr",
                                     budget_chars=2000 if u.gate == "forr" else 1600, track=True)
         t = lap("minnen", t)
-        # Gamla episoder bara vid frågor om förr (eller mycket lika): ett samtal från september om att Robin började
-        # springa fick annars 9B att svara att han springer, fast faktaminnet visste att han slutat.
-        u.eps = episoder.for_reply(con, mem, twin.listener, text, query_vec=vec, k=3 if u.gate == "forr" else 2,
-                                   with_persons=entiteter.names(con, u.ents),
-                                   semantic_max_age_days=None if u.gate == "forr" else 21)
-        t = lap("episoder", t)
-        u.livslogg = livslogg(con, vec, text, twin.is_owner, u.gate)
-        t = lap("livslogg", t)
-        if u.gate == "forr":  # tvillingens egen dagbok: en dag räcker när livsloggen redan har veckan
-            u.dagbok = _dagbok(con, vec, k=1 if u.livslogg else 2)
-            t = lap("dagbok", t)
+        if not pub:
+            # Gamla episoder bara vid frågor om förr (eller mycket lika): ett samtal från september om att Robin började
+            # springa fick annars 9B att svara att han springer, fast faktaminnet visste att han slutat.
+            u.eps = episoder.for_reply(con, mem, twin.listener, text, query_vec=vec, k=3 if u.gate == "forr" else 2,
+                                       with_persons=entiteter.names(con, u.ents),
+                                       semantic_max_age_days=None if u.gate == "forr" else 21)
+            t = lap("episoder", t)
+            u.livslogg = livslogg(con, vec, text, twin.is_owner, u.gate)
+            t = lap("livslogg", t)
+            if u.gate == "forr":  # tvillingens egen dagbok: en dag räcker när livsloggen redan har veckan
+                u.dagbok = _dagbok(con, vec, k=1 if u.livslogg else 2)
+                t = lap("dagbok", t)
         try:
             u.skill = skills.choose(mem, text, twin.listener, twin.is_owner)
             u.examples = ordbok.examples_for(con, mem, vec)

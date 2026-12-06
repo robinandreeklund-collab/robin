@@ -5,7 +5,7 @@ en|Hey Robin, thanks for jumping on! Quick intro: who are you, and what exactly 
 en|Wait, so am I actually talking to Robin, or to an AI?
 en|Okay, senior engineer hat on. Give me the big picture: what happens between me finishing a sentence and your face answering?
 en|Let's go piece by piece. Your ears first: how do you know I've actually stopped talking, and not just paused?
-en|Nice. And the brain: why a nine billion parameter model, and not one of the giant ones?
+en|Nice. So why did you pick a nine billion parameter brain instead of one of the giant models?
 en|avbryt=4|Sorry, quick one, I have to ask: how many watts is that card actually pulling right now?
 en|Ha, okay. How does your memory work? Do you just stuff everything into the prompt?
 en|Your voice and your face are generated live, right? How do you keep them from stuttering on a single GPU?
