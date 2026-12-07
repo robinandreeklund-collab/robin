@@ -324,6 +324,9 @@ class Session:
         with self.lock:
             self.asr_ms = int((time.perf_counter() - t_asr) * 1000)
             self.asr_ljud_s = round(len(audio) / SR_ASR, 1)
+            # passen i turen (loggas vid turslutet): när passet slutade (s efter turens början), ms, ljud, språkläge
+            self.pass_logg = (getattr(self, "pass_logg", []) + [(round(time.time() - self.t0, 2), self.asr_ms,
+                              self.asr_ljud_s, sprak)])[-8:]
             self.text, self.text_upto, self.busy = text, upto, False
             self.marks.setdefault("first_text", time.time() - self.t0)
             if getattr(self, "_klar", None):

@@ -180,9 +180,13 @@ class Ears:
         """([(slut i sekunder, text)], språk) för lyssnaren (lyssna.py): med segmentens sluttider kan den låsa texten
         fram till en paus och bara tolka om det som sagts efter den. fore: den låsta texten (ger sammanhang)."""
         self.warm()
+        t0 = time.perf_counter()
         with self.lock:
-            if sprak == "auto":
+            t1 = time.perf_counter()
+            auto = sprak == "auto"
+            if auto:
                 sprak = self.sprak_for(samples)
+            t2 = time.perf_counter()
             if sprak in ("en", "de"):
                 segs, _ = self._flersprakig().transcribe(samples, language=sprak, beam_size=5,
                                                          initial_prompt=fore or None, condition_on_previous_text=False, **ETT_FORSOK)
@@ -191,7 +195,12 @@ class Ears:
                 segs, _ = self.model.transcribe(samples, language="sv", beam_size=5,
                                                 initial_prompt=(VOCAB + " " + fore).strip(),
                                                 condition_on_previous_text=False, **ETT_FORSOK)
-            return [(s.end, t) for s in segs if (t := _ren_text(s.text))], sprak
+            ut = [(s.end, t) for s in segs if (t := _ren_text(s.text))]
+            # Var tiden i en tolkning går (loggas vid turslutet): väntan på låset (ett annat pass räknar), språkvalet
+            # (bara när språket inte är låst) och själva tolkningen.
+            self.tider = {"vant_ms": round((t1 - t0) * 1000), "sprak_ms": round((t2 - t1) * 1000) if auto else None,
+                          "tolk_ms": round((time.perf_counter() - t2) * 1000), "ljud_s": round(len(samples) / 16000, 1)}
+            return ut, sprak
 
     def transcribe(self, samples, sprak: str = "sv") -> str:
         """Bara texten (uppvärmningen och äldre anrop)."""
@@ -1219,8 +1228,8 @@ class Handler(BaseHTTPRequestHandler):
                     if st["state"] == "done":
                         s_ = SPEK_SID.get(sid)
                         print(f"lyssna (spek): tystnad {st.get('tystnad_ms')} ms, tolkning {st.get('asr_ms')} ms på "
-                              f"{st.get('asr_ljud_s')} s ljud, smart turn {st.get('smart_p')}, spek {'räknar' if s_ else 'ingen'}"
-                              f"{f' sedan {time.perf_counter() - s_.t0:.2f} s' if s_ else ''}", flush=True)
+                              f"{st.get('asr_ljud_s')} s ljud {getattr(EARS, 'tider', {})}, smart turn {st.get('smart_p')}, spek {'räknar' if s_ else 'ingen'}"
+                              f"{f' sedan {time.perf_counter() - s_.t0:.2f} s' if s_ else ''}; pass {getattr(sess, 'pass_logg', [])}", flush=True)
                 except Exception as e:  # noqa: BLE001 - utan spekulation blir det som förut
                     print("spek:", e, flush=True)
             # Förhämtning: minnets inbäddning av delresultatet medan personen fortfarande pratar (memory.py cachar
@@ -1967,6 +1976,16 @@ def _forvarm_loop():
 def main():
     global TRAIN
     sys.stdout.reconfigure(encoding="utf-8")
+    # Whisper (turslutet) delar grafikkortet med ansiktets lyssnarbilder i en annan process, och Windows turas om mellan
+    # processerna: KB-Whisper large tar 234 ms ensam men 330-640 ms live (svenska svar 1,0-2,2 s efter frågan). Med
+    # appen på "high" (ansiktet normal, hjärnan idle): 257-452 ms, svaren 0,71-1,04 s, ansiktet 0 sena bilder (2026-12-07).
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gpu"))
+        import gpu_prio
+        klass = os.environ.get("TWIN_GPU_KLASS", "high")
+        print(f"appens grafikkortsprioritet {klass}: status {gpu_prio.satt(os.getpid(), klass):#x}", flush=True)
+    except Exception as e:  # noqa: BLE001 - utan prioriteten fungerar allt, bara långsammare turslut
+        print("grafikkortsprioritet:", e, flush=True)
     threading.Thread(target=EARS.warm, daemon=True).start()  # ladda Whisper medan sidan öppnas
     try:
         ladda_kvitton()
