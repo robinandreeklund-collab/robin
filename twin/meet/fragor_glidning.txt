@@ -1,0 +1,5 @@
+# Glidningsprovet 2026-12-07: långa svar, läppsynken mäts fönster för fönster genom svaret (glider munnen ifrån ljudet?)
+en|forskjut=110|Walk me through the architecture behind you, piece by piece, from your ears to your face.
+en|forskjut=110|Tell me the story of the nastiest bug you hit while building this, and how you found it.
+sv|forskjut=110|Berätta ordentligt om hur du fungerar, från att du hör mig till att du svarar, steg för steg.
+en|forskjut=110|What's your best advice for someone who wants to build an AI version of themselves?

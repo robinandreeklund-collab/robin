@@ -71,8 +71,8 @@ SR = 16000
 HOP = SR // FPS          # 640 prov per bild
 BLOCK = 10               # bilder per block
 CLIP = 50                # första blocket / kontextlängd
-CTX_F = 38               # bildrutor bakåt i ljudfönstret
-LA_F = 5                 # bildrutor framåt (framförhållning)
+CTX_F = int(os.environ.get("AF_CTX_F", "38"))              # bildrutor bakåt i ljudfönstret
+LA_F = int(os.environ.get("AF_LA_F", "5"))                # bildrutor framåt (framförhållning)
 TOMGANG = 600
 TOMGANG_DAMP = 0.55      # tomgångens rörelse mot neutralläget (latent 0 = v4-bilden)
 GLID = 10                # bilder som glider från tomgången in i talet
@@ -87,11 +87,11 @@ BLINK_OPPEN = 0.30       # dit ögonen öppnas när spärren slår till
 GEST_VIKT = 4.0          # gestens mål ska nås ...
 GEST_HALL = 0.7          # ... medan övriga mått bara hålls ungefär still
 DRIFT_TAU = 2.0          # s: rörelsens långsamma del (driften)
-DRIFT_K = 0.6            # så mycket av driften som dras tillbaka per bild
+DRIFT_K = float(os.environ.get("AF_DRIFT_K", "0.6"))           # så mycket av driften som dras tillbaka per bild
 LUGN = float(os.environ.get("AF_LUGN", "0.35"))  # så mycket av huvudets egna rörelse som behålls (1 = som modellen; 0,45 gav 9,3° vridning mot Robins 8,1°, modellen själv 17,6°)
 KAK_STANGD = 0.02        # hakan (jawOpen) i tystnad
 LAPP_STANGD = 0.0        # läppöppningen (inre läppar / ansiktshöjd) i tystnad (sikta på stängd; 0,008 landade på 0,022)
-TYST_NIVA = 0.012        # ljudets RMS (-1..1) under det: tyst
+TYST_NIVA = float(os.environ.get("AF_TYST_NIVA", "0.012"))       # ljudets RMS (-1..1) under det: tyst
 TYST_FORE, TYST_EFTER = 2, 2  # munnen öppnas 2 bilder före ljudet och stängs 2 bilder efter
 TYST_RAMP = 3            # ... och glider stängd/öppen över 3 bilder (inte på en bild)
 AV_SKIFT = 2             # bilder: modellen lägger munnen 120 ms före ljudet (uppmätt); ljudet förskjuts 2 bilder -> ca 40 ms
@@ -105,7 +105,7 @@ STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (tran
 JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
 STAB_G = 1.0             # stabiliseringens utjämning per bild: 1 = ingen (den måste följa huvudet direkt)
-SKARV = 5               # bilder som ett hopp vid blockskarven tonas bort över
+SKARV = int(os.environ.get("AF_SKARV", "5"))              # bilder som ett hopp vid blockskarven tonas bort över
 # Darrfilter: modellen darrar i sidled i tre-fyra alfa-riktningar (yaw-kopplade 4, 15, 16 och inre brynen 13):
 # 1,5-2,6x så ryckigt och 1,6-3,5x så snabbt som Robins riktiga video i samma kodning, medan mun, ögon och nickar
 # låg på riktig nivå (analysera_ryck.py riktningar). Ett kausalt lågpass (en pol, DARR_TAU bilder) på just dem tog
@@ -299,7 +299,7 @@ class Motor:
             self.still_row = self.G.encode_user_motion([self.still_frame])  # (1,1,D)
             self.still_motion = self.still_row.expand(1, BLOCK + 2, -1)
         self.stabil = None
-        self.gest_av = False
+        self.gest_av = os.environ.get("AF_GEST_AV") == "1"  # prov: utan gester, blinkspärr och dämpning
         # Repriser: Robins riktiga ansiktsrörelse bild för bild (skratt_data.py), spelas i takt med det riktiga ljudet
         self.repriser = {}
         if (PRIV / "skratt" / "skratt.npz").exists():
