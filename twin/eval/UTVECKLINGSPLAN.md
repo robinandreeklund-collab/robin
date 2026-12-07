@@ -1,0 +1,191 @@
+# Utvecklingsplan: idéerna från andra repos (2026-12-07)
+
+Källa: utvecklingslistan i den delade anteckningsmappen (AvatarVoice, Linly-Talker-Stream, LiveTalking, OpenTalking,
+CyberVerse). Vi tar idéer, inte kod. Robins krav: **baslinje först, sedan efter; allt optimeras för perfektion och
+latens.** Rösten (VoxCPM2 + LoRA, nu "allt") och hjärnan på Q8 behålls.
+
+## Arbetssätt för varje del
+1. **Baslinje** med `twin/eval/baslinje.py` (samma mätning varje gång) och en kort video.
+2. **Ändra** en sak, bakom en miljövariabel. Den gamla vägen ska kunna slås på igen.
+3. **Mät efter**, med samma kommando och ett nytt namn, och jämför sedan:
+   `baslinje.py jamfor fore_<datum> efter_<del>`.
+4. **Optimera** tills målet nås eller inget mer går att vinna. Varje försök får en rad i delens logg nedan.
+5. **Före/efter-video** till Robin: tvillingen och riktiga Robin sida vid sida, före och efter.
+6. **Behåll eller kasta.** En del som försämrar något annat mått mer än brusnivån kastas.
+
+### Mätverktyget
+Alla resultat hamnar i `twin/private/baslinje/<namn>/resultat.json` (gitignorerat).
+- `ansikte`: riktiga Robins ljud ur tre LLF-tagningar (minne, mbp_ord, fritt_en) går genom den levande
+  ansiktsservern som i appen. Tvillingens ansikte jämförs med Robins riktiga video av samma ljud.
+  - **Mått på munnen:**
+    - `mun_tal_medel` (munöppning under tal)
+    - `mun_ljud_r`
+    - **`mun_mot_riktig_r`**: tvillingens mun bild för bild mot riktiga munnen. Det här är huvudmåttet.
+    - läppslut på m/b/p
+    - förskjutning
+  - **Mått på rörelse:** nick, vridning och blinkningar.
+  - **Ansiktets latens:** `ljud_fore_forsta_bild_s` (hur mycket ljud som går in innan första talbilden) och blocktid.
+- `rt`: 7 fasta frågor × 2 varv mot `/api/rt`. De är korta reaktioner, vanliga frågor, en lång fråga, en
+  minnesfråga och en engelsk.
+  - **Klient:** första hörbara ljud, frysningar och luckor över 0,45 s.
+  - **Server:** första token och röstens första ljud.
+- `logg`: riktiga samtal senaste 7 dagarna. Mäter tystnad → första ljud, tur-slut och första token.
+
+Brus: LLM-svaren varierar mellan körningar, så rt-måtten jämförs som median över 14 svar. Ansiktsmåtten använder
+samma ljud varje gång och har lågt brus, men modellen samplar. Kör två gånger om en skillnad är under 0,02 i r.
+
+## Baslinje (fore_20261207)
+Fylls i från `resultat.json`. Se avsnittet "Baslinjens siffror" längst ned.
+
+---
+
+## Del 1. Tidslinje per tur (mätningen i hela kedjan)
+- **Mål:** varje tur ska ha en rad med llm_first_token, tts_first_pcm, first_face_block, first_frame_sent,
+  first_audio_played (webbläsaren) och tal-slut → första ljud.
+- **Idag:** servern har det mesta i `rt_logg.jsonl` (marks). Webbläsarens del ligger i `diag.jsonl`. Det som
+  saknas är *uppspelad* tid och att allt finns i samma rad.
+- **Åtgärd:**
+  - live.html/app.html skickar `forsta_uppspelad` med WebAudio-tiden tillbaka via `/api/diag` med svarets id.
+  - `analys_lagg.py` parar ihop raderna.
+- **Klart när:** `baslinje.py logg` visar tystnad → *hört* ljud, inte bara skickat, i riktiga samtal.
+
+## Del 2. Ansiktet börjar inte från tomt (förfylld wav2vec-buffert)
+Idén kommer från LiveTalking och Linly.
+- **Problem:** första talblocket väntar tills ~0,7–0,8 s talljud har kommit in (`vanta_tal`, `ljud_fore_forsta_bild_s`).
+  Korta reaktioner får en lucka på 0,5–0,9 s.
+- **Åtgärd i `af_motor.py`** (huvudsessionen äger filen, så det görs i samråd):
+  - wav2vec-fönstret har alltid 38 bilders vänsterkontext av det ljud som just spelats, alltså lyssnande eller tystnad.
+  - Första talblocket ritas när 10 + 5 (lookahead) bilder tal finns, i stället för 0,68 s.
+  - Om frasen slutar innan lookahead fylls, nollutfylls högerkanten.
+- **Optimera:**
+  - lookahead 5 → 3 → 2 bilder; mät `mun_mot_riktig_r` och läppslut för varje.
+  - Pröva även ett första block om 5 bilder.
+- **Mått:** `ljud_fore_forsta_bild_s` (mål ≤ 0,25 s), rt `kort.forsta_hörbara_s`, luckor efter korta reaktioner (mål 0),
+  `mun_mot_riktig_r` får inte sjunka.
+
+## Del 3. Munrörelsen i strömningen (wav2vec per fras)
+Idén kommer från AvatarVoice.
+- **Problem:** tvillingens mun öppnar sig ~40 % mindre än Robins under tal (baslinjen), och rytmen är ojämnare än
+  vid en hel körning.
+- **Hypotes:** glidande wav2vec ger andra features än batch över hela frasen. AvatarVoice mätte cos 0,84/0,92.
+- **Steg:**
+  1. *Offline-diagnos.* Samma ljud på tre sätt: (a) dagens glidande fönster, (b) features på hela klippet,
+     (c) per fras med 38 bilders vänsterkontext. Mät cos mot (b) per bild, och `mun_tal_medel` och
+     `mun_mot_riktig_r` för varje sätt.
+  2. Om (b)/(c) vinner: appen skickar hela frasens PCM så fort rösten är klar med den (VoxCPM har RTF ~0,2). Ansiktet
+     räknar features per fras, med ett CUDA-graf-anrop per fras, och läser dem per block.
+  3. Om ingen skillnad: felet sitter i blockgenereringen, inte i wav2vec. Gå då vidare till amplitudförstärkning av
+     munnens latenta del eller CFG-skalan (`a_cfg`) och mät igen.
+- **Optimera:** `NORM_S`, `a_cfg` 2,0 → 2,5 → 3,0 och fönsterlängd, med en mätning per värde.
+- **Mått:**
+  - `mun_tal_medel` mot riktig (mål ≥ 0,9×)
+  - `mun_mot_riktig_r` (mål ≥ 0,88; baslinjen ~0,83)
+  - läppslut m/b/p (mål ≥ riktig)
+  - `mun_ljud_lag` 0 ± 1 bild
+
+## Del 4. Vila utan spökmun (rosa brus)
+Idén kommer från AvatarVoice.
+- **Åtgärd:** klientens närvaro skickar −50 dBFS rosa brus i stället för nollor, eller också byts nollorna mot rosa
+  brus på serversidan i `/lyssna` (bättre: ingen klientändring).
+- **Mått:** ett nytt läge i baslinje.py, `vila`: 20 s tyst lyssnande, mät jawOpen-sd och medel (mål: som Robins
+  `neutral_start`-tagning) och läppslut.
+
+## Del 5. Automatiskt avbrott i appen (full duplex)
+Idéerna kommer från OpenTalking och AvatarVoice.
+- **Idag:** appen är halvduplex. Mikrofonen är döv när tvillingen talar och avbrott sker bara med mellanslag.
+  Servern räknar vidare och fetch avbryts inte.
+- **Steg:**
+  1. Ett generationsnummer per svar genom hela kedjan. Avbrottet stoppar LLM-strömmen, röstens anslutning, ansiktets kö
+     och klientens WebAudio-källor och kö, och gör abort på fetch.
+     - Servern kapar vid *uppspelningspunkten* och sparar bara det som sades. `/api/avbruten` finns redan för Meet.
+     - Sista bilden behålls så att ansiktet inte hoppar.
+  2. Mikrofonen lyssnar medan tvillingen talar, med skärpt tröskel: 1,25× och 8 rutor i rad. Servern bekräftar med
+     Silero och filtrerar backchannel som "mm", "ja", "precis", vilket Meet-roboten redan gör.
+- **Mått:** nytt läge `avbrott` i baslinje.py. Spela upp en inspelad mening från Robin i mikrofonvägen mitt i ett
+  svar och mät:
+  - tid från talstart till att ljudet tystnar (mål ≤ 150 ms efter att avbrottet avgjorts)
+  - tid tills ansiktet lyssnar (mål ≤ 400 ms)
+  - att inget gammalt tal kommer tillbaka (0)
+  - falsklarm på "mm" (0)
+
+## Del 6. Eko (tvillingen avbryter inte sig själv)
+- **Åtgärd:**
+  - (a) Spela tvillingens ljud via `MediaStreamDestination` → `<audio>`, så att webbläsarens ekosläckning får
+    referens.
+  - (b) Tal-start och tal-slut från *uppspelningstiden* gör avbrottströskeln strängare just då.
+  - (c) Ekofilter på text: avbrottet liknar inte tvillingens egna ord, vilket Meet har.
+- **Mått:** 20 min samtal i högtalare utan hörlurar, eller `avbrott`-läget med tvillingens eget ljud i mikrofonen.
+  Falska avbrott: mål 0.
+- **Risk:** (a) kan ändra uppspelningens tidsbas. Mät läppsynken (`lappsynk.py`) före och efter.
+
+## Del 8. Hälsning som läser historiken
+Idén kommer från CyberVerse.
+- **Åtgärd:** sessionens första replik får de senaste 6 turerna och regler: hälsa lätt, ta bara upp ofärdiga saker,
+  aldrig bråk eller känsligt.
+- **Mått:** 10 sessionsstarter, Robins betyg 1–5. Latensen får inte öka (prefix-cachen).
+
+## Del 9. Långa verktyg i bakgrunden
+Idén kommer från CyberVerse.
+- **Åtgärd:**
+  - Verktyg som tar mer än 2 s svarar `{accepted}`, och tvillingen säger en kort rad.
+  - Jobbet startar när repliken är klar.
+  - Resultatet kommer som en ny tur och sägs med 1–2 meningar.
+  - Statusfrågor besvaras ur riktiga händelser.
+- **Mått:** tid till första ljud för verktygsfrågor (mål som vanliga frågor). Rätt resultat levereras (10/10).
+
+## Del 10. Hoppa över minnessökning på lågvärdiga turer
+Idén kommer från OpenTalking.
+- **Åtgärd:** "mm", "ok", "tack", "ja" och korta bekräftelser går utan hämtning och reranker.
+- **Mått:** `hj_hamtning` och `first_token` för korta turer. Rätt svar på minnesfrågor ska vara oförändrat.
+
+## Del 11–14. Vid behov
+- **11. Omankring var ~45 s**, om identitetsdrift syns i samtal över 5 min. Mät ansiktslikhet mot referensen över
+  tid.
+- **12. KV-uppdatering i sista denoise-steget.** Det sparar ett framåtpass per block (`graf.py`). Mått: `block_ms`.
+- **13. Hoppa över ansiktsmodellen på helt tysta block**, men bara om grafikminne eller latens kräver det.
+- **14. Transport:** binära ramar eller WebCodecs i stället för base64-JPEG. Mått: kB per svar och avkodningstid i
+  diag.
+
+## Ordning
+1 → 2 → 3 → 4 → 5 + 6 → 10 → 8 → 9 → 11–14. (Del 7, förinspelade inledningar, är struken av Robin.)
+Del 2–6 rör `af_motor.py` och `app/` i huvudcheckouten. De görs i samråd med huvudsessionen, och en del i taget, så
+att varje före/efter går att tolka.
+
+## Baslinjens siffror (fore_20261207, 2026-12-07 kväll, röst "allt", LLF-stil, LUGN_STIL 0,85)
+
+### Ansiktet: riktiga Robins ljud, tvillingen mot riktiga Robin
+| mått | minne (sv, fritt) | mbp-ord (sv) | fritt (en) | mål |
+|---|---|---|---|---|
+| munöppning under tal, tvilling / riktig | 0,091 / 0,177 (51 %) | 0,114 / 0,197 (58 %) | 0,089 / 0,168 (53 %) | ≥ 90 % |
+| mun mot riktiga munnen, r | **0,45** | 0,83 | 0,59 | ≥ 0,85 |
+| mun–ljud r, tvilling / riktig | 0,40 / 0,42 | 0,60 / 0,74 | 0,44 / 0,44 | ≈ riktig |
+| läppslut m/b/p, tvilling / riktig | 0,38 / 0,75 | 0,86 / 0,71 | 0,25 / 1,00 | ≥ riktig |
+| förskjutning (ljud före bild) | −60 ms | −30 ms | −50 ms | 0 ± 40 |
+| nick sd, tvilling / riktig | 0,79 / 0,83 | 0,56 / 0,45 | 0,70 / 0,72 | ≈ riktig |
+| vridning sd, tvilling / riktig | 1,23 / 0,97 | 1,30 / 1,85 | 1,16 / 0,63 | ≈ riktig |
+| blinkningar/min, tvilling / riktig | 25 / 18 | 16 / 2 | 16 / 8 | ≈ riktig |
+| ljud in före första talbild | 0,80 s | 0,80 s | 0,80 s | ≤ 0,25 s |
+| blocktid (10 bilder) median | 47 ms | 49 ms | 40 ms | – |
+
+Slutsats: munnen öppnar sig ungefär hälften så mycket som Robins under tal. I fritt tal följer den Robins
+riktiga mun dåligt (r 0,45 sv, 0,59 en), men bra på tydliga m/b/p-ord (0,83). Ansiktet väntar 0,8 s ljud innan
+första talbilden. Huvudrörelserna ligger nära, men vridningen är för stor på engelska och det blinkar för ofta.
+
+### Hela kedjan (/api/rt, 14 svar, median)
+| typ | första hörbara | hjärnans första token | röstens första ljud | frysningar/svar |
+|---|---|---|---|---|
+| kort ("Tack", "Okej") | 0,90 s | 0,37 s | 0,61 s | 0 |
+| vanlig | 0,65 s | 0,36 s | 0,48 s | 0 |
+| lång | 0,63 s | 0,35 s | 0,46 s | 0 |
+| minne | 0,63 s | 0,31 s | 0,45 s | 0,5 |
+| engelska | 1,46 s | 1,10 s | 1,26 s | 0 |
+| alla | **0,68 s** | 0,36 s | 0,50 s | 0,07 |
+Ett kallt första svar tog 6,5 s ("Tack, det var snällt!", första anropet efter vila). Det räknas inte i medianen,
+men ska undersökas. Inga luckor över 0,45 s mitt i talet. Det kan behöva verifieras med Robins öra.
+
+### Riktiga samtal (rt_logg, 7 dagar, 630 svar)
+Tystnad efter användaren → första ljud+bild skickat: median **0,50 s**, p90 1,17 s. Tur-slut efter 0,35 s tystnad
+(p90 0,64). Första token 0,43 s (p90 0,86).
+
+Prioritet utifrån siffrorna: munnen (del 3) och ansiktets väntan (del 2) har störst gap mot målen. Engelska
+(1,46 s, hjärnan 1,1 s) är ett eget latensfynd: varför är första token tre gånger långsammare på engelska?
