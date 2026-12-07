@@ -85,7 +85,7 @@ GLID = 10                # bilder som glider från tomgången in i talet
 STYR = ["pitch", "yaw", "roll", "blink_v", "blink_h", "le", "bryn_upp", "bryn_ner", "titta_upp", "kak", "lapp", "blick_h",
         "blick_v"]
 BLINK_STANGD = 0.45      # blendshape över det: ögat räknas som slutet
-BLINK_MAX = 6            # så många bilder i rad (240 ms) får ögonen vara slutna; längre öppnas de
+BLINK_MAX = int(os.environ.get("AF_BLINK_MAX", "12"))  # 2026-12-07: 6 -> 12, modellens egna blinkningar släpps igenom           # så många bilder i rad (240 ms) får ögonen vara slutna; längre öppnas de
 BLINK_OPPEN = 0.30       # dit ögonen öppnas när spärren slår till
 GEST_VIKT = 4.0          # gestens mål ska nås ...
 GEST_HALL = 0.7          # ... medan övriga mått bara hålls ungefär still
@@ -106,9 +106,11 @@ AV_SKIFT = 2             # bilder: modellen lägger munnen 120 ms före ljudet (
 KONTAKT = 0.7            # ögonkontakt: så mycket av blicken som dras mot kameran (resten: modellens egna blickar)
 BLICK_K_YAW = -0.0914    # Robins ögon mot huvudets vridning (blick per grad, uppmätt i hans video, r = -0,73)
 BLICK_K_PITCH = 0.0545   # och mot nickningen (r = +0,68)
-BLINK_SENAST = 125       # bilder (5 s) utan blinkning: då blinkar han
+BLINK_SENAST = int(os.environ.get("AF_BLINK_SENAST", "40"))  # 125 -> 40 (1,6 s): Robin blinkar 14 gånger på 25 s (LLF)      # bilder (5 s) utan blinkning: då blinkar han
 BLINK_KURVA = [0.35, 0.75, 0.85, 0.6, 0.25]
-LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.7"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
+# 2026-12-07 med LLF-stilen: 0,85. Mätt på "Berätta ett minne" (25 s, utanför träningen), Robin / ny / förut:
+# nick 0,75 / 0,71 / 0,62 grader, vridning 0,39 / 0,40 / 0,42, blinkningar 14 / 7 / 4, läppsynk r - / 0,43 / 0,33
+LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.85"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
 STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (trana.py) i tal: 0 = av
 JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
@@ -205,7 +207,12 @@ class Motor:
         # Robins egen rörelsestil (trana.py): LoRA på rörelsetransformern, används när han pratar (STIL), aldrig när
         # han lyssnar eller i tomgången
         self.stil = False
-        lf = PRIV / "trana" / "lora.pt"
+        # AF_STIL_FIL: annan rörelsestil, t.ex. private/trana_llf_vikt/lora.pt (bara Robins LLF-inspelningar)
+        # standard sedan 2026-12-07: LLF-stilen om den finns (gamla: AF_STIL_FIL=private/trana/lora.pt)
+        lf = Path(os.environ.get("AF_STIL_FIL") or next((f for f in (PRIV / "trana_llf_vikt" / "lora.pt",
+                                                                     PRIV / "trana" / "lora.pt") if f.exists())))
+        if not lf.is_absolute():
+            lf = HERE / lf
         if STIL > 0 and lf.exists():
             ck = torch.load(lf, map_location="cpu", weights_only=False)
             lora.ladda(self.G.flow_transformer, ck["sd"], r=ck["r"], alpha=ck["r"])
