@@ -666,8 +666,18 @@ SKRATT_START = re.compile(r"^\s*((ha){2,}|ha ha( ha)*|(he){2,}|hah)\b[!.,…]*\s
 
 
 def ladda_skratt():
+    """SKRATT: [(pcm, repris)]. Helst Robins äkta skratt ur videon (akta_N.wav, twin/avatarforcing/skratt_data.py):
+    ljudet klipps aldrig, för ansiktet spelar hans riktiga rörelse för exakt de bildrutorna (repris). Finns de inte
+    används de inlästa (skratt_N.wav) med den ritade skrattgesten, som förut."""
     import wave
     import numpy as np
+    for f in sorted((REPO / "twin" / "voice" / "ljud" / "skratt").glob("akta_*.wav")):
+        with wave.open(str(f)) as w:
+            if w.getframerate() == 24000:
+                SKRATT.append((w.readframes(w.getnframes()), f.stem))
+    if SKRATT:
+        print(f"skratt: {len(SKRATT)} äkta (ljud och rörelse ur videon)", flush=True)
+        return
     for f in sorted((REPO / "twin" / "voice" / "ljud" / "skratt").glob("skratt_*.wav")):
         with wave.open(str(f)) as w:
             if w.getframerate() != 24000:
@@ -676,7 +686,7 @@ def ladda_skratt():
         tal = np.flatnonzero(np.abs(pcm) > 700)
         if len(tal):
             pcm = pcm[max(0, tal[0] - 1440):min(len(pcm), tal[-1] + 2400)]
-        SKRATT.append(pcm.astype("<i2").tobytes())
+        SKRATT.append((pcm.astype("<i2").tobytes(), None))
 
 
 def valj_kvitto(text: str, sprak: str | None) -> dict | None:
@@ -1316,8 +1326,12 @@ class Handler(BaseHTTPRequestHandler):
                 # ansiktets skrattgest användes aldrig.
                 if (sk := SKRATT_START.match(piece)) and SKRATT:
                     import random as _rnd
-                    gestures.append("skratta")
-                    pcm_q.put((_rnd.choice(SKRATT), piece))
+                    sk_pcm, sk_repris = _rnd.choice(SKRATT)
+                    if sk_repris:  # äkta skratt: ansiktet spelar Robins riktiga rörelse i takt med just det här ljudet
+                        pcm_q.put((sk_pcm, piece, "repris:" + sk_repris))
+                    else:
+                        gestures.append("skratta")
+                        pcm_q.put((sk_pcm, piece))
                     marks.setdefault("first_audio", time.perf_counter() - t0)
                     piece = piece[sk.end():].strip()
                     if not re.search(r"\w", piece):
@@ -1353,10 +1367,12 @@ class Handler(BaseHTTPRequestHandler):
                 mellan_fraser["v"] = True
             pcm_q.put(None)
 
-        def face_call(pcm: bytes, final: bool):
+        def face_call(pcm: bytes, final: bool, extra: str | None = None):
             fu = urllib.parse.urlparse(FACE_URL)
             q = {"sid": sid, "state": json.dumps(state), "final": "1" if final else "0", **jpeg, **({"lev": "1"} if lsid else {})}
-            if gestures:
+            if extra:  # reprisen hör till just det här ljudet (gesterna i kön får vänta ett anrop)
+                q["add"] = extra
+            elif gestures:
                 q["add"] = gestures.pop(0)
             conn = http.client.HTTPConnection(fu.hostname, fu.port, timeout=60)
             conn.request("POST", "/stream?" + urllib.parse.urlencode(q), pcm)
@@ -1408,7 +1424,7 @@ class Handler(BaseHTTPRequestHandler):
                     marks["fyllnad_s"] = round(marks.get("fyllnad_s", 0) + FYLL_S / 10, 1)
                 if item is None:
                     break
-                pcm, piece = item
+                pcm, piece, *extra = item
                 pend += pcm
                 # reaktionen och första meningen kan hamna i samma paket: båda ska med i textningen (förut föll
                 # meningen bort, "Right, so... which meant ...")
@@ -1422,7 +1438,7 @@ class Handler(BaseHTTPRequestHandler):
                 marks.setdefault("first_face_call", round(time.perf_counter() - t0, 2))
                 sent_audio[0] += len(pcm)
                 t_in = time.perf_counter() - t0
-                frames, resume = face_call(pcm, False)
+                frames, resume = face_call(pcm, False, extra[0] if extra else None)
                 t_face = time.perf_counter() - t0
                 if not frames:
                     continue

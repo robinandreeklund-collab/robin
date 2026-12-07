@@ -112,7 +112,8 @@ SKARV = 5               # bilder som ett hopp vid blockskarven tonas bort över
 # stela ansiktspunkters ryck från 0,118 till 0,08 (riktig video 0,075), utan fördröjning i munnen.
 DARR = [4, 13, 15, 16]
 DARR_TAU = float(os.environ.get("AF_DARR_TAU", "2.5"))
-GEST_TAK = 3.2           # största ändring, i riktningarnas spridningar (en blick 18° åt sidan är ca 2,8)
+REPRIS_IN, REPRIS_UT = 4, 8  # bilder: in i Robins riktiga rörelse (skratt) och tillbaka till modellens
+GEST_TAK = 3.2          # största ändring, i riktningarnas spridningar (en blick 18° åt sidan är ca 2,8)
 
 
 def _kuvert(upp, topp, ner):
@@ -297,6 +298,12 @@ class Motor:
             self.still_motion = self.still_row.expand(1, BLOCK + 2, -1)
         self.stabil = None
         self.gest_av = False
+        # Repriser: Robins riktiga ansiktsrörelse bild för bild (skratt_data.py), spelas i takt med det riktiga ljudet
+        self.repriser = {}
+        if (PRIV / "skratt" / "skratt.npz").exists():
+            _rp = np.load(PRIV / "skratt" / "skratt.npz")
+            self.repriser = {k: torch.from_numpy(_rp[k].astype(np.float32)).cuda() for k in _rp.files}
+            print("repriser:", {k: len(v) for k, v in self.repriser.items()}, flush=True)
         self._sluten = 0  # hur många bilder i rad ögonen har varit slutna (blinkspärren)
         rf = PRIV / f"riktningar_{hashlib.md5(open(bild, 'rb').read()).hexdigest()[:10]}.npz"
         self.rk = dict(np.load(rf)) if rf.exists() else None  # riktningar.py: alfa -> huvudets vinklar och miner
@@ -519,7 +526,8 @@ class Motor:
         B = self.rk["B"]
         return np.c_[alfa, np.ones(len(alfa))] @ B[:, self.rk_i[namn]]
 
-    def justera(self, lat10: torch.Tensor, gest: np.ndarray | None = None, tyst: np.ndarray | None = None) -> torch.Tensor:
+    def justera(self, lat10: torch.Tensor, gest: np.ndarray | None = None, tyst: np.ndarray | None = None,
+                fri: np.ndarray | None = None) -> torch.Tensor:
         """Lägger gesterna (mål i måtten, (10, |STYR|)) på rörelsen, och blinkspärren: ögonen får blinka (högst
         BLINK_MAX bilder i rad) men inte vara slutna längre, och blicken himlar inte uppåt av sig själv."""
         if self.rk is None or self.gest_av:
@@ -587,6 +595,8 @@ class Motor:
             if "lapp" in self.rk_i:
                 lp = self._mat(alfa + self._alfa_mal(mal), "lapp")
                 mal[:, STYR.index("lapp")] += tyst * np.minimum(0.0, LAPP_STANGD - lp)
+        if fri is not None:  # Robins riktiga rörelse (ett skratt): kisande ögon, huvudet bakåt och munnen mellan
+            mal *= (1.0 - fri.astype(np.float32))[:, None]  # "ha"-stötarna ska vara som i videon, inte rättas
         if not mal.any():
             return lat10
         d = torch.from_numpy(self._alfa_mal(mal).astype(np.float32)).cuda() @ Q.T   # (10, 512)
@@ -736,11 +746,12 @@ class Motor:
         return ((ut.clamp(-1, 1) + 1) * 127.5).round().byte().flip(1).permute(0, 2, 3, 1).contiguous()
 
     def decode(self, lat10: torch.Tensor, gest: np.ndarray | None = None, tyst: np.ndarray | None = None,
-               filt: dict | None = None, ut: int | None = None) -> list[np.ndarray]:
+               filt: dict | None = None, ut: int | None = None, fri: np.ndarray | None = None) -> list[np.ndarray]:
         """10 latenter -> 10 helbilder (BGR, v4-bildens storlek), stabiliserade (se stabil_fit). filt: darrfiltrets
-        tillstånd för en ström (efter justera: dess vinkelkorrigering per bild lade själv till darr, 0,08 -> 0,10)."""
+        tillstånd för en ström (efter justera: dess vinkelkorrigering per bild lade själv till darr, 0,08 -> 0,10).
+        fri: 0..1 per bild, hur mycket av bilden som är Robins riktiga rörelse (repris) och lämnas orörd."""
         _t = _tid(None)
-        lat10 = self.justera(lat10, gest, tyst)
+        lat10 = self.justera(lat10, gest, tyst, fri)
         if filt is not None:
             lat10, filt["st"] = self.darr(lat10, filt.get("st"))
         _tid(_t, "avk:justera+darr")
@@ -965,6 +976,7 @@ class Session:
         self.t = time.time()
         self.last_lat = self.x[:, -1]
         self.gester: list[tuple[int, np.ndarray]] = []  # (startbild, kurvor) i måtten
+        self.repris: list[tuple[int, torch.Tensor]] = []  # (startbild, Robins riktiga rörelse bild för bild)
         # Levande session (hela samtalet i en ström): "lyssna" eller "tal" styr vilket ljud som driver rörelsen.
         # Båda ljuden ligger på samma tidslinje (bild k = k/25 s), så bytet sker utan klippbyte och utan frysning.
         self.lage: str | None = None
@@ -984,14 +996,18 @@ class Session:
         if pcm24:
             x = resample_poly(np.frombuffer(pcm24, "<i2").astype(np.float32) / 32768, 2, 3).astype(np.float32)
             self._tal_vant = np.concatenate([getattr(self, "_tal_vant", np.zeros(0, np.float32)), x])
-        self._gest_vant = getattr(self, "_gest_vant", []) + list(gester)
+        fore = len(getattr(self, "_tal_vant", ())) - (len(x) if pcm24 else 0)  # där den här bitens ljud börjar
+        self._gest_vant = getattr(self, "_gest_vant", []) + [(g, fore) for g in gester]
         if len(getattr(self, "_tal_vant", ())) < (BLOCK + LA_F + 2) * HOP and not final:
             return False
         self.till_tal()
         self.avatar = np.concatenate([self.avatar, getattr(self, "_tal_vant", np.zeros(0, np.float32))])
         self._tal_vant = np.zeros(0, np.float32)
-        for g in self._gest_vant:
-            self.lagg_gest(g)
+        for g, off in self._gest_vant:
+            if g.startswith("repris:"):
+                self.lagg_repris(g[7:], self.k + off // HOP)
+            else:
+                self.lagg_gest(g)
         self._gest_vant = []
         return True
 
@@ -1045,6 +1061,38 @@ class Session:
             return False
         self.gester.append((self.k, k))
         return True
+
+    def lagg_repris(self, namn: str, start_k: int | None = None) -> bool:
+        """Robins riktiga rörelse (ett skratt ur hans video) från bild start_k: där det riktiga ljudet börjar i
+        talets ljud, så att mun, ögon och huvud följer ljudet som i videon."""
+        r = self.m.repriser.get(namn)
+        if r is None:
+            return False
+        self.repris.append((max(self.k, self.k if start_k is None else start_k), r))
+        return True
+
+    def _repris(self, vis: torch.Tensor, k0: int) -> torch.Tensor:
+        """Blockets rörelse med reprisen inlagd: modellens egen rörelse tonas ut över REPRIS_IN bilder, den riktiga
+        spelas, och modellen tonas in igen över REPRIS_UT bilder (inget hopp i huvudet)."""
+        self._fri = None
+        if not self.repris:
+            return vis
+        v = vis.float().clone()
+        self._fri = np.zeros(v.shape[1], np.float32)
+        for s0, r in self.repris:
+            n = len(r)
+            for j in range(v.shape[1]):
+                i = k0 + j - s0
+                if 0 <= i < n:
+                    w = min(1.0, (i + 1) / REPRIS_IN, (n - i) / REPRIS_UT)
+                    w = 0.5 - 0.5 * math.cos(math.pi * w)
+                    v[0, j] = v[0, j] * (1 - w) + r[i].to(v.dtype) * w
+                    self._fri[j] = max(self._fri[j], w)
+        self.repris = [(s0, r) for s0, r in self.repris if s0 + len(r) > k0 + v.shape[1]]
+        return v.to(vis.dtype)
+
+    def repris_kvar(self) -> int:
+        return max([s0 + len(r) - self.k for s0, r in self.repris] + [0])
 
     def _gest(self, k0: int, n: int = BLOCK) -> np.ndarray | None:
         out, hit = np.zeros((n, len(STYR)), np.float32), False
@@ -1174,10 +1222,12 @@ class Session:
                     w = torch.tensor([min(1.0, 0.5 - 0.5 * math.cos(math.pi * (self.k + j + 1) / GLID))
                                       for j in range(BLOCK)], device="cuda")[None, :, None]
                     vis = idle_fort * (1 - w) + vis.float() * w
+                if not lyssna:
+                    vis = self._repris(vis, self.k)
                 vis = self._skarv(vis)
                 _t = _tid(_t, "drift+skarv")
                 frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt,
-                                  ut=getattr(self, "ut_w", None))
+                                  ut=getattr(self, "ut_w", None), fri=None if lyssna else getattr(self, "_fri", None))
                 _tid(_t, "avkoda", slut=True)
             take = BLOCK if (not final or hel) else min(BLOCK, n_tot - self.k)
             out += frames[:take]

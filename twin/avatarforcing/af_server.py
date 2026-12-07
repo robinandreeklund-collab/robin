@@ -137,7 +137,10 @@ class H(BaseHTTPRequestHandler):
             else:
                 body_ = body
             for g in ([] if body_ is not body else q.get("add", [])):  # gest från hjärnan (verktyget rorelse): läggs på rörelsen, inget klippbyte
-                if not s.lagg_gest(g):
+                if g.startswith("repris:"):  # Robins riktiga rörelse, från bilden där den här bitens ljud börjar
+                    ok = s.lagg_repris(g[7:], len(s.avatar) // am.HOP)
+                    print(f"repris {sid[:6]}: {g[7:]} {'vid bild ' + str(len(s.avatar) // am.HOP) if ok else 'finns inte'} (ritar bild {s.k})", flush=True)
+                elif not s.lagg_gest(g):
                     print("okänd gest:", g, flush=True)
                 else:
                     print(f"gest {sid[:6]}: {g} vid bild {s.k}", flush=True)
