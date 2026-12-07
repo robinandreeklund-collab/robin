@@ -275,6 +275,24 @@ Prioritet utifrån siffrorna: munnen (del 3) och ansiktets väntan (del 2) har s
   | nu | 0,44 | 2,2° | 0,21 | 6 | 0,006 |
   | riktiga nickar | 1,47 | 9,2° | 0,88 | 34 | 0,020 |
   | riktiga Robin | 1,81 | 8,0° | 0,82 | 60 | 0,031 |
-- **Video:** `twin/private/demo/nick_fore_efter.mp4`. Väntar på Robins omdöme innan den slås på.
+- **Video:** `twin/private/demo/nick_fore_efter.mp4`.
+- **Robin: "in och ut zoomning. detta är inte bra."** Han hade rätt; jag hade bara tittat på stillbilder.
+  - Mätt (MediaPipe, avståndet kind till kind): i varje paus mellan styckena var ansiktet 8,5 % större, sju gånger
+    på 20 s.
+  - Orsak: koderna ur tagningarna bär telefonens utsnitt. Stabiliseringen skalade dem 1,22 gånger men träffade ändå
+    inte modellens storlek.
+  - Åtgärd 1, LYSS_GRUND (läget "geo"): styckets grundläge flyttas till modellens tomgångsmedel, men bara längs de
+    riktningar som stabiliseringen säger styr storlek och läge. Att flytta allt gav halvöppen mun och inga
+    blinkningar; att flytta allt utom mun och ögon gav stirrande ögon.
+  - Åtgärd 2, LYSS_SKALA 1,06: modellen ritar ändå hans koder ca 6 % mindre, så det rättas under styckena, i takt
+    med intoningen.
+  - Hel stabilisering (LYSS_STABIL) är av.
+  - Efter: storlek sd 0,007, max +1,7 % (nu 0,004, riktiga Robin 0,011). Inga platåer, och fartändringen mellan
+    bilderna är som i dag (p99 0,0063 mot 0,0058; Robin 0,0080).
+
+  | v2 (diag_mun.py vila R) | pitch sd | omfång | nick sd | blink/min | mun medel |
+  |---|---|---|---|---|---|
+  | riktiga nickar v2 | 1,52 | 8,1° | 0,72 | 15 | 0,008 |
+- **Video v2:** `twin/private/demo/nick_fore_efter_v2.mp4`. Väntar på Robins omdöme innan den slås på.
 - **Kvar:** nick_liten och nicka (gesterna i tal) har fortfarande sinusform. De kan få hans riktiga nickform på samma
   sätt.

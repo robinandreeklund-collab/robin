@@ -103,9 +103,10 @@ def main_vila(varianter):
     lm = bl.landmarker()
     for v in varianter:
         am.VILA_BRUS = {"W": 0.0, "X": -50.0, "Y": -40.0}.get(v, 0.0)
-        am.LYSSNA_NICK = v in "NOPQ"
-        am.LYSS_STABIL = v == "Q"
-        am.LYSS_LUGN = {"N": 1.0, "O": 0.65, "P": 0.4, "Q": 0.4}.get(v, 0.65)  # Robins riktiga lyssnarrörelse (nick_data.py)
+        am.LYSSNA_NICK = v in "NOPQRS"
+        am.LYSS_STABIL = v in "QS"
+        am.LYSS_GRUND = v in "RS"
+        am.LYSS_LUGN = {"N": 1.0, "O": 0.65, "P": 0.4, "Q": 0.4, "R": 0.4, "S": 0.4}.get(v, 0.65)  # Robins riktiga lyssnarrörelse (nick_data.py)
         m = am.Motor(str(AF / "private" / "robin_v5.jpg"), a_cfg=2.5)
         torch.manual_seed(25)
         with torch.no_grad():

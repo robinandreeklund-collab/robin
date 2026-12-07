@@ -139,7 +139,15 @@ LYSS_PAUS = (5, 25)             # bilder med modellens rörelse mellan styckena
 # Telefonen filmade nära: hans vinklar blev större i modellen (nick 1,2 mot 0,82, vridning 1,6 mot 0,79, mätt med
 # samma MediaPipe). Huvudets vinklar i styckena dras därför mot vilovinkeln, som LUGN gör med modellens egna.
 # Storlek och läge under styckena: han lutade sig ibland mot telefonen (ansiktet växte); stabiliseras helt som skrattet.
-LYSS_STABIL = os.environ.get("AF_LYSS_STABIL", "1") == "1"
+LYSS_STABIL = os.environ.get("AF_LYSS_STABIL", "0") == "1"
+# Grundläget: koderna ur tagningarna bär telefonens utsnitt (ansiktet en annan storlek än modellens, stabiliseringen
+# skalade 1,22x och ansiktet zoomade ändå 8 % in och ut vid varje byte, Robin 2026-12-07). Styckets median byts mot
+# modellens tomgångsmedel, så att bara hans rörelse (nickar, leenden, blinkningar) följer med.
+LYSS_GRUND = os.environ.get("AF_LYSS_GRUND", "1") == "1"
+# Kvar efter grundläget: modellen ritar hans koder ca 6 % mindre än sin egen rörelse (stabiliseringens skattning
+# ser det inte), mätt med MediaPipe (kind till kind) i diag_mun.py vila. Rättas under styckena, i takt med intoningen.
+LYSS_SKALA = float(os.environ.get("AF_LYSS_SKALA", "1.06"))
+LYSS_GRUND_SATT = os.environ.get("AF_LYSS_GRUND_SATT", "geo")  # geo: bara storlek/läge; annars allt utom mun och ögon
 LYSS_LUGN = float(os.environ.get("AF_LYSS_LUGN", "0.4"))  # 0,4: nick 0,91 mot 0,82, omfång 8,9° mot 8,0°
 REPRIS_STABIL = float(os.environ.get("AF_REPRIS_STABIL", "1.0"))  # stabilisering av storlek/läge under skrattet
 GEST_TAK = 3.2          # största ändring, i riktningarnas spridningar (en blick 18° åt sidan är ca 2,8)
@@ -839,6 +847,7 @@ class Motor:
         fri: 0..1 per bild, hur mycket av bilden som är Robins riktiga rörelse (repris) och lämnas orörd."""
         _t = _tid(None)
         self._lugn_fri = lugn_fri
+        self._stab_lf = lugn_fri  # stabil_M: lyssnarstyckenas skalrättning (LYSS_SKALA)
         lat10 = self.justera(lat10, gest, tyst, fri)
         self._lugn_fri = None
         self._stab_fri = fri if stab_fri is True else stab_fri  # stabil_M: skrattets huvudrörelse stabiliseras helt (se REPRIS_STABIL)
@@ -907,6 +916,24 @@ class Motor:
     STABIL = 0.6         # förflyttningen (mer: kroppen och tröjan gled runt i bilden)
     STABIL_SKALA = 0.6   # storleken
 
+    def _lyss_skift(self, r: torch.Tensor) -> torch.Tensor:
+        """Flytt (512,) som tar ett lyssnarstyckes grundläge till modellens (tomgångens medel) i allt utom munnen och
+        ögonen: storlek, läge, huvudets hållning och bryn följer modellen, medan hans mun (stängd), leende, blinkningar
+        och blick är kvar. Hela flytten gav halvöppen mun och inga blinkningar (tomgången har munnen halvöppen)."""
+        Q = self._Q()
+        with torch.autocast("cuda", enabled=False):
+            d = ((self._lyss_bas - r.float().median(0).values) @ Q).cpu().numpy()  # (20,) i alfa
+        if LYSS_GRUND_SATT == "geo" and getattr(self, "stabil", None) is not None:
+            S = self.stabil[:len(d)]  # (20, 3): alfa -> ansiktets mitt och bredd (stabil_fit)
+            d = S @ np.linalg.lstsq(S.T @ S, S.T @ d, rcond=None)[0]  # bara det som flyttar storlek och läge
+        elif self.rk is not None:
+            behall = [n for n in ("blink_v", "blink_h", "le", "kak", "lapp", "blick_h", "blick_v") if n in self.rk_i]
+            M = self.rk["B"][:len(d), [self.rk_i[n] for n in behall]]  # (20, k): alfa -> de måtten
+            # minsta ändring av d som gör M^T d = 0 (de måtten oförändrade)
+            d = d - M @ np.linalg.lstsq(M.T @ M, M.T @ d, rcond=None)[0]
+        with torch.autocast("cuda", enabled=False):
+            return torch.from_numpy(d.astype(np.float32)).cuda() @ Q.T
+
     def _Q(self):
         if not hasattr(self, "_Qm"):
             W = self.G.motion_autoencoder.dec.direction.weight.float()
@@ -957,6 +984,7 @@ class Motor:
         ref = self.stabil[-1]  # alfa = 0: modellens neutralläge (inte riktigt stillbildens storlek och läge)
         g = ref if HEL else self.still_geo  # dit ansiktet ska i genomsnitt (helbild: modellens eget neutralläge)
         fri = getattr(self, "_stab_fri", None)
+        lf = getattr(self, "_stab_lf", None)
         Ms = []
         for i, (cx, cy, w) in enumerate(p):
             # Skrattet (repris): Robin lutade sig bakåt i videon, och i modellen blev det att hela huvudet krympte i
@@ -966,6 +994,8 @@ class Motor:
             ks = self.STABIL_SKALA + (REPRIS_STABIL - self.STABIL_SKALA) * f
             # storlek: modellens neutralläge -> stillbildens, och STABIL_SKALA av rörelsen runt det
             s = (g[2] / ref[2]) * (ref[2] / w) ** ks
+            if lf is not None and i < len(lf):
+                s *= LYSS_SKALA ** float(lf[i])
             # läge: stillbildens mitt plus (1 - STABIL) av rörelsen runt neutralläget
             tx, ty = g[0] + (cx - ref[0]) * (1 - k), g[1] + (cy - ref[1]) * (1 - k)
             Ms.append(np.array([[s, 0, tx - s * cx], [0, s, ty - s * cy]], np.float32))
@@ -1206,7 +1236,12 @@ class Session:
                 if self._lyss_nasta < k0 + n_b:
                     val = [i for i in range(len(m.lyssnar)) if i != self._lyss_senast] or [0]
                     i = int(self._lyss_rng.choice(val))
-                    self.lyss.append((self._lyss_nasta, m.lyssnar[i]))
+                    if getattr(m, "_lyss_bas", None) is None:  # modellens eget grundläge (tomgångens medel)
+                        m._lyss_bas = m.idle_lat[0].float().mean(0)
+                    r = m.lyssnar[i]
+                    if LYSS_GRUND:  # styckets grundläge -> modellens; hans rörelse runt det behålls
+                        r = r + m._lyss_skift(r)
+                    self.lyss.append((self._lyss_nasta, r))
                     self._lyss_slut, self._lyss_nasta, self._lyss_senast = self._lyss_nasta + len(m.lyssnar[i]), None, i
         else:
             self.lyss = [(s0, r[:max(1, min(len(r), k0 - s0 + LYSS_UT))]) for s0, r in self.lyss if k0 - s0 < len(r)]
@@ -1374,7 +1409,8 @@ class Session:
                 fri_s = None if lyssna else getattr(self, "_fri", None)  # skrattet: stabiliseras helt (REPRIS_STABIL)
                 fri = fri_s if self._fri_l is None else (self._fri_l if fri_s is None else np.maximum(fri_s, self._fri_l))
                 frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt,
-                                  ut=getattr(self, "ut_w", None), fri=fri, stab_fri=fri if LYSS_STABIL else fri_s, lugn_fri=self._fri_l)
+                                  ut=getattr(self, "ut_w", None), fri=fri, stab_fri=fri if LYSS_STABIL else fri_s,
+                                  lugn_fri=self._fri_l)
                 _tid(_t, "avkoda", slut=True)
             take = BLOCK if (not final or hel) else min(BLOCK, n_tot - self.k)
             out += frames[:take]
