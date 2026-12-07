@@ -2040,23 +2040,40 @@ table{{border-collapse:collapse;width:100%}}td,th{{padding:.45rem .6rem;border-b
 <small>Uppdaterad {h['tid']} (laddas om var tionde sekund).</small></body></html>"""
 
 
+VAKEN_S = float(os.environ.get("TWIN_VAKEN_S", "120"))  # väckningen: så länge utan svar innan hjärnan pingas (0 = av)
+
+
 def _forvarm_loop():
     """Håller LM Studios prefix-cache varm: systemprompten för Robin förbearbetas vid start, och var tionde minut för
     de tvillingar vars prompt har ändrats (profilen skrivs om på natten, nya minnen i kärnan). Första svaret på morgonen
     väntade annars ~2 s. Hoppar över en tvilling som just svarar (låset)."""
     import time as _t
     twin_for("robin")
+    senast_koll = 0.0
     while True:
-        with TWINS_LOCK:
-            par = list(TWINS.items())
-        for key, (twin, lock) in par:
-            if lock.acquire(blocking=False):
-                try:
-                    if twin.forvarm():
-                        print(f"förvärmd: {key}", flush=True)
-                finally:
-                    lock.release()
-        _t.sleep(600)
+        # Väckningen (2026-12-07): första svaret efter en kvarts vila tog 6 s, hjärnan 5,8 s före första ordet (Windows
+        # flyttar ut den lågprioriterade hjärnans minne när andra jobb tar grafikkortet). Stått oanvänd i VAKEN_S:
+        # samma prefix som ett riktigt svar, ett token (~60 ms), så att minnet och promptcachen ligger varma.
+        vaken = VAKEN_S > 0 and _t.time() - max(VARM["senast"], senast_koll) > VAKEN_S and VARM["redo"] and not VARM["pagar"]
+        andrad = _t.time() - senast_koll >= 600
+        if vaken or andrad:
+            with TWINS_LOCK:
+                par = list(TWINS.items())
+            # väckningen bara för den senast använda tvillingen (Meet: publik:meet): två platser i hjärnan, och fler
+            # prefix i rad skulle tränga ut varandras cache
+            sist = max((k for k, _ in par if ":test" not in k), key=lambda k: getattr(TWINS[k][0], "_senast_t", 0), default="robin")
+            for key, (twin, lock) in par:
+                if lock.acquire(blocking=False):
+                    try:
+                        t0 = _t.perf_counter()
+                        if twin.forvarm(tvinga=vaken and key == sist):
+                            ms = (_t.perf_counter() - t0) * 1000
+                            if not vaken or ms > 300:  # en väckning över 0,3 s: hjärnan hade hunnit bli kall
+                                print(f"förvärmd: {key} ({ms:.0f} ms{', väckning' if vaken else ''})", flush=True)
+                    finally:
+                        lock.release()
+            senast_koll = _t.time()
+        _t.sleep(30)
 
 
 def main():

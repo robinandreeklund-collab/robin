@@ -1196,13 +1196,14 @@ class Twin:
             except Exception:
                 pass
 
-    def forvarm(self) -> bool:
+    def forvarm(self, tvinga: bool = False) -> bool:
         """Förbearbeta systemprompten i LM Studio (prefix-cachen) så att första svaret inte väntar ~2 s på ~6 000 token.
-        Görs bara när prompten har ändrats sedan förra gången. True om den värmdes."""
+        Görs bara när prompten har ändrats sedan förra gången, eller med tvinga (väckningen när tvillingen stått
+        oanvänd: samma prefix som ett riktigt svar och ett enda token, ~60 ms). True om den värmdes."""
         import hashlib
         sp = self._system_prompt()
         h = hashlib.sha1(sp.encode("utf-8")).hexdigest()
-        if getattr(self, "_varm", None) == h:
+        if getattr(self, "_varm", None) == h and not tvinga:
             return False
         try:
             self.client.chat.completions.create(
