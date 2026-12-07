@@ -1370,6 +1370,9 @@ class Twin:
         gate_nu = getattr(self.last_underlag, "gate", "ingen")
         temp = (config.TEMPERATURE_FAKTA if gate_nu != "ingen" and not proactive and not LEKORD.search(text)
                 else config.TEMPERATURE)
+        if self.listener == PUBLIK:  # offentliga demos: 0,85 hittade på (hatt, löptur) i var femte Meet-tagning 2026-12-07
+            # 0,4 bröt fortfarande mot personan i varannan tagning ("Herr Sam", skämtet på fel fråga): 0,25
+            temp = min(temp, config.TEMPERATURE_FAKTA - 0.05)
         tools = self._tools_arg()
         stopp = False  # meningstaket (mattehjälpen) nått: inget mer i det här svaret
         r0 = 0  # första riktiga rundan (1 efter en omstart för fel språk)

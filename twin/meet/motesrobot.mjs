@@ -39,7 +39,7 @@ mkdirSync(profil, { recursive: true });
 const chrome = spawn(CHROME, [
   `--remote-debugging-port=${PORT}`, `--user-data-dir=${profil}`, '--lang=en-US', '--no-first-run',
   '--no-default-browser-check', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
-  '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
+  '--autoplay-policy=no-user-gesture-required', ...(argv.includes('--hogtalare') ? [] : ['--mute-audio']), '--disable-background-timer-throttling',  // --mute-audio: tyst i högtalarna, annars hördes mötet dubbelt på datorn (Robin 2026-12-07)
   '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--window-size=1280,860',
   'about:blank'], { stdio: 'ignore' });
 chrome.on('exit', () => { logg('Chrome stängdes'); process.exit(0); });
@@ -86,7 +86,8 @@ function tavlaKod() {
     '\nfunction tavlaVisa() { tavlaVisaUt(); }\nfunction tavlaDolj() {}\nreturn visaTavla;\n};\n';
 }
 await cdp('Page.setBypassCSP', { enabled: true });
-await cdp('Page.addScriptToEvaluateOnNewDocument', { source: tavlaKod() + readFileSync(join(HERE, 'sida.js'), 'utf8') });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__textning = ${argv.includes('--textning')};
+` + tavlaKod() + readFileSync(join(HERE, 'sida.js'), 'utf8') });
 
 // ---------------- tomgångsbilderna (600 px JPEG ur ansiktsserverns loop) ----------------
 async function idleBilder() {

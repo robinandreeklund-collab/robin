@@ -135,7 +135,7 @@ const profil = join(REPO, 'brain', 'data', 'meet_chrome_sam');
 mkdirSync(profil, { recursive: true });
 const chrome = spawn(CHROME, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profil}`, '--lang=en-US', '--no-first-run',
   '--no-default-browser-check', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
-  '--autoplay-policy=no-user-gesture-required',
+  '--autoplay-policy=no-user-gesture-required', ...(argv.includes('--hogtalare') ? [] : ['--mute-audio']),  // tyst i högtalarna: annars hördes mötet dubbelt på datorn (Robin 2026-12-07); sidans ljudavtappning och inspelning påverkas inte
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
   '--window-size=1280,800', 'about:blank'], { stdio: 'ignore' });
 const stang = () => { try { spawn('taskkill', ['/F', '/T', '/PID', String(chrome.pid)], { stdio: 'ignore' }); } catch { /* */ } };
@@ -160,7 +160,7 @@ lyss.push((m, p) => {
 });
 await cdp('Page.enable'); await cdp('Runtime.enable');
 await cdp('Runtime.addBinding', { name: '__samUt' });
-await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)};\n` + readFileSync(join(HERE, 'scener.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)}; window.__textning = ${argv.includes('--textning')};\n` + readFileSync(join(HERE, 'scener.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
 await cdp('Page.navigate', { url: URL_MOTE });
 await vila(4000);
 

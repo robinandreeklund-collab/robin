@@ -275,6 +275,7 @@
     if (r) ut_.push(r); return ut_;
   }
   function ritaText(now) {
+    if (!window.__textning) return;  // ingen textning i Meet (Robin 2026-12-07); --textning slår på
     if (now > ljudSlut + 0.9) return;
     let i = -1; while (i + 1 < texter.length && texter[i + 1].t <= now) i++;
     if (i < 0) return;

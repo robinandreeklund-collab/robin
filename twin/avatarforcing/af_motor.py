@@ -123,6 +123,7 @@ SKARV = int(os.environ.get("AF_SKARV", "5"))              # bilder som ett hopp 
 DARR = [4, 13, 15, 16]
 DARR_TAU = float(os.environ.get("AF_DARR_TAU", "2.5"))
 REPRIS_IN, REPRIS_UT = 4, 8  # bilder: in i Robins riktiga rörelse (skratt) och tillbaka till modellens
+REPRIS_STABIL = float(os.environ.get("AF_REPRIS_STABIL", "1.0"))  # stabilisering av storlek/läge under skrattet
 GEST_TAK = 3.2          # största ändring, i riktningarnas spridningar (en blick 18° åt sidan är ca 2,8)
 
 
@@ -478,6 +479,10 @@ class Motor:
                 s.ut_w = ut
                 pcm = np.repeat(x, 3)[::2].tobytes()  # ~2 s, 24 kHz
                 s.lagg_ljud(pcm, "user" if lyssna else "avatar")
+                # talets första block har egna steg (steg_forsta) och därmed en egen graf. Med läraren (AF_ELEV=0)
+                # spelades den annars in mitt i första svaret, och inspelningen krockade med rösten i samma process:
+                # båda dog med "Offset increment outside graph capture" (Meet-tagningen 2026-12-07)
+                s._forsta_tal = not lyssna
                 s.step(False, lyssna=lyssna)
         self._varmar = False
         lora.SKALA[0] = 0.0
@@ -495,6 +500,8 @@ class Motor:
         key = (tuple(round(float(t), 3) for t in self.G.denoising_step_list), lora.SKALA[0])
         b = self._brus.get(key)
         if b is None:
+            if not getattr(self, "_varmar", False):  # ska inte hända: en inspelning i drift krockar med rösten
+                print(f"VARNING: brusgraf spelas in under drift ({key[0][:2]}.., skala {key[1]})", flush=True)
             b = self._brus[key] = graf.Brus(self.G, self.G.denoising_step_list, self.r_s, self.a_cfg, self.u_cfg, BLOCK,
                                             2, dim or self.r_s.shape[-1], pool=self._graf_pool)
         return b
@@ -773,6 +780,7 @@ class Motor:
         fri: 0..1 per bild, hur mycket av bilden som är Robins riktiga rörelse (repris) och lämnas orörd."""
         _t = _tid(None)
         lat10 = self.justera(lat10, gest, tyst, fri)
+        self._stab_fri = fri  # stabil_M: skrattets huvudrörelse stabiliseras helt (se REPRIS_STABIL)
         if filt is not None:
             lat10, filt["st"] = self.darr(lat10, filt.get("st"))
         _tid(_t, "avk:justera+darr")
@@ -887,11 +895,16 @@ class Motor:
         p = X @ self.stabil
         ref = self.stabil[-1]  # alfa = 0: modellens neutralläge (inte riktigt stillbildens storlek och läge)
         g = ref if HEL else self.still_geo  # dit ansiktet ska i genomsnitt (helbild: modellens eget neutralläge)
-        k = self.STABIL
+        fri = getattr(self, "_stab_fri", None)
         Ms = []
-        for cx, cy, w in p:
+        for i, (cx, cy, w) in enumerate(p):
+            # Skrattet (repris): Robin lutade sig bakåt i videon, och i modellen blev det att hela huvudet krympte i
+            # rutan, som en kamera som zoomar ut (Robin 2026-12-07). Under reprisen tas storlek och läge bort helt.
+            f = float(fri[i]) if fri is not None and i < len(fri) else 0.0
+            k = self.STABIL + (REPRIS_STABIL - self.STABIL) * f
+            ks = self.STABIL_SKALA + (REPRIS_STABIL - self.STABIL_SKALA) * f
             # storlek: modellens neutralläge -> stillbildens, och STABIL_SKALA av rörelsen runt det
-            s = (g[2] / ref[2]) * (ref[2] / w) ** self.STABIL_SKALA
+            s = (g[2] / ref[2]) * (ref[2] / w) ** ks
             # läge: stillbildens mitt plus (1 - STABIL) av rörelsen runt neutralläget
             tx, ty = g[0] + (cx - ref[0]) * (1 - k), g[1] + (cy - ref[1]) * (1 - k)
             Ms.append(np.array([[s, 0, tx - s * cx], [0, s, ty - s * cy]], np.float32))
