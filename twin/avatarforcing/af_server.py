@@ -186,7 +186,9 @@ class H(BaseHTTPRequestHandler):
         r = resume if resume is not None else 0
         return self._send(200, data, "application/octet-stream",
                           {"X-State": json.dumps({"c": r}), "X-Resume": str(r), "X-Frames": str(len(jpgs)),
-                           "X-K": str(k0), "X-Lage": s.lage or ""})
+                           "X-K": str(k0), "X-Lage": s.lage or "",
+                           # serverns egen tid (kö till grafikkortet + ritning + JPEG): appen räknar hoppets kostnad
+                           "X-Srv-Ms": f"{(time.perf_counter() - t0) * 1000:.1f}"})
 
 
 def main():

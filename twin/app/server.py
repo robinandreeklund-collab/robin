@@ -1456,9 +1456,13 @@ class Handler(BaseHTTPRequestHandler):
                 if ansikte_conn[0] is None:
                     ansikte_conn[0] = http.client.HTTPConnection(fu.hostname, fu.port, timeout=60)
                 try:
+                    t_h = time.perf_counter()
                     ansikte_conn[0].request("POST", "/stream?" + urllib.parse.urlencode(q), pcm)
                     r = ansikte_conn[0].getresponse()
                     data, resume = r.read(), r.getheader("X-Resume")
+                    # A4: vad hoppet app <-> ansikte kostar utöver serverns egen tid (anrop, kopiering, avkodning)
+                    if r.getheader("X-Srv-Ms"):
+                        hopp_ms.append((time.perf_counter() - t_h) * 1000 - float(r.getheader("X-Srv-Ms")))
                     break
                 except (http.client.HTTPException, OSError):
                     ansikte_conn[0].close()
@@ -1475,6 +1479,7 @@ class Handler(BaseHTTPRequestHandler):
             return frames, resume
 
         ansikte_conn = [None]
+        hopp_ms: list[float] = []
         kk = [0]  # första bildens nummer i ansiktsserverns ström (webbläsaren lägger bilderna i rätt ordning)
 
         def face_worker():  # ljudbit -> bildrutor -> webbläsaren
@@ -1678,6 +1683,10 @@ class Handler(BaseHTTPRequestHandler):
             emit({"type": "done", "s": round(time.perf_counter() - t0, 2), "marks": {k: round(v, 2) for k, v in marks.items()},
                   "tidslinje": tidslinje})
             print("rt:", {k: round(v, 2) for k, v in marks.items()}, f"klart {time.perf_counter() - t0:.2f} s", flush=True)
+            if hopp_ms:
+                hs = sorted(hopp_ms)
+                print(f"ansiktshopp: {len(hs)} anrop, median {hs[len(hs) // 2]:.2f} ms, max {hs[-1]:.2f} ms, "
+                      f"summa {sum(hs):.0f} ms", flush=True)
             rad = {"typ": "svar", "start": time.time() - (time.perf_counter() - t0), "fran": self.client_address[0],
                    "text": text[:80], "marks": {k: round(v, 3) for k, v in marks.items()},
                    "kvitto": kvitto["text"] if kvitto else None,
