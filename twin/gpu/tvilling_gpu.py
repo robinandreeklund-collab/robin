@@ -103,6 +103,12 @@ def main():
     torch.backends.cudnn.deterministic = False
     print(f"ansiktet redo, grafikminne {torch.cuda.max_memory_allocated() / 2**30:.1f} GB som mest, "
           f"{torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
+    # F21: uppstarten (uppvärmning, grafinspelning, TensorRT) toppar på ~8,2 GB, men i samtal används ~6,8. Utan det här
+    # låg ~2,5 GB kvar som PyTorch-cache som hjärnan, Whisper och rerankern inte kom åt (kortet 30,5 av 32,6 GB).
+    import gc
+    gc.collect()
+    torch.cuda.empty_cache()
+    print(f"cachen släppt: {torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
 
     threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", a.rost_port), vs.Handler).serve_forever,
                      daemon=True).start()

@@ -1403,6 +1403,7 @@ class Handler(BaseHTTPRequestHandler):
                 # glada referensklippet, resten med skillens humör (förut samma ton genom hela svaret).
                 humor_nu = ("glad" if style["humor"] in ("neutral", "vanlig", "lugn") and
                             (AUTO_GLAD.search(piece) or piece.rstrip().endswith("!")) else style["humor"])
+                rost_humor[piece] = humor_nu  # ansiktet ska le när rösten läser med det glada klippet
                 # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
                 # tankstreck: VoxCPM gjorde 1-1,6 s paus vid "—" (mat_hack.py 2026-12-06); läses som ett kommatecken
                 upplast = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", piece)
@@ -1479,6 +1480,7 @@ class Handler(BaseHTTPRequestHandler):
             return frames, resume
 
         ansikte_conn = [None]
+        rost_humor: dict[str, str] = {}  # fras -> humöret rösten läste den med (känsla per mening)
         hopp_ms: list[float] = []
         kk = [0]  # första bildens nummer i ansiktsserverns ström (webbläsaren lägger bilderna i rätt ordning)
 
@@ -1522,9 +1524,18 @@ class Handler(BaseHTTPRequestHandler):
                 # meningen bort, "Right, so... which meant ...")
                 text_pend = f"{text_pend} {piece}" if text_pend and piece else (text_pend or piece)
                 if piece:  # en ny fras börjar höras just nu: en liten gest som passar (hjärnans egna går före)
-                    g = auto_gest(piece, style["humor"], fras_nr)
+                    h_fras = rost_humor.get(piece, style["humor"])
+                    print(f"fras {fras_nr}: röst {h_fras} (skill {style['humor']}): {piece[:50]!r}", flush=True)
+                    g = auto_gest(piece, h_fras, fras_nr)
                     fras_nr += 1
-                    if g and not gestures and time.perf_counter() - senast_gest > AUTO_GEST_PAUS:
+                    # Rösten läste frasen med det glada klippet (ofta med ett litet skratt i rösten): då ler ansiktet
+                    # varje sådan fras, ett riktigt leende och inte bara det lilla, även tätt efter en annan gest. Förut
+                    # valdes gesten efter skillens humör och med slump (le_liten i 45 % av fraserna), och rösten
+                    # skrattade medan ansiktet var neutralt (Robin 2026-12-07).
+                    if h_fras in ("glad", "busig") and not extra and not gestures:
+                        gestures.append("le")
+                        senast_gest = time.perf_counter()
+                    elif g and not gestures and time.perf_counter() - senast_gest > AUTO_GEST_PAUS:
                         gestures.append(g)
                         senast_gest = time.perf_counter()
                 marks.setdefault("first_face_call", round(time.perf_counter() - t0, 2))

@@ -101,6 +101,10 @@ class H(BaseHTTPRequestHandler):
         if p == "/info":
             body = {"frames": len(M.idle_frames), "fps": am.FPS, "gestures": sorted(am.GESTER_AF) if M.rk is not None else [], "lyssna": {}, "motor": "avatarforcing",
                     "lyssnarstrom": True}
+            import torch  # grafikminnet i processen (röst och ansikte delar den i tvilling_gpu.py), F21
+            body["minne_gb"] = {"nu": round(torch.cuda.memory_allocated() / 2**30, 2),
+                                "mest": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+                                "reserverat": round(torch.cuda.memory_reserved() / 2**30, 2)}
             return self._send(200, json.dumps(body).encode(), "application/json")
         self._send(404, b"", "text/plain")
 
