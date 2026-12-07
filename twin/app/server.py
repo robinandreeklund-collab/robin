@@ -1102,6 +1102,19 @@ class Handler(BaseHTTPRequestHandler):
             with lk:
                 from datetime import datetime as _dt
                 tw._skapad, tw._senast = _dt.now(), {}
+            # Kanalens prompt in i hjärnans cache innan första frågan: uppvärmningen vid start kör hemmets prompt, så
+            # mötets första svar fick räkna hela prompten (1,0-1,4 s till svar mot 0,7 för resten, repetition 15-16).
+            # Ett spekulativt svar startas och kastas (inget sparas i historiken).
+            def _varm_kanal(vem=vem_i_kanal(req.get("vem"), kan), kan=kan):
+                try:
+                    sp = Spek("Hello! Can you hear me?", vem, kan, "en")
+                    with sp.cond:
+                        sp.cond.wait_for(lambda: sp.events or sp.klar, timeout=20)
+                    sp.avbryt()
+                except Exception as e:  # noqa: BLE001
+                    print("uppvärmning av kanalen:", e, flush=True)
+            if kan:
+                threading.Thread(target=_varm_kanal, daemon=True, name="varm-kanal").start()
             return self._send(200, b'{"ok": true}', "application/json")
         if url.path == "/api/face":  # kamerabild -> känner vi igen Robin?
             CAMERA.update(jpg=body, t=time.time())  # senaste kamerabilden (bara i minnet) för hjärnans syn
