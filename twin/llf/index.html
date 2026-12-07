@@ -149,7 +149,7 @@ async function start() {
   const ins = S.instruktioner[val];
   try {
     const r = await api("/api/start", { id: ins.id });
-    status(r.manuell ? `Manuellt läge: tryck på inspelningsknappen i LLF-appen nu (slate ${r.slate}, tagning ${r.take})`
+    status(r.rtsp ? `Datorn spelar in telefonens ström: ${r.slate} tagning ${r.take}` : r.manuell ? `Manuellt läge: tryck på inspelningsknappen i LLF-appen nu (slate ${r.slate}, tagning ${r.take})`
       : r.bekraftad ? `Telefonen spelar in: ${r.slate} tagning ${r.take}` : `Startade ${r.slate} tagning ${r.take}, men telefonen bekräftade inte`, r.bekraftad || r.manuell ? "ok" : "var");
   } catch (e) { status("Kunde inte starta: " + e.message, "fel"); return; }
   fas = "nedrakning"; knappar();
@@ -215,7 +215,7 @@ async function hamta() {
   const ll = S.livelink;
   $("d-ll").className = "dot " + (ll.fps > 0 ? "ok" : "");
   $("t-ll").textContent = ll.fps > 0 ? `Live Link: ${ll.subjekt} · ${ll.fps.toFixed(0)} bilder/s` : "Live Link: inget (bara i ARKit-läget)";
-  $("t-mapp").textContent = (S.manuell ? "Manuellt läge · " : "") + "Sparas i " + S.mapp;
+  $("t-mapp").textContent = (S.rtsp ? "RTSP-inspelning · " : S.manuell ? "Manuellt läge · " : "") + "Sparas i " + S.mapp;
   $("logg").textContent = S.logg.slice(-8).join("\n");
   if (S.senaste && fas === "redo") {
     const s = S.senaste;

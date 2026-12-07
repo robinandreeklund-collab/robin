@@ -21,6 +21,7 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -34,7 +35,8 @@ import osc  # noqa: E402
 
 HAR = Path(__file__).resolve().parent
 TWIN = HAR.parent
-PRIVATE = TWIN / "private" / "livelinkface"
+# LLF_MAPP pekar om sparmappen, t.ex. till huvudrepot när servern körs från en arbetskopia.
+PRIVATE = Path(os.environ.get("LLF_MAPP") or TWIN / "private" / "livelinkface")
 INSTR = HAR / "instruktioner.json"
 
 
@@ -155,8 +157,47 @@ class Station:
                     return None
                 self.svar_cv.wait(kvar)
 
+    def anvand_osc(self):
+        """OSC används om telefonens IP finns. Med RTSP hoppar vi över OSC tills telefonen svarat en gång."""
+        if self.a.manuell or not self.telefon_ip:
+            return False
+        return not self.a.rtsp or self.telefon_senast is not None
+
     def manuell(self):
-        return self.a.manuell or not self.telefon_ip
+        return not self.anvand_osc() and not self.a.rtsp
+
+    # ---------- RTSP: datorn spelar själv in telefonens ström (video + ljud) ----------
+    def rtsp_start(self, mapp):
+        url = self.a.rtsp
+        rå = mapp / "rtsp.mkv"  # mkv tål avbrott; görs om till mp4 efter stopp
+        cmd = [self.a.ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "5000000",
+               "-i", url, "-map", "0", "-c", "copy", "-y", str(rå)]
+        logg = open(mapp / "rtsp_ffmpeg.log", "w", encoding="utf-8")
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=logg, stderr=subprocess.STDOUT)
+        self.log(f"RTSP-inspelning startad från {url}")
+        return {"proc": proc, "fil": rå, "logg": logg}
+
+    def rtsp_stopp(self, r):
+        proc = r["proc"]
+        try:
+            proc.stdin.write(b"q"); proc.stdin.flush()  # ffmpeg avslutar filen snyggt på 'q'
+        except OSError:
+            pass
+        try:
+            proc.wait(15)
+        except subprocess.TimeoutExpired:
+            proc.kill(); proc.wait()
+        r["logg"].close()
+        rå = r["fil"]
+        if not rå.exists() or rå.stat().st_size == 0:
+            return None, f"ingen RTSP-video (ffmpeg kod {proc.returncode}, se rtsp_ffmpeg.log)"
+        mp4 = rå.with_name("video.mp4")
+        ok = subprocess.run([self.a.ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(rå), "-map", "0",
+                             "-c", "copy", "-movflags", "+faststart", "-y", str(mp4)]).returncode == 0
+        if ok and mp4.exists() and mp4.stat().st_size > 0:
+            rå.unlink()
+            return mp4, None
+        return rå, None
 
     # ---------- tagningar ----------
     def start(self, ins_id):
@@ -175,7 +216,12 @@ class Station:
                           "start_skickad": nu_iso(), "t_start": time.time(), "markeringar": []}
             self.ll_csv_open(mapp)
             self.aktiv["manuell"] = self.manuell()
-        if self.aktiv["manuell"]:
+            self.aktiv["osc"] = self.anvand_osc()
+            if self.a.rtsp:
+                self.aktiv["rtsp"] = self.rtsp_start(mapp)
+        if not self.aktiv["osc"]:
+            if self.a.rtsp:
+                return {"slate": slate, "take": take, "bekraftad": True, "rtsp": True}
             self.log(f"manuellt läge: {slate} #{take} – tryck inspelning i LLF-appen nu")
             return {"slate": slate, "take": take, "bekraftad": False, "manuell": True}
         self.skicka("/RecordStart", slate, take)
@@ -198,7 +244,7 @@ class Station:
             if not akt:
                 return {"ok": False}
         t = time.time()
-        if akt.get("manuell"):
+        if not akt.get("osc"):
             bek = None
         else:
             self.skicka("/RecordStop")
@@ -210,8 +256,22 @@ class Station:
             akt["avbruten"] = avbruten
             self.aktiv = None
         filer = [a for a in (bek or [])[1:] if isinstance(a, str) and a]
+        rtsp_text = ""
+        if akt.get("rtsp"):
+            video, fel = self.rtsp_stopp(akt.pop("rtsp"))
+            akt["rtsp_video"] = video.name if video else None
+            if video:
+                mb = video.stat().st_size / 1e6
+                rtsp_text = f"{video.name} {mb:.0f} MB sparad"
+                self.log(f"{akt['slate']} #{akt['take']}: {rtsp_text}")
+            else:
+                rtsp_text = fel
+                self.log(f"{akt['slate']} #{akt['take']}: {fel}")
         self.skriv_info(akt, filer)
-        if akt.get("manuell"):
+        if not akt.get("osc") and "rtsp_video" in akt:
+            ok = akt["rtsp_video"] is not None
+            self.senaste = {"text": f"{akt['slate']} #{akt['take']}: {rtsp_text} i {akt['mapp']}", "klar": ok, "fel": not ok}
+        elif akt.get("manuell"):
             self.senaste = {"text": f"{akt['slate']} #{akt['take']}: tiderna sparade. Stoppa inspelningen i LLF-appen. "
                                     "Hämta filerna efteråt med importera.py.", "klar": True}
         elif bek is None:
@@ -249,6 +309,8 @@ class Station:
             "livelink_csv": "livelink.csv" if (akt["mapp"] / "livelink.csv").exists() else None,
             "telefon_ip": self.telefon_ip,
             "manuell": akt.get("manuell", False),
+            "rtsp_url": self.a.rtsp or None,
+            "rtsp_video": akt.get("rtsp_video"),
         }
         (akt["mapp"] / "info.json").write_text(json.dumps(info, indent=2, ensure_ascii=False), "utf-8")
 
@@ -277,7 +339,7 @@ class Station:
         ok = len(mottagna) == len(filer)
         mb = sum(m["bytes"] for m in mottagna) / 1e6
         self.senaste = {"text": f"{akt['slate']} #{akt['take']}: {len(mottagna)}/{len(filer)} filer sparade "
-                                f"({mb:.0f} MB) i {akt['mapp'].relative_to(TWIN)}",
+                                f"({mb:.0f} MB) i {akt['mapp']}",
                         "klar": ok, "fel": not ok}
         self.log(self.senaste["text"])
 
@@ -357,9 +419,10 @@ class Station:
                 "telefon": {"ip": self.telefon_ip, "batteri": self.batteri,
                             "sekunder_sedan": None if self.telefon_senast is None else t - self.telefon_senast},
                 "livelink": {"fps": len(ll) / 2, "subjekt": self.ll_subjekt},
-                "mapp": str(self.mapp.relative_to(TWIN.parent)),
+                "mapp": str(self.mapp),
                 "aktiv": None if not self.aktiv else {"slate": self.aktiv["slate"], "take": self.aktiv["take"]},
                 "senaste": self.senaste, "logg": self.logg[-20:], "manuell": self.manuell(),
+                "rtsp": self.a.rtsp or None,
             }
 
 
@@ -458,10 +521,17 @@ def main():
     p.add_argument("--transport-timeout", type=float, default=300.0)
     p.add_argument("--manuell", action="store_true",
                    help="styr inte telefonen (t.ex. Android-appen utan OSC): sidan sparar bara instruktioner och tider")
+    p.add_argument("--rtsp", nargs="?", const="auto", default="",
+                   help="spela in telefonens RTSP-ström på datorn (video + ljud). Utan värde: rtsp://<telefon>:8554/stream")
+    p.add_argument("--ffmpeg", default="ffmpeg")
     p.add_argument("--inte-livelink-mal", dest="livelink_mal", action="store_false",
                    help="lägg inte till datorn som Live Link-mål i appen")
     a = p.parse_args()
 
+    if a.rtsp == "auto":
+        if not a.telefon:
+            p.error("--rtsp utan adress kräver --telefon")
+        a.rtsp = f"rtsp://{a.telefon}:8554/stream"
     st = Station(a)
     for f in (st.osc_loop, st.tcp_loop, st.ll_loop):
         threading.Thread(target=f, daemon=True).start()

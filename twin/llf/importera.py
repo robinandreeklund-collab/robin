@@ -9,12 +9,13 @@ vad som skulle hända. Inget raderas och inget lämnar datorn.
 """
 import argparse
 import json
+import os
 import shutil
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-PRIVATE = Path(__file__).resolve().parent.parent / "private" / "livelinkface"
+PRIVATE = Path(os.environ.get("LLF_MAPP") or Path(__file__).resolve().parent.parent / "private" / "livelinkface")
 MARGINAL = timedelta(seconds=15)  # telefonen startas för hand, ofta någon sekund före eller efter
 
 
