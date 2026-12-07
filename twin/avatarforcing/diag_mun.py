@@ -102,7 +102,11 @@ def main_vila(varianter):
     res = {}
     lm = bl.landmarker()
     for v in varianter:
-        am.VILA_BRUS = {"W": 0.0, "X": -50.0, "Y": -40.0}[v]
+        am.VILA_BRUS = {"W": 0.0, "X": -50.0, "Y": -40.0}.get(v, 0.0)
+        am.LYSSNA_NICK = v in "NOPQRS"
+        am.LYSS_STABIL = v in "QS"
+        am.LYSS_GRUND = v in "RS"
+        am.LYSS_LUGN = {"N": 1.0, "O": 0.65, "P": 0.4, "Q": 0.4, "R": 0.4, "S": 0.4}.get(v, 0.65)  # Robins riktiga lyssnarrörelse (nick_data.py)
         m = am.Motor(str(AF / "private" / "robin_v5.jpg"), a_cfg=2.5)
         torch.manual_seed(25)
         with torch.no_grad():
@@ -111,7 +115,8 @@ def main_vila(varianter):
         bl.skriv_video([cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes() for f in bilder], b"", mp4)
         st = bl.spar(mp4, lm)
         j = st["jaw"][~np.isnan(st["jaw"])]
-        res[v] = {"mun_medel": round(float(j.mean()), 4), "mun_sd": round(float(j.std()), 4),
+        p = st["pitch"][~np.isnan(st["pitch"])]
+        res[v] = {"huvud_pitch_sd": round(float(p.std()), 2), "huvud_omfang": round(float(np.ptp(p)), 2), "mun_medel": round(float(j.mean()), 4), "mun_sd": round(float(j.std()), 4),
                   "mun_p95": round(float(np.percentile(j, 95)), 4), "mun_fart": round(float(np.abs(np.diff(j)).mean()), 4),
                   "nick_sd": bl.matt(st)["nick_sd"], "blink_per_min": bl.matt(st)["blink_per_min"]}
         print(v, res[v], flush=True)
@@ -120,7 +125,7 @@ def main_vila(varianter):
     r = bl.spar(bl.UT / "riktig_vila.mp4", lm) if (bl.UT / "riktig_vila.mp4").exists() else None
     if r is not None:
         j = r["jaw"][~np.isnan(r["jaw"])]
-        print("riktig", {"mun_medel": round(float(j.mean()), 4), "mun_sd": round(float(j.std()), 4),
+        print("riktig", {"huvud_pitch_sd": round(float(np.nanstd(r["pitch"])), 2), "huvud_omfang": round(float(np.nanmax(r["pitch"]) - np.nanmin(r["pitch"])), 2), "mun_medel": round(float(j.mean()), 4), "mun_sd": round(float(j.std()), 4),
               "mun_p95": round(float(np.percentile(j, 95)), 4), "mun_fart": round(float(np.abs(np.diff(j)).mean()), 4)})
     (UT / "vila.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 

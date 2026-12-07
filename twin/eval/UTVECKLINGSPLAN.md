@@ -252,3 +252,88 @@ Tystnad efter användaren → första ljud+bild skickat: median **0,50 s**, p90 
 
 Prioritet utifrån siffrorna: munnen (del 3) och ansiktets väntan (del 2) har störst gap mot målen. Engelska
 (1,46 s, hjärnan 1,1 s) är ett eget latensfynd: varför är första token tre gånger långsammare på engelska?
+
+## Riktiga nickar när tvillingen lyssnar (Robin 2026-12-07, efter del 4-videon)
+"Våran modell gör ju ingen nick, utan är mer som någon tic. Kollar du på min riktiga bild är det en riktig nick."
+- **Mätt:** telefonens HeadPitch i lyssna_nicka-tagningarna. Hans nickar är 2,7° i median (p90 5–6°), går snabbt ner
+  (0,2–0,3 s) och långsammare upp (0,4–0,5 s), ofta 1–2 i följd med 1–4 s mellanrum. Tvillingen rör huvudet en
+  fjärdedel så mycket när den lyssnar (pitch sd 0,44 mot 1,81, MediaPipe på båda), eftersom LUGN 0,35 dämpar
+  modellens vinklar. nick_liten är dessutom en symmetrisk dipp på 0,6 s.
+- **Åtgärd (AF_LYSSNA_NICK=1, av som standard):**
+  - `nick_data.py` kodar varv 2-tagningarna (lyssna_nicka_1_02 och 2_02) med rörelsekodaren, på samma sätt som
+    llf_trana.data_hel.
+  - Tagningarna skärs i stycken om 2–5 s där huvudet är stilla. Bara stycken där han inte pratar och tittar in i
+    kameran används (ARKit-blicken), vilket ger 8 stycken, 25 s.
+  - Motorn spelar dem som repriser medan tvillingen lyssnar, med 0,2–1 s av modellens egen rörelse emellan. Mun och
+    ögon kommer från honom; ögonkontakten hålls (KONTAKT); storlek och läge stabiliseras helt (LYSS_STABIL); huvudets
+    vinklar dras mot vilovinkeln med LYSS_LUGN 0,4, eftersom telefonen filmade nära.
+  - När tvillingen börjar prata tonas ett pågående stycke ut över 10 bilder.
+- **Efter (diag_mun.py vila Q, 20 s):**
+
+  | | pitch sd | omfång | nick sd | blink/min | mun medel |
+  |---|---|---|---|---|---|
+  | nu | 0,44 | 2,2° | 0,21 | 6 | 0,006 |
+  | riktiga nickar | 1,47 | 9,2° | 0,88 | 34 | 0,020 |
+  | riktiga Robin | 1,81 | 8,0° | 0,82 | 60 | 0,031 |
+- **Video:** `twin/private/demo/nick_fore_efter.mp4`.
+- **Robin: "in och ut zoomning. detta är inte bra."** Han hade rätt; jag hade bara tittat på stillbilder.
+  - Mätt (MediaPipe, avståndet kind till kind): i varje paus mellan styckena var ansiktet 8,5 % större, sju gånger
+    på 20 s.
+  - Orsak: koderna ur tagningarna bär telefonens utsnitt. Stabiliseringen skalade dem 1,22 gånger men träffade ändå
+    inte modellens storlek.
+  - Åtgärd 1, LYSS_GRUND (läget "geo"): styckets grundläge flyttas till modellens tomgångsmedel, men bara längs de
+    riktningar som stabiliseringen säger styr storlek och läge. Att flytta allt gav halvöppen mun och inga
+    blinkningar; att flytta allt utom mun och ögon gav stirrande ögon.
+  - Åtgärd 2, LYSS_SKALA 1,06: modellen ritar ändå hans koder ca 6 % mindre, så det rättas under styckena, i takt
+    med intoningen.
+  - Hel stabilisering (LYSS_STABIL) är av.
+  - Efter: storlek sd 0,007, max +1,7 % (nu 0,004, riktiga Robin 0,011). Inga platåer, och fartändringen mellan
+    bilderna är som i dag (p99 0,0063 mot 0,0058; Robin 0,0080).
+
+  | v2 (diag_mun.py vila R) | pitch sd | omfång | nick sd | blink/min | mun medel |
+  |---|---|---|---|---|---|
+  | riktiga nickar v2 | 1,52 | 8,1° | 0,72 | 15 | 0,008 |
+- **Video v2:** `twin/private/demo/nick_fore_efter_v2.mp4`. Robin godkände v2 ("Ja, slå på"), AF_LYSSNA_NICK är på som standard.
+- **Kvar:** nick_liten och nicka (gesterna i tal) har fortfarande sinusform. De kan få hans riktiga nickform på samma
+  sätt.
+
+## Eftermätning efter_20261207 (del 2, 3 och 4 live; cf2c774, efter omstarten av dwm)
+`baslinje.py jamfor fore_20261207 efter_20261207`.
+
+**Ansiktet (riktiga Robins ljud genom den levande servern):**
+
+| | munnen i tal före → efter (Robin) | läppslut m/b/p | mot riktiga munnen r | nick sd (Robin) |
+|---|---|---|---|---|
+| minne | 0,091 → 0,158 (0,177) | 0,38 → 0,50 | 0,45 → 0,45 | 0,79 → 1,07 (0,83) |
+| mbp | 0,114 → 0,218 (0,197) | 0,86 → 0,86 | 0,83 → 0,84 | 0,56 → 0,85 (0,45) |
+| en | 0,089 → 0,150 (0,168) | 0,25 → 0,25 | 0,59 → 0,56 | 0,70 → 1,04 (0,72) |
+
+- Del 3 syns live: munnen är 85–110 % av Robins. Följsamheten är oförändrad och läppsluten är lika bra eller bättre.
+- Bieffekt: huvudet nickar 30–90 % mer än Robin i tal, eftersom munförstärkningen drar med sig huvudet. Kan tas med
+  LUGN_STIL eller ett tak för pitch i tal. Föreslås som nästa steg.
+- `ljud_fore_forsta_bild_s` är fortfarande 0,8 i den här mätningen. Mätningen skickar ljudet i bitar om 0,4 s, och
+  en bit räcker inte till 0,44 s. Måttet säger alltså inget om del 2.
+
+**Hela kedjan (/api/rt, 14 svar, median):**
+
+| | före | efter |
+|---|---|---|
+| första hörbara | 0,68 | 0,80 |
+| hjärnans första token | 0,356 | 0,364 |
+| röstens första ljud | 0,495 | 0,581 |
+| röst → hörbart | 0,185 | 0,22 |
+| engelska, första hörbara | 1,46 | 0,85 |
+| frysningar per svar | 0,07 | 0 |
+| luckor | 0 | 2 av 14 (0,58 s) |
+
+- Engelskan är löst (huvudsessionens fix): första token 1,1 → 0,42 s.
+- Rösten är 0,09 s långsammare än vid baslinjen. Det ligger utanför ansiktet: kortet var nyss omstartat efter
+  dwm, och hjärnans väckning är ny.
+- **Gapet röst → hörbart är röstens tempo, inte ansiktet.**
+  - VoxCPM2 strömmar i bitar om 0,12–0,16 s, och appen gör ett ansiktsanrop per bit.
+  - Mätt direkt mot den levande servern med lyssnarströmmen igång: anropen som väntar tar 1–27 ms. Första bilden
+    kommer 46–65 ms efter första biten när bitarna kommer i följd (forsta_anrop-provet).
+  - De ~0,2 s i appen är alltså tiden det tar för rösten att få fram 0,44 s ljud medan hjärnan genererar samtidigt.
+  - Appens ljud_fore_bild_s (0,56–0,79) är summan av de bitar som hunnit komma, inte ansiktets krav.
+- **Att följa upp:** de två nya luckorna på 0,58 s ("kort" och "vanlig") och röstens +0,09 s. Båda hör till
+  huvudsessionens område.
