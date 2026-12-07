@@ -77,13 +77,57 @@ function kortaPauser(wav) {
   huvud.writeUInt32LE(huvud.length - 8 + pcm.length, 4);
   return Buffer.concat([huvud, pcm]);
 }
-for (const f of fragor) {  // varje fråga läses in en gång (VoxCPM, rollens referensklipp) och sparas
+// Hör tvillingen frågan rätt? Appens egen tolkning (/api/stt, bara_text: inget sparas för röstträning) ska ge rätt språk
+// och minst 80 % av orden. Sams engelska röst uttalar svenska ibland obegripligt: "Vad är det roligaste med att vara en
+// digital tvilling?" blev "Vad är äldst när krig och tidigare tvilling?" även i KB-Whisper med svenska låst, och
+// tvillingen svarade på engelska om krig (före/efter-provet 2026-12-07). Det var frågeljudet, inte språkvalet.
+const APP = flagga('app', 'http://127.0.0.1:8790');
+const ord = (s) => s.toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+// Ord för ord ("trettio" / "30" kostar ett ord), och bokstav för bokstav utan mellanslag ("i dag" / "idag", "dem" / "de"):
+// den bästa av de två gäller.
+function ordLikhet(facit, hort) {
+  const h = ord(hort), kvar = [...h];
+  let traff = 0;
+  for (const o of ord(facit)) { const i = kvar.indexOf(o); if (i >= 0) { traff++; kvar.splice(i, 1); } }
+  const a = ord(facit).join(''), b = h.join('');
+  let rad = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const ny = [i];
+    for (let j = 1; j <= b.length; j++) ny[j] = Math.min(rad[j] + 1, ny[j - 1] + 1, rad[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    rad = ny;
+  }
+  return Math.max(traff / Math.max(ord(facit).length, h.length, 1), 1 - rad[b.length] / Math.max(a.length, b.length, 1));
+}
+async function hor(wav) {
+  const r = await fetch(`${APP}/api/stt?bara_text=1`, { method: 'POST', body: wav });
+  if (!r.ok) throw new Error(`appen svarade ${r.status}`);
+  return r.json();
+}
+const FORSOK = Number(flagga('forsok', '6'));
+for (const f of fragor) {  // varje fråga läses in (VoxCPM, rollens referensklipp), kontrolleras och sparas
   f.fil = join(FRAGOR, `${ROLL}_${createHash('sha1').update(f.text).digest('hex').slice(0, 12)}_k.wav`);
-  if (existsSync(f.fil)) continue;
-  const r = await fetch(`${TTS}/say?roll=${ROLL}`, { method: 'POST', body: f.text });
-  if (!r.ok) { console.error('rösten svarade', r.status); process.exit(1); }
-  writeFileSync(f.fil, kortaPauser(Buffer.from(await r.arrayBuffer())));
-  logg('inläst:', f.text);
+  const okFil = f.fil + '.ok';  // det tolkningen hörde, när frågan godkänts
+  if (existsSync(f.fil) && (existsSync(okFil) || argv.includes('--utan-kontroll'))) continue;
+  let bast = null;
+  for (let n = 0; n < FORSOK; n++) {
+    let wav;
+    if (n === 0 && existsSync(f.fil)) wav = readFileSync(f.fil);  // inläst förut, aldrig kontrollerad
+    else {
+      const r = await fetch(`${TTS}/say?roll=${ROLL}`, { method: 'POST', body: f.text });
+      if (!r.ok) { console.error('rösten svarade', r.status); process.exit(1); }
+      wav = kortaPauser(Buffer.from(await r.arrayBuffer()));
+    }
+    let h;
+    try { h = await hor(wav); } catch (e) { logg('kan inte kontrollera frågan (appen igång?):', e.message); bast = { wav, l: 1, h: null }; break; }
+    const l = h.sprak === f.lang ? ordLikhet(f.text, h.text) : 0;
+    if (!bast || l > bast.l) bast = { wav, l, h };
+    if (l >= 0.8) break;
+    logg(`försök ${n + 1}: hördes som (${h.sprak}) "${h.text}", ${Math.round(l * 100)} % rätt ord`);
+  }
+  writeFileSync(f.fil, bast.wav);
+  if (bast.h && bast.l >= 0.8) writeFileSync(okFil, `${bast.h.sprak}\t${bast.h.text}\n`);
+  else if (bast.h) logg(`VARNING: frågan hörs fel efter ${FORSOK} försök (bäst ${Math.round(bast.l * 100)} %): ${f.text}`);
+  logg('inläst:', f.text, bast.h ? `(hörs: "${bast.h.text}")` : '');
 }
 if (BARA_LJUD) { for (const f of fragor) console.log(`${f.lang}	${f.fil}`); process.exit(0); }
 

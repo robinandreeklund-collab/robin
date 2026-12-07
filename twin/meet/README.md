@@ -40,7 +40,8 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8785/fraga -Body 'Hälsa på all
 
 Sams röst är påhittad (VoxCPM utan referens, sparad som `twin/voice/ljud/roller/sam.wav`), ingen verklig persons röst.
 Frågorna läses in i förväg (`intervjuare.mjs --bara-ljud`). Svenska och tyska blir ibland otydliga med en engelsk röst,
-så varje fråga läses in tills Whisper uppfattar den ordagrant.
+så varje fråga läses in tills appens tolkning (`/api/stt`) hör den på rätt språk med minst 80 % rätt (`--forsok 6`;
+ett godkänt ljud får en `.ok`-fil bredvid sig i `%TEMP%\meet_fragor`).
 
 I tvillingens kamera (1280x720) syns, utöver ansiktet: skillen som valts för svaret (till exempel "Senior developer",
 `brain/skills/senior_utvecklare`), whiteboarden när mattehjälpen ritar (appens egen ritkod ur `app.html`) och textning av
