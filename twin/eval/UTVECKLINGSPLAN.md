@@ -296,3 +296,44 @@ Prioritet utifrån siffrorna: munnen (del 3) och ansiktets väntan (del 2) har s
 - **Video v2:** `twin/private/demo/nick_fore_efter_v2.mp4`. Robin godkände v2 ("Ja, slå på"), AF_LYSSNA_NICK är på som standard.
 - **Kvar:** nick_liten och nicka (gesterna i tal) har fortfarande sinusform. De kan få hans riktiga nickform på samma
   sätt.
+
+## Eftermätning efter_20261207 (del 2, 3 och 4 live; cf2c774, efter omstarten av dwm)
+`baslinje.py jamfor fore_20261207 efter_20261207`.
+
+**Ansiktet (riktiga Robins ljud genom den levande servern):**
+
+| | munnen i tal före → efter (Robin) | läppslut m/b/p | mot riktiga munnen r | nick sd (Robin) |
+|---|---|---|---|---|
+| minne | 0,091 → 0,158 (0,177) | 0,38 → 0,50 | 0,45 → 0,45 | 0,79 → 1,07 (0,83) |
+| mbp | 0,114 → 0,218 (0,197) | 0,86 → 0,86 | 0,83 → 0,84 | 0,56 → 0,85 (0,45) |
+| en | 0,089 → 0,150 (0,168) | 0,25 → 0,25 | 0,59 → 0,56 | 0,70 → 1,04 (0,72) |
+
+- Del 3 syns live: munnen är 85–110 % av Robins. Följsamheten är oförändrad och läppsluten är lika bra eller bättre.
+- Bieffekt: huvudet nickar 30–90 % mer än Robin i tal, eftersom munförstärkningen drar med sig huvudet. Kan tas med
+  LUGN_STIL eller ett tak för pitch i tal. Föreslås som nästa steg.
+- `ljud_fore_forsta_bild_s` är fortfarande 0,8 i den här mätningen. Mätningen skickar ljudet i bitar om 0,4 s, och
+  en bit räcker inte till 0,44 s. Måttet säger alltså inget om del 2.
+
+**Hela kedjan (/api/rt, 14 svar, median):**
+
+| | före | efter |
+|---|---|---|
+| första hörbara | 0,68 | 0,80 |
+| hjärnans första token | 0,356 | 0,364 |
+| röstens första ljud | 0,495 | 0,581 |
+| röst → hörbart | 0,185 | 0,22 |
+| engelska, första hörbara | 1,46 | 0,85 |
+| frysningar per svar | 0,07 | 0 |
+| luckor | 0 | 2 av 14 (0,58 s) |
+
+- Engelskan är löst (huvudsessionens fix): första token 1,1 → 0,42 s.
+- Rösten är 0,09 s långsammare än vid baslinjen. Det ligger utanför ansiktet: kortet var nyss omstartat efter
+  dwm, och hjärnans väckning är ny.
+- **Gapet röst → hörbart är röstens tempo, inte ansiktet.**
+  - VoxCPM2 strömmar i bitar om 0,12–0,16 s, och appen gör ett ansiktsanrop per bit.
+  - Mätt direkt mot den levande servern med lyssnarströmmen igång: anropen som väntar tar 1–27 ms. Första bilden
+    kommer 46–65 ms efter första biten när bitarna kommer i följd (forsta_anrop-provet).
+  - De ~0,2 s i appen är alltså tiden det tar för rösten att få fram 0,44 s ljud medan hjärnan genererar samtidigt.
+  - Appens ljud_fore_bild_s (0,56–0,79) är summan av de bitar som hunnit komma, inte ansiktets krav.
+- **Att följa upp:** de två nya luckorna på 0,58 s ("kort" och "vanlig") och röstens +0,09 s. Båda hör till
+  huvudsessionens område.
