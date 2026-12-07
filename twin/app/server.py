@@ -9,6 +9,7 @@ Kräver att twin/private/ har model.json + photo.jpg (+ teeth.png), byggda med t
 - Text till tal: Piper (sv_SE-nst, lokal neural röst) tills Robins egen röst finns.
 - Svaret strömmas: varje mening blir ljud så fort den är klar, så tvillingen börjar prata direkt.
 """
+import http.client
 import json
 import os
 import re
@@ -167,13 +168,13 @@ class Ears:
                 sprak = self.sprak_for(samples)
             if sprak in ("en", "de"):
                 segs, _ = self._flersprakig().transcribe(samples, language=sprak, beam_size=5, vad_filter=vad,
-                                                         condition_on_previous_text=False)
+                                                         condition_on_previous_text=False, **ETT_FORSOK)
             else:
                 sprak = "sv"
                 # Namn och ord som Whisper annars hör fel ("Crewlo" blev "Cruel").
                 segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=vad,
-                                                initial_prompt=VOCAB, condition_on_previous_text=False)
-            return " ".join(s.text.strip() for s in segs).strip(), sprak
+                                                initial_prompt=VOCAB, condition_on_previous_text=False, **ETT_FORSOK)
+            return " ".join(t for s in segs if (t := _ren_text(s.text))).strip(), sprak
 
     def transcribe_segs(self, samples, sprak: str = "auto", fore: str = "") -> tuple[list, str]:
         """([(slut i sekunder, text)], språk) för lyssnaren (lyssna.py): med segmentens sluttider kan den låsa texten
@@ -184,13 +185,13 @@ class Ears:
                 sprak = self.sprak_for(samples)
             if sprak in ("en", "de"):
                 segs, _ = self._flersprakig().transcribe(samples, language=sprak, beam_size=5,
-                                                         initial_prompt=fore or None, condition_on_previous_text=False)
+                                                         initial_prompt=fore or None, condition_on_previous_text=False, **ETT_FORSOK)
             else:
                 sprak = "sv"
                 segs, _ = self.model.transcribe(samples, language="sv", beam_size=5,
                                                 initial_prompt=(VOCAB + " " + fore).strip(),
-                                                condition_on_previous_text=False)
-            return [(s.end, s.text.strip()) for s in segs], sprak
+                                                condition_on_previous_text=False, **ETT_FORSOK)
+            return [(s.end, t) for s in segs if (t := _ren_text(s.text))], sprak
 
     def transcribe(self, samples, sprak: str = "sv") -> str:
         """Bara texten (uppvärmningen och äldre anrop)."""
@@ -198,6 +199,14 @@ class Ears:
 
 
 VOICE, EARS = Voice(), Ears()
+# Whisper tolkar om med högre temperatur när första försöket ser osäkert ut (temperaturtrappan). På 60 riktiga
+# svenska turer kostade det 45 ms i median och 130 ms i p95 utan bättre text (5 turer skilde: brus och småord), och
+# engelska mötesfrågor tolkades aldrig om (2026-12-07). Ett försök; en ensam tidsmarkör ("<|38.38|>") är ingen text.
+ETT_FORSOK = {"temperature": 0.0}
+
+
+def _ren_text(t: str) -> str:
+    return re.sub(r"<\|[^|]*\|>", " ", t or "").strip()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lyssna  # noqa: E402
 import talord  # noqa: E402
@@ -929,8 +938,35 @@ TOOL_LABELS = {
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Öppna anslutningar (HTTP/1.1): mötesroboten skickar en ljudbit var 64:e ms och hämtar lyssnarbilder hela
+    # tiden. Med HTTP/1.0 öppnades en ny anslutning per anrop: 0,7 ms i median men ~16 ms i vart tjugonde anrop på
+    # Windows (uppmätt 2026-12-07; en öppen anslutning mot llama-server: 0,08 ms, p95 0,15 ms). Svar utan
+    # Content-Length (strömmarna /api/rt och /api/chat) stänger anslutningen som förut.
+    protocol_version = "HTTP/1.1"
+    timeout = 120  # en tyst öppen anslutning släpper sin tråd efter två minuter
+
     def log_message(self, fmt, *args):
         pass
+
+    def send_response(self, code, message=None):
+        self._har_langd, self._svarat = False, True
+        super().send_response(code, message)
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == "content-length":
+            self._har_langd = True
+        super().send_header(keyword, value)
+
+    def end_headers(self):
+        if not getattr(self, "_har_langd", False):
+            super().send_header("Connection", "close")  # (sätter också close_connection)
+        super().end_headers()
+
+    def handle_one_request(self):
+        self._svarat = False
+        super().handle_one_request()
+        if not self._svarat:  # inget svar skickat: stäng, annars väntar klienten för evigt på en öppen anslutning
+            self.close_connection = True
 
     def _send(self, code, body: bytes, ctype: str, extra: dict | None = None):
         self.send_response(code)
@@ -1077,13 +1113,28 @@ class Handler(BaseHTTPRequestHandler):
                 fq = parse_qs(url.query)
                 extra = jpeg_for({"w": fq.get("skw", [""])[0], "h": fq.get("skh", [""])[0]}, self.client_address[0])
                 query = url.query + ("&" + urllib.parse.urlencode(extra) if extra else "")
-                req = urllib.request.Request(f"{FACE_URL}{url.path[5:]}?{query}", data=body, method="POST",
-                                             headers={"Content-Type": self.headers.get("Content-Type",
-                                                                                       "application/octet-stream")})
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    return self._send(200, r.read(), "application/octet-stream",
-                                      {k: r.headers[k] for k in ("X-Start", "X-Resume", "X-Frames", "X-K", "X-Lage")
-                                       if r.headers.get(k)})
+                # anslutningen till ansiktet hålls öppen per klientanslutning (roboten hämtar lyssnarbilder hela tiden)
+                fu = urllib.parse.urlparse(FACE_URL)
+                for forsok in (0, 1):
+                    c = getattr(self, "_ansikte", None)
+                    if c is None:
+                        c = self._ansikte = http.client.HTTPConnection(fu.hostname, fu.port, timeout=5)
+                    try:
+                        c.request("POST", f"{url.path[5:]}?{query}", body,
+                                  {"Content-Type": self.headers.get("Content-Type", "application/octet-stream")})
+                        r = c.getresponse()
+                        data = r.read()
+                        break
+                    except (http.client.HTTPException, OSError):
+                        c.close()
+                        self._ansikte = None
+                        if forsok:
+                            raise
+                if r.status != 200:
+                    return self._send(503, b"", "text/plain")
+                return self._send(200, data, "application/octet-stream",
+                                  {k: r.getheader(k) for k in ("X-Start", "X-Resume", "X-Frames", "X-K", "X-Lage")
+                                   if r.getheader(k)})
             except Exception:
                 return self._send(503, b"", "text/plain")
         if url.path == "/api/avbruten":  # avbrott i mötet: historiken får bara det som faktiskt hann sägas
@@ -1310,6 +1361,8 @@ class Handler(BaseHTTPRequestHandler):
 
         tyst = {"n": 0}  # prov tystnad i rad i röstens ljud, över fraserna (kapa_tystnad)
 
+        rost_conn = [None]
+
         def voice_worker():  # text -> ljudbitar (strömmande röst)
             vu = urllib.parse.urlparse(TTS_URL)
             while (piece := text_q.get()) is not None:
@@ -1337,7 +1390,6 @@ class Handler(BaseHTTPRequestHandler):
                     if not re.search(r"\w", piece):
                         continue
                     piece = piece[:1].upper() + piece[1:]
-                conn = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
                 # Känsla per mening (research/som-en-riktig-manniska C1): ett utrop eller något glatt läses med det
                 # glada referensklippet, resten med skillens humör (förut samma ton genom hela svaret).
                 humor_nu = ("glad" if style["humor"] in ("neutral", "vanlig", "lugn") and
@@ -1345,13 +1397,26 @@ class Handler(BaseHTTPRequestHandler):
                 # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
                 # tankstreck: VoxCPM gjorde 1-1,6 s paus vid "—" (mat_hack.py 2026-12-06); läses som ett kommatecken
                 upplast = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", piece)
-                conn.request("POST", "/say_stream?humor=" + humor_nu, talord.skriv(upplast, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
+                # en öppen anslutning till rösten för hela svaret (en ny per fras kostade ~16 ms i vart tjugonde anrop)
                 t_fras = time.perf_counter()
-                r = conn.getresponse()
-                first = True
+                for forsok in (0, 1):
+                    if rost_conn[0] is None:
+                        rost_conn[0] = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
+                    try:
+                        rost_conn[0].request("POST", "/say_stream?humor=" + humor_nu,
+                                             talord.skriv(upplast, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
+                        r = rost_conn[0].getresponse()
+                        break
+                    except (http.client.HTTPException, OSError):
+                        rost_conn[0].close()
+                        rost_conn[0] = None
+                        if forsok:
+                            raise
+                first, hel = True, True
                 while (hdr := recv_exact(r, 4)) is not None:
                     pcm = recv_exact(r, struct.unpack("<I", hdr)[0])
                     if pcm is None or nerkopplad["v"]:
+                        hel = False
                         break
                     pcm = kapa_tystnad(pcm, tyst)
                     if not pcm:
@@ -1363,7 +1428,9 @@ class Handler(BaseHTTPRequestHandler):
                         tidslinje.append(("röst", round(t_fras - t0, 3), round(time.perf_counter() - t_fras, 3), len(piece)))
                     pcm_q.put((pcm, piece if first else None))
                     first = False
-                conn.close()
+                if not hel:  # avbruten mitt i frasen: resten av ljudet ligger kvar i anslutningen, den kastas
+                    rost_conn[0].close()
+                    rost_conn[0] = None
                 mellan_fraser["v"] = True
             pcm_q.put(None)
 
@@ -1374,12 +1441,22 @@ class Handler(BaseHTTPRequestHandler):
                 q["add"] = extra
             elif gestures:
                 q["add"] = gestures.pop(0)
-            conn = http.client.HTTPConnection(fu.hostname, fu.port, timeout=60)
-            conn.request("POST", "/stream?" + urllib.parse.urlencode(q), pcm)
-            r = conn.getresponse()
-            data, resume = r.read(), r.getheader("X-Resume")
+            # en öppen anslutning för hela svaret (ett anrop per block om 0,4 s; en ny anslutning kostade ~16 ms i vart
+            # tjugonde anrop). Har servern stängt den görs ett nytt försök på en ny.
+            for forsok in (0, 1):
+                if ansikte_conn[0] is None:
+                    ansikte_conn[0] = http.client.HTTPConnection(fu.hostname, fu.port, timeout=60)
+                try:
+                    ansikte_conn[0].request("POST", "/stream?" + urllib.parse.urlencode(q), pcm)
+                    r = ansikte_conn[0].getresponse()
+                    data, resume = r.read(), r.getheader("X-Resume")
+                    break
+                except (http.client.HTTPException, OSError):
+                    ansikte_conn[0].close()
+                    ansikte_conn[0] = None
+                    if forsok:
+                        raise
             kk[0] = int(r.getheader("X-K") or 0)
-            conn.close()
             n = struct.unpack_from("<I", data, 0)[0]
             frames, off = [], 4
             for _ in range(n):
@@ -1388,6 +1465,7 @@ class Handler(BaseHTTPRequestHandler):
                 off += 4 + ln
             return frames, resume
 
+        ansikte_conn = [None]
         kk = [0]  # första bildens nummer i ansiktsserverns ström (webbläsaren lägger bilderna i rätt ordning)
 
         def face_worker():  # ljudbit -> bildrutor -> webbläsaren

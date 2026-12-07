@@ -190,6 +190,12 @@ def _tal_index(w: np.ndarray, troskel: float = 0.02) -> np.ndarray:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Öppna anslutningar: appen ber om en fras i taget. En ny anslutning per fras kostade 0,7 ms i median och ~16 ms
+    # i vart tjugonde anrop på Windows (2026-12-07). /say_stream skickas därför i bitar (chunked) i stället för att
+    # avslutas med att anslutningen stängs.
+    protocol_version = "HTTP/1.1"
+    timeout = 120
+
     def log_message(self, *a):
         pass
 
@@ -215,6 +221,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(b'{"ok": true}')
         if u.path not in ("/say_stream", "/say"):
             self.send_response(404)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         text = body.decode("utf-8")
@@ -222,16 +229,27 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/say_stream":
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
+            hel = True
             for w in tala(text, humor, roll, steg, cfg):
                 forsta = forsta or time.perf_counter() - t0
                 ljud_s += len(w) / SR_UT
                 pcm = (np.clip(w, -1, 1) * 32767).astype("<i2").tobytes()
+                bit = struct.pack("<I", len(pcm)) + pcm
                 try:
-                    self.wfile.write(struct.pack("<I", len(pcm)) + pcm)
+                    self.wfile.write(b"%x\r\n" % len(bit) + bit + b"\r\n")
                     self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except OSError:  # mottagaren har kopplat ner (avbrott)
+                    hel = False
                     break
+            if hel:
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                except OSError:
+                    hel = False
+            if not hel:
+                self.close_connection = True
         else:
             delar = list(tala(text, humor, roll, steg, cfg))
             forsta = time.perf_counter() - t0

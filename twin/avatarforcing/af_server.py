@@ -77,6 +77,11 @@ def koda_tomgang(frames):
 
 
 class H(BaseHTTPRequestHandler):
+    # Öppna anslutningar: appen anropar en gång per block (0,4 s) och per lyssnarbit. En ny anslutning per anrop
+    # kostade 0,7 ms i median och ~16 ms i vart tjugonde anrop på Windows (2026-12-07). Alla svar har Content-Length.
+    protocol_version = "HTTP/1.1"
+    timeout = 120
+
     def log_message(self, *a):
         pass
 
