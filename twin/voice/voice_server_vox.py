@@ -104,7 +104,9 @@ def satt_lora(pa: bool):
 _PROMPT: dict = {}  # (referens, utskrift, humörklipp) -> VoxCPM:s promptcache
 
 
-STEG = int(__import__('os').environ.get('VOX_STEG', '8'))  # brussteg per ljudbit (LocDiT): 8 lika bra som 10 i mat_rost.py, RTF 0,139 mot 0,156
+# Brussteg per ljudbit (LocDiT). Med röst-LoRA:n (mat_rost.py 2026-12-07): 6 steg RTF 0,135, likhet 0,964, sv-likhet
+# 0,977, WER 3,9 % (sv 0 %); 8 steg RTF 0,146, 0,961, 0,971, 4,7 % (sv 4,2 %); 5 steg WER 6,4 %. Förut 8 (lika bra som 10).
+STEG = int(__import__('os').environ.get('VOX_STEG', '6'))
 CFG = float(__import__('os').environ.get('VOX_CFG', '2.0'))
 
 
