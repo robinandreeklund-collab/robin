@@ -63,6 +63,21 @@ Idén kommer från LiveTalking och Linly.
 - **Mått:** `ljud_fore_forsta_bild_s` (mål ≤ 0,25 s), rt `kort.forsta_hörbara_s`, luckor efter korta reaktioner (mål 0),
   `mun_mot_riktig_r` får inte sjunka.
 
+### Logg del 2 (2026-12-07)
+`AF_FORSTA_LA`: första talblocket kräver bara 3 bilders framförhållning, och resten fylls med tystnad. Bara
+första blocket påverkas. Mätt med `diag_mun.py` och bitar om 0,08 s:
+
+| krav | ljud före första talbild | synk första 2 s (minne / en) | läppslut mbp |
+|---|---|---|---|
+| idag (9) | 0,72 s | 0,59 / 0,70 | 0,86 |
+| **3 (vald)** | **0,48 s** | 0,61 / 0,71 | 0,86 |
+| 2 | 0,40 s | 0,52 / 0,73 | 0,57 |
+| 0 | 0,32 s | 0,43 / – | – |
+
+Kvar i appen (huvudsessionen): reaktionernas utfyllnad `KVITTO_LA` 0,28 s bygger på det gamla kravet. Nu räcker
+det med 0,44 s ljud för första blocket och 0,4·N + 0,12 s för N block (fönstret når k+BLOCK+LA_F−AV_SKIFT). Det
+gör pausen efter korta reaktioner kortare.
+
 ## Del 3. Munrörelsen i strömningen (wav2vec per fras)
 Idén kommer från AvatarVoice.
 - **Problem:** tvillingens mun öppnar sig ~40 % mindre än Robins under tal (baslinjen), och rytmen är ojämnare än
@@ -112,6 +127,24 @@ Idén kommer från AvatarVoice.
   brus på serversidan i `/lyssna` (bättre: ingen klientändring).
 - **Mått:** ett nytt läge i baslinje.py, `vila`: 20 s tyst lyssnande, mät jawOpen-sd och medel (mål: som Robins
   `neutral_start`-tagning) och läppslut.
+
+### Logg del 4 (2026-12-07): förkastad, av som standard
+- Byggt på serversidan: `AF_VILA_BRUS` (dBFS, 0 = av). 5 s rosa brus kodas en gång i `Motor.__init__` och ersätter
+  `tyst12` i `villkor` när det inte finns något avatarljud. Mätt med `diag_mun.py vila`: 20 s lyssnande i tystnad, v5,
+  a_cfg 2,5, fast frö. Referensen är `riktig_vila.mp4` (lyssna_nicka_1_01, 2–22 s).
+
+  | | mun medel | mun sd | mun p95 | munfart | nick sd |
+  |---|---|---|---|---|---|
+  | W, nollor (nu) | 0,0062 | 0,0061 | 0,0173 | 0,0016 | 0,21 |
+  | X, −50 dBFS | 0,0066 | 0,0053 | 0,0175 | 0,0013 | 0,24 |
+  | Y, −40 dBFS | 0,0072 | 0,0064 | 0,0147 | 0,0015 | 0,31 |
+  | riktiga Robin | 0,031 | 0,045 | 0,13 | 0,006 | – |
+- **Slutsats:** spökmunnen som AvatarVoice hade finns inte här, eftersom `_tyst`-munstängningen redan håller munnen
+  stilla med nollor. Bruset ändrar ingenting som syns i mätfelet (en körning per variant), så det är av som standard.
+  Koden ligger kvar bakom variabeln.
+- **Det verkliga gapet är det motsatta:** riktiga Robin rör munnen fem gånger mer när han lyssnar (småleenden,
+  läpprörelser), medan tvillingen står nästan helt still. Det är ett eget arbete om lyssnaruttryck (stil eller STYR
+  under lyssning), inte ett brusproblem. Video: `twin/private/demo/del4_vila_fore_efter.mp4`.
 
 ## Del 5. Automatiskt avbrott i appen (full duplex)
 Idéerna kommer från OpenTalking och AvatarVoice.

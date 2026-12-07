@@ -78,7 +78,7 @@ CTX_F = int(os.environ.get("AF_CTX_F", "38"))              # bildrutor bakåt i 
 LA_F = int(os.environ.get("AF_LA_F", "5"))                # bildrutor framåt (framförhållning)
 # Utvecklingsplanen del 2: första talblocket ritas när det finns ljud till BLOCK - AV_SKIFT + FORSTA_LA bilder; det som
 # saknas av framförhållningen fylls med tystnad (bara första blocket). Standard = som förut (0,68 s ljud).
-FORSTA_LA = int(os.environ.get("AF_FORSTA_LA", str(LA_F + 2 + 2)))
+FORSTA_LA = int(os.environ.get("AF_FORSTA_LA", "3"))  # 3: 0,44 s ljud i st f 0,68; synken i början oförändrad, läppslut som förut (2 tappade läppsluten), del 2 2026-12-07
 TOMGANG = 600
 TOMGANG_DAMP = 0.55      # tomgångens rörelse mot neutralläget (latent 0 = v4-bilden)
 GLID = 10                # bilder som glider från tomgången in i talet
@@ -114,6 +114,9 @@ BLINK_KURVA = [0.35, 0.75, 0.85, 0.6, 0.25]
 # 2026-12-07 med LLF-stilen: 0,85. Mätt på "Berätta ett minne" (25 s, utanför träningen), Robin / ny / förut:
 # nick 0,75 / 0,71 / 0,62 grader, vridning 0,39 / 0,40 / 0,42, blinkningar 14 / 7 / 4, läppsynk r - / 0,43 / 0,33
 LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.85"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
+# Del 4: i lyssnarläget är avatarens ljudvillkor wav2vec av ren tystnad (nollor), som modellen aldrig såg i träningen
+# (AvatarVoice: ger spökrörelser i munnen). VILA_BRUS = nivå i dBFS för rosa brus i stället (0 = av, nollor som förut).
+VILA_BRUS = float(os.environ.get("AF_VILA_BRUS", "0"))
 MUN_FORST = float(os.environ.get("AF_MUN_FORST", "2.6"))  # del 3: modellens egen käk-/läppöppning i tal förstärks (1 = av). Munnen öppnade sig ~halva Robins; 2,6 gav 95-106 %, Robin godkände 2026-12-07
 STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (trana.py) i tal: 0 = av
 JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
@@ -315,6 +318,19 @@ class Motor:
         with torch.no_grad(), self._ac():
             self.tyst12 = self._wa(np.zeros((CTX_F + BLOCK + 2 + LA_F) * HOP, np.float32), CTX_F + BLOCK + 2 + LA_F)[
                 :, CTX_F:CTX_F + BLOCK + 2]
+            self.vila12 = None
+            if VILA_BRUS < 0:  # 5 s rosa brus (1/sqrt(f), fast frö), kodat en gång; blocken läser det i tur och ordning
+                rng = np.random.default_rng(42)
+                n = 5 * SR
+                spek = np.fft.rfft(rng.standard_normal(n))
+                f = np.fft.rfftfreq(n, 1 / SR)
+                spek[1:] /= np.sqrt(f[1:])
+                spek[0] = 0
+                x = np.fft.irfft(spek, n)
+                x = (x / np.sqrt(np.mean(x ** 2)) * 10 ** (VILA_BRUS / 20)).astype(np.float32)
+                nf = n // HOP
+                self.vila12 = self._wa(x, nf)  # (1, nf, 512)
+                self._vila_i = 0
             # samma bild varje gång: koda en gång och upprepa (50 bilder på en gång tog 1,5 GB i kodaren)
             self.still_row = self.G.encode_user_motion([self.still_frame])  # (1,1,D)
             self.still_motion = self.still_row.expand(1, BLOCK + 2, -1)
@@ -442,7 +458,12 @@ class Motor:
     def villkor(self, avatar_win, user_win, user_motion, norm=None):
         """Villkoren för ett block (12 rader: 2 kontext + 10 nya)."""
         n = CTX_F + BLOCK + 2 + LA_F
-        a = self.tyst12 if avatar_win is None else self._wa(avatar_win, n, norm)[:, CTX_F:CTX_F + BLOCK + 2]
+        if avatar_win is None and getattr(self, "vila12", None) is not None:  # del 4: rosa brus i stället för nollor
+            N = self.vila12.shape[1]
+            a = self.vila12[:, [(self._vila_i + j) % N for j in range(BLOCK + 2)]]
+            self._vila_i = (self._vila_i + BLOCK) % N
+        else:
+            a = self.tyst12 if avatar_win is None else self._wa(avatar_win, n, norm)[:, CTX_F:CTX_F + BLOCK + 2]
         u = self.tyst12 if user_win is None else self._wa(user_win, n, norm)[:, CTX_F:CTX_F + BLOCK + 2]
         mo = self.still_motion if user_motion is None else user_motion
         if GRAF:
