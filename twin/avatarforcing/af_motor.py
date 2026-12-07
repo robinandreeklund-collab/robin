@@ -76,6 +76,9 @@ BLOCK = 10               # bilder per block
 CLIP = 50                # första blocket / kontextlängd
 CTX_F = int(os.environ.get("AF_CTX_F", "38"))              # bildrutor bakåt i ljudfönstret
 LA_F = int(os.environ.get("AF_LA_F", "5"))                # bildrutor framåt (framförhållning)
+# Utvecklingsplanen del 2: första talblocket ritas när det finns ljud till BLOCK - AV_SKIFT + FORSTA_LA bilder; det som
+# saknas av framförhållningen fylls med tystnad (bara första blocket). Standard = som förut (0,68 s ljud).
+FORSTA_LA = int(os.environ.get("AF_FORSTA_LA", str(LA_F + 2 + 2)))
 TOMGANG = 600
 TOMGANG_DAMP = 0.55      # tomgångens rörelse mot neutralläget (latent 0 = v4-bilden)
 GLID = 10                # bilder som glider från tomgången in i talet
@@ -111,7 +114,7 @@ BLINK_KURVA = [0.35, 0.75, 0.85, 0.6, 0.25]
 # 2026-12-07 med LLF-stilen: 0,85. Mätt på "Berätta ett minne" (25 s, utanför träningen), Robin / ny / förut:
 # nick 0,75 / 0,71 / 0,62 grader, vridning 0,39 / 0,40 / 0,42, blinkningar 14 / 7 / 4, läppsynk r - / 0,43 / 0,33
 LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.85"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
-MUN_FORST = float(os.environ.get("AF_MUN_FORST", "1.0"))  # utvecklingsplanen del 3: modellens egen käke/läppöppning i tal förstärks (1 = av); munnen öppnade sig ~halva Robins
+MUN_FORST = float(os.environ.get("AF_MUN_FORST", "2.6"))  # del 3: modellens egen käk-/läppöppning i tal förstärks (1 = av). Munnen öppnade sig ~halva Robins; 2,6 gav 95-106 %, Robin godkände 2026-12-07
 STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (trana.py) i tal: 0 = av
 JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
@@ -1041,7 +1044,7 @@ class Session:
             self._tal_vant = np.concatenate([getattr(self, "_tal_vant", np.zeros(0, np.float32)), x])
         fore = len(getattr(self, "_tal_vant", ())) - (len(x) if pcm24 else 0)  # där den här bitens ljud börjar
         self._gest_vant = getattr(self, "_gest_vant", []) + [(g, fore) for g in gester]
-        if len(getattr(self, "_tal_vant", ())) < (BLOCK + LA_F + 2) * HOP and not final:
+        if len(getattr(self, "_tal_vant", ())) < (BLOCK - AV_SKIFT + FORSTA_LA) * HOP and not final:
             return False
         self.till_tal()
         self.avatar = np.concatenate([self.avatar, getattr(self, "_tal_vant", np.zeros(0, np.float32))])
@@ -1221,10 +1224,10 @@ class Session:
         while True:
             if final and self.k >= n_tot:
                 break
-            win = m.fonster(buf, self.k, final)
+            forsta = not lyssna and getattr(self, "_forsta_tal", False)
+            win = m.fonster(buf, self.k, final or forsta)  # första talblocket: saknad framförhållning = tystnad (del 2)
             if win is None:
                 break
-            forsta = not lyssna and getattr(self, "_forsta_tal", False)
             m.G.denoising_step_list = m.steg_forsta if forsta else (m.steg_lyssna if lyssna else m.steg_tal)
             self._forsta_tal = False
             with torch.no_grad(), m._ac():
