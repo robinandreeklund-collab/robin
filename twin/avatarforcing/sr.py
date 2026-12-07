@@ -61,6 +61,52 @@ def modell_mun():
     return _MUN
 
 
+# Munnens uppskalare i TensorRT (C12 i research/nattplan-latens-2026-12-06.md): en motor per munrutans form (fast i en
+# Motor: 10 bilder i 512-bildens munruta). 4,3 ms per block i PyTorch fp16. AF_MUNSR_TRT=0 kör PyTorch.
+MUN_TRT = __import__("os").environ.get("AF_MUNSR_TRT", "1") == "1"
+_MUN_TRT: dict = {}
+
+
+def forbered_mun_trt(form: tuple) -> bool:
+    """Laddar (eller bygger, ~1 min, och sparar i private/trt/, gitignorerat) TensorRT-motorn för indata av formen
+    (N,3,h,w). Anropas när motorn startar, aldrig under en grafinspelning. -> om motorn finns."""
+    if not MUN_TRT or form in _MUN_TRT:
+        return form in _MUN_TRT
+    import time
+    try:
+        import tensorrt
+        import torch_tensorrt as tt
+        namn = Path(MUN_VIKTER).stem if MUN_VIKTER and Path(MUN_VIKTER).exists() else "x4v3"
+        kat = Path(__file__).resolve().parent / "private" / "trt"
+        kat.mkdir(parents=True, exist_ok=True)
+        fil = kat / (f"munsr_{namn}_{'x'.join(map(str, form))}_trt{tensorrt.__version__}_"
+                     f"{torch.cuda.get_device_name().replace(' ', '')}.ep")
+        x = torch.rand(form, device="cuda").half().contiguous(memory_format=torch.channels_last)
+        t0 = time.time()
+        if not fil.exists():
+            mod = modell_mun()
+            trt = tt.compile(mod, ir="dynamo", inputs=[x], enabled_precisions={torch.float16},
+                             use_explicit_typing=False, min_block_size=1, optimization_level=5, workspace_size=2 << 30)
+            tt.save(trt, str(fil), inputs=[x], output_format="exported_program")
+            print(f"munnens uppskalare i TensorRT byggd på {time.time() - t0:.0f} s", flush=True)
+        trt = tt.load(str(fil)).module()
+        with torch.no_grad():
+            fel = (trt(x).float() - modell_mun()(x).float()).abs().max().item()
+        print(f"munnens uppskalare i TensorRT {form}: laddad på {time.time() - t0:.1f} s, största avvikelse "
+              f"mot PyTorch {fel:.4f}", flush=True)
+        _MUN_TRT[form] = trt
+        return True
+    except Exception as e:  # noqa: BLE001 - PyTorch-vägen fungerar alltid
+        print(f"munnens uppskalare i TensorRT gick inte ({type(e).__name__}: {e}), kör PyTorch", flush=True)
+        _MUN_TRT[form] = None
+        return False
+
+
+def _mun(x: torch.Tensor) -> torch.Tensor:
+    trt = _MUN_TRT.get(tuple(x.shape))
+    return trt(x) if trt is not None else modell_mun()(x)
+
+
 @torch.no_grad()
 def skala(img: torch.Tensor, ut: int) -> torch.Tensor:
     """img (N,3,H,W) i [-1,1] -> (N,3,ut,ut) i [-1,1], via 4x uppskalning och sedan ner till ut (skarpare än bilinjär)."""
@@ -78,7 +124,7 @@ def skala_rekt(img: torch.Tensor, hw: tuple, bland: float = BLAND) -> torch.Tens
     """Som skala, men för ett rektangulärt utsnitt: img (N,3,h,w) i [-1,1] -> (N,3,H,W) med hw = (W, H)."""
     x = ((img.float() + 1) / 2).clamp(0, 1)
     with torch.autocast("cuda", enabled=False):
-        y = modell_mun()(x.half().contiguous(memory_format=torch.channels_last)).float()
+        y = _mun(x.half().contiguous(memory_format=torch.channels_last)).float()
     y = F.interpolate(y, size=(hw[1], hw[0]), mode="area")
     if bland < 1:
         y = bland * y + (1 - bland) * F.interpolate(x, size=(hw[1], hw[0]), mode="bicubic", align_corners=False)
