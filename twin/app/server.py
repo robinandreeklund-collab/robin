@@ -879,6 +879,15 @@ def spek_ta(text: str, who: str, kanal: str | None, sprak: str | None):
                 return s if s.ta() else None
             if s.klar and time.perf_counter() - s.t0 > SPEK_VANTA_S:
                 SPEK_SID.pop(sid, None)
+        # Ingen spekulation räknade på den här texten. En som räknar på en annan text för samma person håller hjärnans
+        # lås tills den skrivit klart och sedan väntat SPEK_VANTA_S: frågan som fortsatte efter en paus ("Any last
+        # words before I hang up, Robin? ... Or whoever you are.", sammanslagen av mötesroboten) fick då vänta 6,6 s
+        # tyst på sitt svar (Meet-demon 2026-12-07). Den avbryts nu direkt.
+        for sid, s in list(SPEK_SID.items()):
+            if (s.who, s.kanal) == (who, kanal) and not s.tagen:
+                print(f"spek: annan text i /api/rt, avbryter {s.text[:40]!r}", flush=True)
+                s.avbryt()
+                SPEK_SID.pop(sid, None)
     return None
 # Senaste kamerabilden per kanal ("app" eller "meet"), bara i minnet; hjärnan tittar på den när frågan gäller att se.
 # Förut en enda global bild: en främling i Meet som frågade "what do you see?" kunde få appens köksbild (repoanalysen).

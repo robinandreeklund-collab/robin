@@ -61,3 +61,8 @@ intervjuaren 0,70–1,09 s efter frågans slut (median 0,93 s; det lokala testm�
 båda håll). Tvillingens sida: 0 sena bilder, längsta bildavstånd 56 ms. I inspelningen: 14 korta upprepade bilder
 (0,12–0,16 s) på 245 s, 13 av dem i skarven mellan svar och lyssnande och en mitt i ett svar. Glappen i testmötet
 (1–21 per svar) var alltså testriggens egna.
+
+Meet-demon 2026-12-07 (`fragor_demo3.txt`, 16 frågor, 8 min 56 s, `twin/private/demo/meet_demo_202612070806.mp4`):
+svaret hördes 0,70–1,35 s efter frågan (median 0,89 s), 0 sena bilder från tvillingen. Första tagningen hade 6,6 s
+tystnad före sista svaret: frågan fortsatte efter en paus, och en spekulation på den andra halvan höll hjärnans lås.
+`spek_ta` avbryter nu en spekulation som räknar på en annan text; i omtagningen kom svaret direkt.
