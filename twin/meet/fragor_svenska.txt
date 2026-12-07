@@ -1,0 +1,6 @@
+# Före/efter-video 2026-12-07 (keep-alive + Whisper ett försök): korta svenska frågor, där Whisper-ändringen syns mest.
+sv|Hej Robin! Hur är läget i dag?
+sv|Vad är det roligaste med att vara en digital tvilling?
+sv|Kan du förklara på trettio sekunder hur du hör mig och svarar?
+sv|Vad gör du helst en ledig söndag?
+sv|Tack Robin, det var trevligt. Har du något sista ord till dem som tittar?

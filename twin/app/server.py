@@ -1888,12 +1888,13 @@ def halsa() -> dict:
                 body = r.read(200000)
             ok, extra = True, ""
             if "1234" in url:
+                # llama-server (brain/hjarnan.ps1) svarar {"status": "ok"} på /health när modellen är laddad. Den gamla
+                # LM Studio-kontrollen (robin-hjarna + robin-minne i modellistan) gav alltid rött: inbäddningen ligger
+                # numera i rerankertjänsten (8799).
                 try:
-                    laddade = [m["id"] for m in json.loads(body).get("data", []) if m.get("state") == "loaded"]
-                    saknas = [m for m in ("robin-hjarna", "robin-minne") if m not in laddade]
-                    extra = ("laddade: " + ", ".join(laddade)) + (f" (saknas: {', '.join(saknas)})" if saknas else "")
-                    ok = not saknas
-                except ValueError:
+                    status = json.loads(body).get("status")
+                    ok, extra = status == "ok", f"status: {status}"
+                except (ValueError, AttributeError):
                     pass
         except urllib.error.HTTPError:
             ok, extra = True, ""
