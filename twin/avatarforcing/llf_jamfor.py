@@ -78,7 +78,8 @@ def main(sek=25.0):
     wav = lt.UT / "_jamfor.wav"
     x = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768
     sf.write(str(wav), resample_poly(x, 16000, 24000).astype(np.float32), 16000)
-    fil = ut / f"llf_stil_jamforelse{'' if lt.UT.name == 'trana_llf' else '_' + lt.UT.name.replace('trana_llf_', '')}.mp4"
+    odampad = "_odampad" if m.gest_av else ""  # AF_GEST_AV=1: utan motorns gester, blinkspärr och dämpning
+    fil = ut / f"llf_stil_jamforelse{'' if lt.UT.name == 'trana_llf' else '_' + lt.UT.name.replace('trana_llf_', '')}{odampad}.mp4"
     bilder = [np.hstack([text(rad(rikt[i]), "riktig"), text(rad(gammal[i]), "gammal stil"), text(rad(nya[i]), "ny stil (LLF)")])
               for i in range(n)]
     hh, ww = bilder[0].shape[:2]
