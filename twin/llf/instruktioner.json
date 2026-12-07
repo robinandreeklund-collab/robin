@@ -1,0 +1,124 @@
+{
+  "_om": "Instruktionslistan för inspelningsstationen. Ändra fritt: id blir slate-namnet i Live Link Face (bara a-z, 0-9 och _), sekunder är hur länge tagningen pågår innan den stoppas automatiskt (0 = tills du trycker Stoppa). manus visas stort på skärmen. Ordningen här är ordningen på sidan.",
+  "nedrakning": 3,
+  "instruktioner": [
+    {
+      "id": "neutral_start",
+      "titel": "Tyst och neutral",
+      "instruktion": "Titta i kameran, munnen stängd, ansiktet avslappnat. Blinka som vanligt. Rör dig inte.",
+      "sekunder": 15
+    },
+    {
+      "id": "las_sv_1",
+      "titel": "Läs meningarna (svenska)",
+      "instruktion": "Läs i lugnt, vanligt tempo. Titta upp i kameran mellan meningarna.",
+      "manus": "Pappa bakar bullar, mamma målar boden.\nSju sjösjuka sjömän sköttes av sju sköna sjuksköterskor.\nI morgon ska vi cykla till badet om det inte regnar.\nKan du hjälpa mig att bära in matkassarna från bilen?",
+      "sekunder": 40
+    },
+    {
+      "id": "mbp_ord",
+      "titel": "M-, B- och P-ord",
+      "instruktion": "Säg varje ord tydligt med en kort paus emellan. Läpparna ska slutas helt.",
+      "manus": "mamma · bulle · pappa · mjölk · bebis · popcorn\nbom · mopp · pump · Bomba · mumma · bubbla\nmamma målar, pappa bakar, bebben bubblar",
+      "sekunder": 35
+    },
+    {
+      "id": "vokaler",
+      "titel": "Vokaler",
+      "instruktion": "Dra ut varje vokal en sekund, stäng munnen emellan.",
+      "manus": "aaa · eee · iii · ooo · uuu · yyy · ååå · äää · ööö",
+      "sekunder": 25
+    },
+    {
+      "id": "lyssna_nicka_1",
+      "titel": "Lyssna och nicka",
+      "instruktion": "Tänk dig att någon berättar något för dig. Lyssna, nicka ibland, le lite, säg \"mm\" någon gång. Munnen mest stängd.",
+      "sekunder": 30
+    },
+    {
+      "id": "fritt_sv_dag",
+      "titel": "Berätta fritt (svenska)",
+      "instruktion": "Berätta om din dag eller något du gjort nyligen, som till en vän. Prata på, gör inget åt småfel.",
+      "manus": "Vad gjorde du i helgen? Vad blev roligt, vad blev inte som tänkt?",
+      "sekunder": 90
+    },
+    {
+      "id": "blink",
+      "titel": "Blinkningar",
+      "instruktion": "Titta i kameran. Blinka normalt fem gånger, sedan två långsamma blinkningar, sedan en hård blinkning med båda ögonen.",
+      "sekunder": 20
+    },
+    {
+      "id": "huvud_sidor",
+      "titel": "Titta åt sidan och tillbaka",
+      "instruktion": "Långsamt: höger och tillbaka, vänster och tillbaka, upp och tillbaka, ner och tillbaka. Två sekunder rakt fram emellan. Inte mer än ca 30 grader.",
+      "sekunder": 30
+    },
+    {
+      "id": "huvud_gester",
+      "titel": "Nicka, skaka, luta",
+      "instruktion": "Nicka två gånger, paus. Skaka på huvudet två gånger, paus. Luta huvudet åt höger, rakt, åt vänster, rakt.",
+      "sekunder": 25
+    },
+    {
+      "id": "las_en_1",
+      "titel": "Läs meningarna (engelska)",
+      "instruktion": "Read at a calm, normal pace. Look up into the camera between sentences.",
+      "manus": "The quick brown fox jumps over the lazy dog.\nPeter Piper picked a peck of pickled peppers.\nWould you mind passing me the butter, please?\nI think we should meet again on Monday morning.",
+      "sekunder": 40
+    },
+    {
+      "id": "skratt",
+      "titel": "Skratta",
+      "instruktion": "Tänk på något riktigt roligt (eller se ett roligt klipp på telefonen bredvid) och skratta på riktigt. Två eller tre skratt, sedan tillbaka till neutralt.",
+      "sekunder": 40
+    },
+    {
+      "id": "kanslor_sv",
+      "titel": "Samma mening med olika känsla",
+      "instruktion": "Säg meningen tre gånger: glad, allvarlig och lugn (som när du tröstar), sedan bestämd (som en tillsägelse).",
+      "manus": "Nu är det dags att gå och lägga sig.",
+      "sekunder": 30
+    },
+    {
+      "id": "lyssna_nicka_2",
+      "titel": "Lyssna och nicka igen",
+      "instruktion": "Som förut: lyssna på någon, nicka ibland, le svagt, någon gång ett tyst \"mm\" eller \"ja\".",
+      "sekunder": 30
+    },
+    {
+      "id": "fritt_en",
+      "titel": "Berätta fritt (engelska)",
+      "instruktion": "Talk freely in English, like on a video call with a colleague.",
+      "manus": "What are you working on right now, and what is the hardest part?",
+      "sekunder": 75
+    },
+    {
+      "id": "fritt_sv_minne",
+      "titel": "Berätta ett minne",
+      "instruktion": "Berätta ett fint eller roligt minne. Låt ansiktet följa med: le när det är roligt, var allvarlig när det är allvarligt.",
+      "manus": "Ett minne från när barnen var små, eller från en resa.",
+      "sekunder": 90
+    },
+    {
+      "id": "fragor_svar",
+      "titel": "Svara som i ett samtal",
+      "instruktion": "Läs frågan tyst, tänk en sekund (titta gärna bort lite som när man tänker) och svara sedan kort. Gör det för alla tre.",
+      "manus": "Vad är din favoritmat?\nVad skulle du göra med en ledig dag?\nVad tycker du om att jobba hemifrån?",
+      "sekunder": 60
+    },
+    {
+      "id": "las_sv_2",
+      "titel": "Läs stycket (svenska)",
+      "instruktion": "Läs stycket som om du läste högt för någon.",
+      "manus": "Det var en gång en liten båt som ville se havet. Varje morgon gled den ut från bryggan, förbi vassen och bojen, men alltid vände den vid udden. En dag blåste det precis lagom, och båten bestämde sig för att fortsätta.",
+      "sekunder": 40
+    },
+    {
+      "id": "neutral_slut",
+      "titel": "Tyst och neutral",
+      "instruktion": "Titta i kameran, munnen stängd, avslappnat. Blinka som vanligt.",
+      "sekunder": 15
+    }
+  ]
+}

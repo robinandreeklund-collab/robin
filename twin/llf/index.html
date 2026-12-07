@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inspelningsstation</title>
+<style>
+  :root { --bg:#0f1115; --kort:#1a1d24; --kant:#2a2f39; --text:#f2f3f5; --dim:#9aa1ad;
+          --gron:#3ccf8e; --rod:#ff4d5a; --gul:#ffc44d; --bla:#5aa9ff; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font:18px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .lay { display:grid; grid-template-columns: 300px 1fr; height:100%; }
+  aside { background:#13161c; border-right:1px solid var(--kant); overflow:auto; padding:16px 12px; }
+  aside h2 { font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:4px 8px 10px; }
+  ol { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; }
+  ol li { padding:8px 10px; border-radius:10px; cursor:pointer; display:flex; gap:10px; align-items:center; font-size:15px; }
+  ol li:hover { background:var(--kort); }
+  ol li.aktiv { background:var(--kort); outline:2px solid var(--bla); }
+  ol li .p { flex:none; width:22px; height:22px; border-radius:50%; border:2px solid #444b57; font-size:12px; display:grid; place-items:center; }
+  ol li.klar .p { background:var(--gron); border-color:var(--gron); color:#042; }
+  ol li.hoppad .p { border-color:var(--gul); color:var(--gul); }
+  ol li .s { margin-left:auto; color:var(--dim); font-size:13px; }
+  .tot { margin:14px 8px 0; color:var(--dim); font-size:14px; }
+  main { display:flex; flex-direction:column; min-width:0; }
+  .rad { display:flex; gap:12px; align-items:center; padding:10px 20px; border-bottom:1px solid var(--kant); font-size:14px; color:var(--dim); flex-wrap:wrap; }
+  .chip { display:inline-flex; gap:6px; align-items:center; padding:4px 10px; border-radius:999px; background:var(--kort); }
+  .dot { width:9px; height:9px; border-radius:50%; background:#555; }
+  .dot.ok { background:var(--gron); } .dot.var { background:var(--gul); } .dot.fel { background:var(--rod); }
+  .rad input { font:inherit; background:var(--kort); color:var(--text); border:1px solid var(--kant); border-radius:8px; padding:4px 8px; width:140px; }
+  .scen { flex:1; display:flex; flex-direction:column; padding:28px 40px; gap:18px; overflow:auto; position:relative; }
+  .scen.rec { box-shadow: inset 0 0 0 10px var(--rod); }
+  .rec-banner { display:none; align-self:flex-start; background:var(--rod); color:#fff; font-weight:800; padding:6px 14px; border-radius:8px; letter-spacing:.08em; }
+  .scen.rec .rec-banner { display:inline-flex; gap:8px; align-items:center; animation: puls 1s infinite; }
+  @keyframes puls { 50% { opacity:.55; } }
+  .nr { color:var(--dim); font-size:15px; }
+  h1 { margin:0; font-size:40px; line-height:1.15; }
+  .instr { font-size:24px; color:#d7dbe2; max-width:60ch; }
+  .manus { font-size:34px; line-height:1.5; background:var(--kort); border-radius:16px; padding:22px 28px; white-space:pre-line; max-width:40ch; }
+  .manus:empty { display:none; }
+  .tid { font-size:88px; font-weight:800; font-variant-numeric:tabular-nums; line-height:1; }
+  .tid small { font-size:22px; color:var(--dim); font-weight:500; margin-left:10px; }
+  .nedr { position:absolute; inset:0; display:none; place-items:center; background:rgba(15,17,21,.86); font-size:220px; font-weight:900; }
+  .nedr.vis { display:grid; }
+  .bar { height:8px; border-radius:4px; background:var(--kant); overflow:hidden; max-width:900px; }
+  .bar div { height:100%; width:0; background:var(--rod); transition: width .25s linear; }
+  .knappar { display:flex; gap:12px; flex-wrap:wrap; padding:18px 40px 26px; border-top:1px solid var(--kant); }
+  button { font:inherit; font-weight:700; border:0; border-radius:12px; padding:14px 22px; cursor:pointer; color:var(--text); background:var(--kant); }
+  button:disabled { opacity:.35; cursor:default; }
+  .start { background:var(--rod); color:#fff; min-width:200px; }
+  .stopp { background:#fff; color:#000; min-width:200px; }
+  .knappar .hint { margin-left:auto; align-self:center; color:var(--dim); font-size:14px; }
+  .logg { font-size:13px; color:var(--dim); font-family: ui-monospace, Consolas, monospace; white-space:pre-wrap; max-height:120px; overflow:auto; padding:0 40px 12px; }
+  .status { font-size:16px; color:var(--dim); }
+  .status.ok { color:var(--gron); } .status.var { color:var(--gul); } .status.fel { color:var(--rod); }
+</style>
+</head>
+<body>
+<div class="lay">
+  <aside>
+    <h2>Tagningar</h2>
+    <ol id="lista"></ol>
+    <div class="tot" id="tot"></div>
+  </aside>
+  <main>
+    <div class="rad">
+      <span class="chip"><span class="dot" id="d-tel"></span><span id="t-tel">Telefon: ingen kontakt</span></span>
+      <span class="chip"><span class="dot" id="d-ll"></span><span id="t-ll">Live Link: inget</span></span>
+      <span class="chip">Telefonens IP <input id="ip" placeholder="192.168.x.x"> <button id="ip-spara" style="padding:4px 10px;font-size:13px">Spara</button></span>
+      <span class="chip" id="t-mapp"></span>
+    </div>
+    <div class="scen" id="scen">
+      <span class="rec-banner">● SPELAR IN</span>
+      <div class="nr" id="nr"></div>
+      <h1 id="titel">Laddar…</h1>
+      <div class="instr" id="instr"></div>
+      <div class="manus" id="manus"></div>
+      <div class="tid" id="tid"></div>
+      <div class="bar"><div id="bar"></div></div>
+      <div class="status" id="status"></div>
+      <div class="nedr" id="nedr"></div>
+    </div>
+    <div class="logg" id="logg"></div>
+    <div class="knappar">
+      <button class="start" id="b-start">● Spela in</button>
+      <button class="stopp" id="b-stopp" disabled>■ Stoppa</button>
+      <button id="b-omgor">↺ Gör om</button>
+      <button id="b-nasta">Nästa →</button>
+      <button id="b-hoppa">Hoppa över</button>
+      <span class="hint">Mellanslag: spela in / stoppa · → nästa · R gör om · S hoppa över</span>
+    </div>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let S = null;          // senaste /api/state
+let val = 0;           // vald instruktion (index)
+let fas = "redo";      // redo | nedrakning | spelar | overfor
+let t0 = 0, timer = null, nedrTimer = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.fel || r.statusText);
+  return j;
+}
+const fmt = s => { s = Math.max(0, Math.round(s)); return Math.floor(s/60) + ":" + String(s%60).padStart(2,"0"); };
+
+function ritaLista() {
+  const L = S.instruktioner;
+  $("lista").innerHTML = "";
+  L.forEach((ins, i) => {
+    const st = S.status[ins.id] || {};
+    const li = document.createElement("li");
+    li.className = (i === val ? "aktiv " : "") + (st.klar ? "klar" : st.hoppad ? "hoppad" : "");
+    li.innerHTML = `<span class="p">${st.klar ? "✓" : st.hoppad ? "–" : i+1}</span><span></span><span class="s">${ins.sekunder ? fmt(ins.sekunder) : "fri"}${st.tagningar ? " · " + st.tagningar + "×" : ""}</span>`;
+    li.children[1].textContent = ins.titel;
+    li.onclick = () => { if (fas === "redo") { val = i; visa(); } };
+    $("lista").appendChild(li);
+  });
+  const tot = L.reduce((a, x) => a + (x.sekunder || 60), 0);
+  const kvar = L.filter(x => !(S.status[x.id]||{}).klar && !(S.status[x.id]||{}).hoppad).reduce((a, x) => a + (x.sekunder || 60), 0);
+  $("tot").textContent = `Totalt ca ${Math.round(tot/60)} min inspelning · kvar ca ${Math.round(kvar/60)} min`;
+}
+
+function visa() {
+  const ins = S.instruktioner[val];
+  $("nr").textContent = `Tagning ${val+1} av ${S.instruktioner.length} · slate ${ins.id}`;
+  $("titel").textContent = ins.titel;
+  $("instr").textContent = ins.instruktion || "";
+  $("manus").textContent = ins.manus || "";
+  $("tid").innerHTML = ins.sekunder ? `${fmt(ins.sekunder)}<small>sekunder</small>` : `fri<small>tryck Stoppa när du är klar</small>`;
+  $("bar").style.width = "0";
+  ritaLista();
+  knappar();
+}
+
+function knappar() {
+  const r = fas === "redo";
+  $("b-start").disabled = !r;
+  $("b-stopp").disabled = !(fas === "spelar" || fas === "nedrakning");
+  $("b-omgor").disabled = !r; $("b-nasta").disabled = !r; $("b-hoppa").disabled = !r;
+}
+
+function status(text, kl = "") { $("status").textContent = text; $("status").className = "status " + kl; }
+
+async function start() {
+  if (fas !== "redo") return;
+  const ins = S.instruktioner[val];
+  try {
+    const r = await api("/api/start", { id: ins.id });
+    status(r.manuell ? `Manuellt läge: tryck på inspelningsknappen i LLF-appen nu (slate ${r.slate}, tagning ${r.take})`
+      : r.bekraftad ? `Telefonen spelar in: ${r.slate} tagning ${r.take}` : `Startade ${r.slate} tagning ${r.take}, men telefonen bekräftade inte`, r.bekraftad || r.manuell ? "ok" : "var");
+  } catch (e) { status("Kunde inte starta: " + e.message, "fel"); return; }
+  fas = "nedrakning"; knappar();
+  $("scen").classList.add("rec");
+  let n = S.nedrakning || 3;
+  $("nedr").textContent = n; $("nedr").classList.add("vis");
+  nedrTimer = setInterval(() => {
+    n -= 1;
+    if (n > 0) { $("nedr").textContent = n; return; }
+    clearInterval(nedrTimer); nedrTimer = null;
+    $("nedr").classList.remove("vis");
+    fas = "spelar"; knappar();
+    t0 = performance.now();
+    api("/api/markera", { handelse: "instruktion_borjar" }).catch(() => {});
+    timer = setInterval(tick, 200);
+  }, 1000);
+}
+
+function tick() {
+  const ins = S.instruktioner[val];
+  const gatt = (performance.now() - t0) / 1000;
+  if (ins.sekunder) {
+    $("tid").innerHTML = `${fmt(ins.sekunder - gatt)}<small>kvar</small>`;
+    $("bar").style.width = Math.min(100, 100 * gatt / ins.sekunder) + "%";
+    if (gatt >= ins.sekunder) stopp();
+  } else {
+    $("tid").innerHTML = `${fmt(gatt)}<small>tryck Stoppa när du är klar</small>`;
+  }
+}
+
+async function stopp(avbruten = false) {
+  if (!(fas === "spelar" || fas === "nedrakning")) return;
+  clearInterval(timer); timer = null;
+  if (nedrTimer) { clearInterval(nedrTimer); nedrTimer = null; $("nedr").classList.remove("vis"); avbruten = true; }
+  $("scen").classList.remove("rec");
+  fas = "overfor"; knappar();
+  status("Stoppar och hämtar filerna från telefonen …", "var");
+  try { await api("/api/stopp", { avbruten }); } catch (e) { status("Stopp misslyckades: " + e.message, "fel"); }
+  fas = "redo"; knappar();
+  await hamta();
+}
+
+async function nasta() { if (fas !== "redo") return; if (val < S.instruktioner.length - 1) { val++; visa(); } }
+async function hoppa() {
+  if (fas !== "redo") return;
+  await api("/api/hoppa", { id: S.instruktioner[val].id }).catch(() => {});
+  await hamta(); nasta();
+}
+
+let forstaGangen = true;
+async function hamta() {
+  try { S = await api("/api/state"); } catch { return; }
+  if (forstaGangen) {
+    forstaGangen = false;
+    val = Math.max(0, S.instruktioner.findIndex(x => !(S.status[x.id]||{}).klar && !(S.status[x.id]||{}).hoppad));
+    if (S.telefon.ip) $("ip").value = S.telefon.ip;
+    visa();
+  } else ritaLista();
+  const t = S.telefon;
+  $("d-tel").className = "dot " + (t.sekunder_sedan === null ? "" : t.sekunder_sedan < 10 ? "ok" : "var");
+  $("t-tel").textContent = t.sekunder_sedan === null ? `Telefon: inget svar än${t.ip ? " (" + t.ip + ")" : ""}`
+    : `Telefon ${t.ip}: svarade för ${Math.round(t.sekunder_sedan)} s sedan${t.batteri !== null ? " · batteri " + Math.round(t.batteri*100) + " %" : ""}`;
+  const ll = S.livelink;
+  $("d-ll").className = "dot " + (ll.fps > 0 ? "ok" : "");
+  $("t-ll").textContent = ll.fps > 0 ? `Live Link: ${ll.subjekt} · ${ll.fps.toFixed(0)} bilder/s` : "Live Link: inget (bara i ARKit-läget)";
+  $("t-mapp").textContent = (S.manuell ? "Manuellt läge · " : "") + "Sparas i " + S.mapp;
+  $("logg").textContent = S.logg.slice(-8).join("\n");
+  if (S.senaste && fas === "redo") {
+    const s = S.senaste;
+    const kl = s.fel ? "fel" : s.klar ? "ok" : "var";
+    status(s.text, kl);
+  }
+}
+
+$("b-start").onclick = start;
+$("b-stopp").onclick = () => stopp();
+$("b-omgor").onclick = () => start();
+$("b-nasta").onclick = nasta;
+$("b-hoppa").onclick = hoppa;
+$("ip-spara").onclick = async () => {
+  try { await api("/api/telefon", { ip: $("ip").value.trim() }); status("Telefonens IP sparad, skickar ping …", "var"); } catch (e) { status(e.message, "fel"); }
+};
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.code === "Space") { e.preventDefault(); fas === "redo" ? start() : stopp(); }
+  else if (e.key === "ArrowRight") nasta();
+  else if (e.key === "ArrowLeft" && fas === "redo" && val > 0) { val--; visa(); }
+  else if (e.key === "r" || e.key === "R") start();
+  else if (e.key === "s" || e.key === "S") hoppa();
+});
+hamta(); setInterval(hamta, 1000);
+</script>
+</body>
+</html>
