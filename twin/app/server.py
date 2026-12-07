@@ -175,6 +175,23 @@ class Ears:
                                                 initial_prompt=VOCAB, condition_on_previous_text=False)
             return " ".join(s.text.strip() for s in segs).strip(), sprak
 
+    def transcribe_segs(self, samples, sprak: str = "auto", fore: str = "") -> tuple[list, str]:
+        """([(slut i sekunder, text)], språk) för lyssnaren (lyssna.py): med segmentens sluttider kan den låsa texten
+        fram till en paus och bara tolka om det som sagts efter den. fore: den låsta texten (ger sammanhang)."""
+        self.warm()
+        with self.lock:
+            if sprak == "auto":
+                sprak = self.sprak_for(samples)
+            if sprak in ("en", "de"):
+                segs, _ = self._flersprakig().transcribe(samples, language=sprak, beam_size=5,
+                                                         initial_prompt=fore or None, condition_on_previous_text=False)
+            else:
+                sprak = "sv"
+                segs, _ = self.model.transcribe(samples, language="sv", beam_size=5,
+                                                initial_prompt=(VOCAB + " " + fore).strip(),
+                                                condition_on_previous_text=False)
+            return [(s.end, s.text.strip()) for s in segs], sprak
+
     def transcribe(self, samples, sprak: str = "sv") -> str:
         """Bara texten (uppvärmningen och äldre anrop)."""
         return self.transcribe_sprak(samples, sprak)[0]
@@ -184,7 +201,7 @@ VOICE, EARS = Voice(), Ears()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lyssna  # noqa: E402
 import talord  # noqa: E402
-LISTEN = lyssna.Sessions(EARS.transcribe_sprak)
+LISTEN = lyssna.Sessions(EARS.transcribe_sprak, EARS.transcribe_segs)
 FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8794")  # Avatar Forcing (af_server.py)
 
 

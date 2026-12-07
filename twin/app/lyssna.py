@@ -34,8 +34,11 @@ SMART_MS = 200          # engelska/tyska: räcker när texten ser färdig ut OCH
 # gränsen exakt, och pausen mellan två meningar i samma tur ("Okay, company policy before we continue. Can you see
 # this?") räckte då för att han skulle börja svara mitt i (repetition 13).
 SMART_PUNKT_MS = 450
+SMART_PUNKT_SV_MS = 300  # svenska: egen modell tränad på Robins hela turer; 450 gav median 325 ms mot 295 (mat_turslut)
 SMART_P = 0.9
 SMART_P_SV = 0.95       # svenska (egen Smart Turn, twin/turslut_sv/trana.py): 2 % falska slut, 64 % av turerna efter 200 ms
+LAS_MIN_S = 4.0         # så mycket olåst ljud före en paus innan det låses
+LAS_KVAR_S = 1.5        # så mycket ljud lämnas alltid olåst före slutet (Whisper kan ändra sig om det sista)
 PAUS_START_S = 0.15     # så lång tystnad innan pausens tolkning startar (var 0,25 s; tolkningen är flaskhalsen)
 MAX_S = 25.0            # längsta yttrande
 NOISE_S = 3.0           # så länge utan tal innan det räknas som brus
@@ -208,8 +211,13 @@ def _vad():
 
 
 class Session:
-    def __init__(self, sid: str, sr: int, transcribe):
+    def __init__(self, sid: str, sr: int, transcribe, transcribe_segs=None):
         self.sid, self.sr, self.transcribe = sid, sr, transcribe
+        # Låst text: i långa turer tolkades hela yttrandet om vid varje pass (svenska: 350-680 ms för sluttolkningen av
+        # 8-12 s tal). Medan talet pågår tolkas ljudet fram till den senaste pausen i ett eget pass och låses
+        # (_run_las); sedan tolkas bara det som sagts efter den (LAS_MIN_S, LAS_KVAR_S).
+        self.transcribe_segs = transcribe_segs
+        self.las_text, self.las_idx = "", 0
         self.raw: list[np.ndarray] = []      # int16 i mikrofonens takt (sparas för röstträning)
         self.n_raw = 0
         self.a16 = np.zeros(0, np.float32)
@@ -256,16 +264,53 @@ class Session:
         pause_started = trailing >= int(PAUS_START_S * SR_ASR) and self.text_upto < end
         if new_speech >= STEP_S * SR_ASR or pause_started or (self.final and self.text_upto < n):
             self.busy = True
-            start = max(0, self.speech[0]["start"] - int(0.3 * SR_ASR))
+            start = self.las_idx or max(0, self.speech[0]["start"] - int(0.3 * SR_ASR))
+            # mitt i talet (inte i en paus, där sluttolkningen ska gå direkt): lås texten fram till senaste pausen
+            g = 0 if (pause_started or self.final or self.transcribe_segs is None) else self._las_kandidat(start, n)
+            if g:
+                threading.Thread(target=self._run_las, args=(self.a16[start:g].copy(), g), daemon=True).start()
+                return
             audio, upto = self.a16[start:n].copy(), n
-            threading.Thread(target=self._run, args=(audio, upto), daemon=True).start()
+            threading.Thread(target=self._run, args=(audio, upto, start), daemon=True).start()
 
-    def _run(self, audio, upto):
+    def _las_kandidat(self, start: int, n: int) -> int:
+        """Senaste pausen (mitten av en VAD-lucka) som ligger minst LAS_MIN_S efter start och LAS_KVAR_S före nu."""
+        for a, b in zip(reversed(self.speech[:-1]), reversed(self.speech[1:])):
+            mitt = (a["end"] + b["start"]) // 2
+            if n - mitt >= LAS_KVAR_S * SR_ASR and mitt - start >= LAS_MIN_S * SR_ASR:
+                return mitt
+        return 0
+
+    def _run_las(self, audio, g: int):
+        """Tolkar ljudet fram till pausen g en sista gång och låser texten; sedan tolkas bara det som kommer efter."""
+        try:
+            segs, lang = self.transcribe_segs(audio, getattr(self, "lang_lock", None) or getattr(self, "sprak", "auto"),
+                                              self.las_text[-200:])
+            ny = " ".join(t for _, t in segs).strip()
+            if len(audio) >= 2 * SR_ASR:
+                self.lang_lock = lang
+        except Exception as e:  # noqa: BLE001 - utan låsning tolkas allt om som förut
+            print("lyssna: låsningen misslyckades:", e, flush=True)
+            ny = None
+        with self.lock:
+            if ny is not None and not is_hallucination(ny):
+                self.las_text = (self.las_text + " " + ny).strip()
+                self.las_idx = g
+            self.busy = False
+            self._maybe_transcribe()
+
+    def _run(self, audio, upto, start=0):
         t_asr = time.perf_counter()
+        segs = None
         try:
             # Språket avgörs en gång per yttrande ("auto", standard) och gäller sedan för resten av det: svenska,
             # engelska eller tyska. Kan också låsas med ?sprak=sv|en|de.
-            text, lang = self.transcribe(audio, getattr(self, "lang_lock", None) or getattr(self, "sprak", "auto"))
+            sprak = getattr(self, "lang_lock", None) or getattr(self, "sprak", "auto")
+            if self.transcribe_segs is not None:
+                segs, lang = self.transcribe_segs(audio, sprak, self.las_text[-200:])
+                text = (self.las_text + " " + " ".join(t for _, t in segs)).strip()
+            else:
+                text, lang = self.transcribe(audio, sprak)
             text = rensa(text)
             # Språket låses först efter 2 s ljud: början av "Vad blir tjugotre delat med fyra?" (0,8 s) bedömdes som
             # engelska och hela frågan blev "It's 23 divided by 4" (mattedemon 2026-12-03). Före det avgörs det på nytt
@@ -318,7 +363,7 @@ class Session:
                     print("turslut:", e, flush=True)
                     self._smart_p = 0.0
             if self._smart_p >= (SMART_P_SV if sprak == "sv" else SMART_P):
-                need = SMART_MS if partial.rstrip().endswith("?") else SMART_PUNKT_MS
+                need = SMART_MS if partial.rstrip().endswith("?") else (SMART_PUNKT_SV_MS if sprak == "sv" else SMART_PUNKT_MS)
         if trailing_ms >= need and covered:
             return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
                     "asr_ljud_s": getattr(self, "asr_ljud_s", None),
@@ -353,8 +398,8 @@ class Session:
 
 
 class Sessions:
-    def __init__(self, transcribe):
-        self.transcribe = transcribe
+    def __init__(self, transcribe, transcribe_segs=None):
+        self.transcribe, self.transcribe_segs = transcribe, transcribe_segs
         self.items: dict[str, Session] = {}
         self.lock = threading.Lock()
 
@@ -365,7 +410,7 @@ class Sessions:
                 if k != sid:
                     del self.items[k]
             if sid not in self.items:
-                self.items[sid] = Session(sid, sr, self.transcribe)
+                self.items[sid] = Session(sid, sr, self.transcribe, self.transcribe_segs)
             return self.items[sid]
 
     def drop(self, sid: str):
