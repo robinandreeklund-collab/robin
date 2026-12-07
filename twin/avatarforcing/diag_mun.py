@@ -1,0 +1,159 @@
+"""Del 3, steg 2: varför öppnar tvillingens mun sig bara ~halva Robins (baslinjen fore_20261207)? Samma riktiga
+Robin-ljud genom motorn (som levande sessionen i af_server: lyssna 2 s, sedan tal) i varianter, mätt mot Robins riktiga
+video av samma ljud med baslinje.py:s mått. Egen process med tak på grafikminnet (krockar inte med tvillingen).
+
+  A  som live (men utan uppskalning/mun-SR/TRT/grafer: samma geometri, mindre minne)
+  B  ljudvillkoret ur hela klippet (wav2vec över allt) i stället för glidande fönster
+  C  a_cfg 3,0 (i stället för 2,5 som live)
+  D  utan Robins rörelsestil (STIL 0)
+  E  utan justeringen (gester, blinkspärr, tyst-stängning, lugnare huvud)
+  F  ctx 100 bilder bakåt i ljudfönstret (38 idag)
+  G  efterbehandlingen av: DARR_TAU 0, LUGN_STIL 1, DRIFT_K 0, GLID 0
+  H  som G och utan justeringen (allt efter modellen av)
+  I/J  a_cfg 4 / 5
+  K  20 brussteg i tal i stället för 10
+  M/N  munförstärkning 1,5 / 1,8 (a_cfg 2,5)    O/P  munförstärkning 1,3 / 1,5 med a_cfg 4
+
+  twin/avatarforcing/.venv/Scripts/python.exe <worktree>/twin/avatarforcing/diag_mun.py [klipp=minne] [varianter=ABCDEF]
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+for k, v in {"AF_TRT": "0", "AF_GRAF": "0", "AF_KOMPILERA": "0", "AF_UPPSKALA": "0", "AF_MUNSR": "0",
+             "AF_DETALJ": "0", "AF_UT_STORLEKAR": "720"}.items():
+    os.environ.setdefault(k, v)
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+ROBIN = Path("C:/Users/robin/Documents/robin")
+AF = ROBIN / "twin" / "avatarforcing"
+WT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # worktreens af_motor (private/ och AvatarForcing/ är kopplingar till huvudcheckouten)
+sys.path.insert(0, str(WT / "eval"))
+import baslinje as bl  # noqa: E402
+
+UT = bl.UT / "diag_mun"
+
+
+def pcm_klipp(namn):
+    kn, tag, a, b, sprak = next(k for k in bl.KLIPP if k[0] == namn)
+    slate, nr = tag.rsplit("_", 1)
+    mov = bl.LLF / tag / f"{slate}_{int(nr)}_iPhone.mov"
+    return subprocess.run(["ffmpeg", "-v", "error", "-ss", str(a), "-to", str(b), "-i", str(mov), "-vn", "-ac", "1",
+                           "-ar", "24000", "-f", "s16le", "-"], capture_output=True, check=True).stdout
+
+
+def rendera(am, m, pcm, hel_feat=False):
+    """Som af_server med lev=1: 2 s lyssnande i tystnad, talet i bitar om 0,4 s, final."""
+    s = am.Session(m, 0)
+    s.ut_w = 720
+    tyst = b"\0" * bl.BIT * 2
+    for _ in range(5):
+        s.lagg_ljud(tyst, "user")
+        s.step(False, lyssna=True)
+    bilder, start = [], None
+    for i in range(0, len(pcm), bl.BIT * 2):
+        bit = pcm[i:i + bl.BIT * 2]
+        sista = i + bl.BIT * 2 >= len(pcm)
+        if s.lage != "tal":
+            if not s.vanta_tal(bit, sista, []):
+                continue
+            start = s.k
+            if hel_feat:  # hela talets villkor i förväg: rad för bild f = ljudbild f - AV_SKIFT (som fonster)
+                from scipy.signal import resample_poly
+                x16 = resample_poly(np.frombuffer(pcm, "<i2").astype(np.float32) / 32768, 2, 3).astype(np.float32)
+                buf = np.concatenate([np.zeros(start * am.HOP, np.float32), x16])
+                nf = len(buf) // am.HOP + am.BLOCK
+                m._hel = m._wa(np.pad(buf, (0, nf * am.HOP - len(buf))), nf)
+            fr = s.step(sista, hel=True)
+        else:
+            s.lagg_ljud(bit, "avatar")
+            fr = s.step(sista, hel=True)
+        bilder += fr
+    return bilder
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    namn = sys.argv[1] if sys.argv[1:] else "minne"
+    varianter = sys.argv[2] if sys.argv[2:] else "ABCDEF"
+    torch.cuda.set_per_process_memory_fraction(5.5 / 32.6)
+    import af_motor as am
+    am.HERE = AF  # twin/gaussian/face_landmarker.task finns bara i huvudcheckouten
+    import cv2
+    m = am.Motor(str(AF / "private" / "robin_v5.jpg"), a_cfg=2.5)  # som tvilling_gpu.py
+    print(f"motorn laddad, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB", flush=True)
+    UT.mkdir(parents=True, exist_ok=True)
+    pcm = pcm_klipp(namn)
+    riktig = bl.UT / f"riktig_{namn}.mp4"
+    lm = bl.landmarker()
+    sr_ = bl.spar(riktig, lm)
+    orig_villkor, orig_fonster = am.Motor.villkor, am.Motor.fonster
+    std = {k: getattr(am, k) for k in ("DARR_TAU", "LUGN_STIL", "DRIFT_K", "GLID")}
+    steg_tal0 = m.steg_tal.clone()
+    res = {}
+    for v in varianter:
+        m.a_cfg, am.STIL, m.gest_av, am.CTX_F = 2.5, 1.0, False, 38
+        m.steg_tal = steg_tal0
+        am.MUN_FORST = 1.0
+        am.DARR_TAU, am.LUGN_STIL, am.DRIFT_K, am.GLID = std["DARR_TAU"], std["LUGN_STIL"], std["DRIFT_K"], std["GLID"]
+        am.Motor.villkor, am.Motor.fonster = orig_villkor, orig_fonster
+        if v == "B":
+            def fonster(self, buf, k, final, _o=orig_fonster):
+                self._k_nu = k
+                return _o(self, buf, k, final)
+
+            def villkor(self, avatar_win, user_win, user_motion, norm=None, _o=orig_villkor):
+                if avatar_win is None or getattr(self, "_hel", None) is None:
+                    return _o(self, avatar_win, user_win, user_motion, norm)
+                k = self._k_nu
+                idx = [min(max(0, j - am.AV_SKIFT), self._hel.shape[1] - 1) for j in range(k - 2, k + am.BLOCK)]
+                a = self._hel[:, idx]
+                mo = self.still_motion if user_motion is None else user_motion
+                return self.G.prepare_cfg_condition(a, self.tyst12, mo, self.r_s, seq_len=am.BLOCK, context_len=2)
+            am.Motor.fonster, am.Motor.villkor = fonster, villkor
+        elif v == "C":
+            m.a_cfg = 3.0
+        elif v == "D":
+            am.STIL = 0.0
+        elif v == "E":
+            m.gest_av = True
+        elif v == "F":
+            am.CTX_F = 100
+        elif v == "I":
+            m.a_cfg = 4.0
+        elif v == "J":
+            m.a_cfg = 5.0
+        elif v == "K":  # dubbelt så många brussteg i tal (lärarens 10 -> 20)
+            m.steg_tal = torch.tensor(np.linspace(m.G.opt.num_train_timestep if hasattr(m.G, "opt") else 1000, 0, 19).tolist())
+        elif v in "MNOPQRS":  # munförstärkning (af_motor MUN_FORST), ev. med a_cfg
+            am.MUN_FORST, m.a_cfg = {"M": (1.5, 2.5), "N": (1.8, 2.5), "O": (1.3, 4.0), "P": (1.5, 4.0), "Q": (2.2, 2.5), "R": (2.6, 2.5), "S": (3.0, 2.5)}[v]
+        elif v in "GH":  # efterbehandlingen av: darrfilter, huvuddämpning, driftrattning, glidning in i tal
+            am.DARR_TAU, am.LUGN_STIL, am.DRIFT_K, am.GLID = 0.0, 1.0, 0.0, 0
+            m.gest_av = v == "H"  # H: dessutom utan justeringen (gester, blinkspärr, tyst-stängning)
+        m._hel = None
+        t = time.perf_counter()
+        torch.manual_seed(25)
+        with torch.no_grad():
+            bilder = rendera(am, m, pcm, hel_feat=(v == "B"))
+        mp4 = UT / f"{namn}_{v}.mp4"
+        bl.skriv_video([cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes() for f in bilder], pcm, mp4)
+        st = bl.spar(mp4, lm)
+        n = min(len(st["jaw"]), len(sr_["jaw"]))
+        d = {"tvilling": bl.matt(st), "mun_mot_riktig_r": bl.bast_r(sr_["jaw"][:n], st["jaw"][:n], 6)[0],
+             "sek": round(time.perf_counter() - t, 1)}
+        d["tvilling"]["lapp"] = bl.lappslut(mp4, next(k[4] for k in bl.KLIPP if k[0] == namn))
+        res[v] = d
+        tt = d["tvilling"]
+        print(f"{v}: mun under tal {tt['mun_tal_medel']} (riktig {bl.matt(sr_)['mun_tal_medel']}), mot riktig r "
+              f"{d['mun_mot_riktig_r']}, mun-ljud r {tt['mun_ljud_r']}, nick {tt['nick_sd']}, läppslut {tt['lapp'].get('lappslut_mbp')}, "
+              f"förskjutning {tt['lapp'].get('forskjutning_ms')} ms, {d['sek']} s", flush=True)
+    (UT / f"{namn}_{varianter}.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

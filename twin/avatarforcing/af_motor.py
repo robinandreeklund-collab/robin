@@ -111,6 +111,7 @@ BLINK_KURVA = [0.35, 0.75, 0.85, 0.6, 0.25]
 # 2026-12-07 med LLF-stilen: 0,85. Mätt på "Berätta ett minne" (25 s, utanför träningen), Robin / ny / förut:
 # nick 0,75 / 0,71 / 0,62 grader, vridning 0,39 / 0,40 / 0,42, blinkningar 14 / 7 / 4, läppsynk r - / 0,43 / 0,33
 LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.85"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
+MUN_FORST = float(os.environ.get("AF_MUN_FORST", "1.0"))  # utvecklingsplanen del 3: modellens egen käke/läppöppning i tal förstärks (1 = av); munnen öppnade sig ~halva Robins
 STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (trana.py) i tal: 0 = av
 JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
@@ -616,6 +617,14 @@ class Motor:
                 mal[j, ih] += min(0.0, BLINK_OPPEN - bh[j])
             if upp[j] > self.rk["p95"][self.rk_i["titta_upp"]] and (gest is None or gest[j, iu] <= 0):
                 mal[j, iu] += self.rk["p95"][self.rk_i["titta_upp"]] - upp[j]
+        if MUN_FORST != 1.0 and tyst is not None and (tyst < 1).any():  # del 3: förstärk munnen där det låter
+            tal = 1.0 - tyst  # (tystnaden stängs nedan som förut; i tal skalas modellens egen öppning, takten behålls)
+            a_ = alfa + self._alfa_mal(mal)
+            B0 = self.rk["B"][-1]  # neutralläget (stillbilden, stängd mun)
+            for n in ("kak", "lapp"):
+                if n in self.rk_i:
+                    v = self._mat(a_, n)
+                    mal[:, STYR.index(n)] += tal * (MUN_FORST - 1) * np.maximum(0.0, v - B0[self.rk_i[n]])
         if tyst is not None and tyst.any():  # tyst: munnen stängd (tomgången och pauserna hade den halvöppen)
             kak = self._mat(alfa + self._alfa_mal(mal), "kak")
             ik = STYR.index("kak")

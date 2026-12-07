@@ -83,6 +83,29 @@ Idén kommer från AvatarVoice.
   - läppslut m/b/p (mål ≥ riktig)
   - `mun_ljud_lag` 0 ± 1 bild
 
+### Logg del 3 (2026-12-07)
+Diagnos på klippet "minne", med samma ljud som riktiga Robin:
+- **`diag_w2v.py`:** det glidande fönstret ger cos 0,90 mot hela klippets villkor. Villkoret är lika starkt
+  (norm 1,01) och rör sig lika mycket (1,00). Längre kontext (100 bilder) ger cos 0,93. **wav2vec förklarar inte
+  den halverade munnen.**
+- **`diag_mun.py`** körs i en egen process med samma bild (v5) och a_cfg 2,5 som live. A återskapar baslinjen.
+
+| variant | mun under tal (riktig 0,177) | mot riktig r | mun–ljud r |
+|---|---|---|---|
+| A som live | 0,094 | 0,50 | 0,40 |
+| B wav2vec över hela klippet (v4-provet) | som A | som A | sämre |
+| C a_cfg 3 / I 4 / J 5 | 0,099 / 0,111 / 0,119 | 0,49 / 0,46 / 0,46 | ~0,39 |
+| G efterbehandling av | 0,124 | **0,23** | 0,31 |
+| K 20 brussteg | som A | som A | – |
+| M/N/Q **munförstärkning** 1,5/1,8/2,2 | 0,116 / 0,130 / 0,150 | 0,50 | 0,39 |
+| **R munförstärkning 2,6** | **0,167 (95 %)** | **0,50** | 0,39 |
+| S munförstärkning 3,0 | 0,184 (104 %) | 0,50 | 0,39 |
+
+Slutsats: modellen ritar själv en mun som är ungefär hälften så stor. Varken villkoret, CFG-styrningen eller
+stegen löser det utan att följsamheten försämras. **Munförstärkningen (`AF_MUN_FORST`)** skalar modellens egen
+käk- och läppöppning, men bara där det låter. Därför öppnar munnen sig som Robins, med samma takt och följsamhet.
+Bilderna är rena vid 2,6. Vid 3,0 ser topparna lite överdrivna ut.
+
 ## Del 4. Vila utan spökmun (rosa brus)
 Idén kommer från AvatarVoice.
 - **Åtgärd:** klientens närvaro skickar −50 dBFS rosa brus i stället för nollor, eller också byts nollorna mot rosa
@@ -141,10 +164,17 @@ Idén kommer från OpenTalking.
 ## Del 11–14. Vid behov
 - **11. Omankring var ~45 s**, om identitetsdrift syns i samtal över 5 min. Mät ansiktslikhet mot referensen över
   tid.
-- **12. KV-uppdatering i sista denoise-steget.** Det sparar ett framåtpass per block (`graf.py`). Mått: `block_ms`.
+- ~~12. KV-uppdatering i sista denoise-steget~~ **struken.** `graf.py` `Brus._kropp` hoppar redan över sigma=0 och kör bara KV-passet på t=0, alltså 8+1 pass, samma som AvatarVoice.
 - **13. Hoppa över ansiktsmodellen på helt tysta block**, men bara om grafikminne eller latens kräver det.
 - **14. Transport:** binära ramar eller WebCodecs i stället för base64-JPEG. Mått: kB per svar och avkodningstid i
   diag.
+
+## Ansvar (överenskommet med huvudsessionen 2026-12-07)
+- **LLF-sessionen (twin/llf-station):** del 1–4, en i taget. Under tiden ägs `af_motor.py`, `af_server.py` och `graf.py` här.
+- **Huvudsessionen (twin/rtx5090):** del 5–6 (`app/server.py`, `app.html`/`live.html`), `twin/meet/`, och
+  engelska-fyndet och kallstarten (hjärnan och `server.py`). Efter del 4 tar den reanchor (del 11) och CFG med 2 grenar
+  när tvillingen talar och den andra är tyst. Den mäter med `baslinje.py`.
+- En GPU-mätning i taget. Säg till innan långa mätningar.
 
 ## Ordning
 1 → 2 → 3 → 4 → 5 + 6 → 10 → 8 → 9 → 11–14. (Del 7, förinspelade inledningar, är struken av Robin.)
