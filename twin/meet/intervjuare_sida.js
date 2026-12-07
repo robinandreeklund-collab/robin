@@ -128,7 +128,7 @@
         }
         if (sprak && sprak !== 'en' && !visas) { g.save(); g.globalAlpha = Math.min(1, (pn - sprakT) / 300); piller(W - 20, SY + SH + 12, 'LANGUAGE', SPRAK[sprak] || sprak, '#fbbf24'); g.restore(); }
         // frågan som textning längst ner medan den hörs (och strax efter)
-        if (textning && pn - textningT < textningS * 1000 + 900) {
+        if (window.__textning && textning && pn - textningT < textningS * 1000 + 900) {
           g.font = '500 31px "Segoe UI", sans-serif'; const rr = radbryt(textning, W - 560).slice(0, 3), lh = 42;
           g.font = '600 31px "Segoe UI", sans-serif'; const lw = g.measureText(NAMN + ':  ').width;
           g.font = '500 31px "Segoe UI", sans-serif';
@@ -166,14 +166,14 @@
               const { value: f, done } = await r.read();
               if (done || kopplad !== t) { if (f) f.close(); break; }
               if (ram) ram.close();
-              ram = f; ruta();
+              ram = f; if (window.__natStat) window.__natStat.bild('in'); ruta();
             }
             try { r.cancel(); } catch (e) { /* redan stängd */ }
             kopia.stop();
           })();
         } else if (v.requestVideoFrameCallback) {
           kopplad = v;
-          const cb = () => { if (kopplad !== v) return; ruta(); v.requestVideoFrameCallback(cb); };
+          const cb = () => { if (kopplad !== v) return; if (window.__natStat) window.__natStat.bild('in'); ruta(); v.requestVideoFrameCallback(cb); };
           v.requestVideoFrameCallback(cb);
         }
       };

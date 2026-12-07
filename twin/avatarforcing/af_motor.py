@@ -60,7 +60,10 @@ KOMPILERA = os.environ.get("AF_KOMPILERA", "1") == "1"
 # Eleven (destill.py): 2 steg i en variant i stället för 8 steg i tre. "1" = private/destill/elev_k2.pt, eller en
 # sökväg; "0" = läraren. Mätt 2026-12-06 (mat.py, mat_gpu alla3): identitet 0,64 = 0,64, skärpa 41 % (39), darr 99 %
 # (110), synk 0,36 (0,37-0,45 mellan körningar); block 59-75 ms (79), hjärnan 27 tok/s (24) när alla tre räknar.
-ELEV = os.environ.get("AF_ELEV", "1")
+# 2026-12-07: läraren igen (AF_ELEV=0). Eleven kostade läppsynken: över tio mätklipp, parvis, synk r 0,256 mot lärarens
+# 0,307 i samma grafväg (+0,051 +-0,015, bättre i 7/10) och originalet 0,348; munnen rörde sig ~15 % mindre och höll
+# inte röstens takt (Robin: "stämmer inte med röstens takt"). Läraren kostar 14 ms brus per block i stället för 7.
+ELEV = os.environ.get("AF_ELEV", "0")
 # utstorlekar (px) som får en egen avkodningsgraf vid start, utöver AF_STORLEK: mobilen hämtar 600 px, mötesroboten 720
 UT_STORLEKAR = [int(v) for v in os.environ.get("AF_UT_STORLEKAR", "600,720").split(",") if v.strip()]
 
@@ -82,7 +85,7 @@ GLID = 10                # bilder som glider från tomgången in i talet
 STYR = ["pitch", "yaw", "roll", "blink_v", "blink_h", "le", "bryn_upp", "bryn_ner", "titta_upp", "kak", "lapp", "blick_h",
         "blick_v"]
 BLINK_STANGD = 0.45      # blendshape över det: ögat räknas som slutet
-BLINK_MAX = 6            # så många bilder i rad (240 ms) får ögonen vara slutna; längre öppnas de
+BLINK_MAX = int(os.environ.get("AF_BLINK_MAX", "12"))  # 2026-12-07: 6 -> 12, modellens egna blinkningar släpps igenom           # så många bilder i rad (240 ms) får ögonen vara slutna; längre öppnas de
 BLINK_OPPEN = 0.30       # dit ögonen öppnas när spärren slår till
 GEST_VIKT = 4.0          # gestens mål ska nås ...
 GEST_HALL = 0.7          # ... medan övriga mått bara hålls ungefär still
@@ -91,6 +94,11 @@ DRIFT_K = float(os.environ.get("AF_DRIFT_K", "0.6"))           # så mycket av d
 LUGN = float(os.environ.get("AF_LUGN", "0.35"))  # så mycket av huvudets egna rörelse som behålls (1 = som modellen; 0,45 gav 9,3° vridning mot Robins 8,1°, modellen själv 17,6°)
 KAK_STANGD = 0.02        # hakan (jawOpen) i tystnad
 LAPP_STANGD = 0.0        # läppöppningen (inre läppar / ansiktshöjd) i tystnad (sikta på stängd; 0,008 landade på 0,022)
+# wav2vec2:s förbehandling normaliserar ljudet (medel 0, varians 1) över det den får. Originalet ger den hela klippet;
+# vi gav den bara blockets fönster (2,2 s), så varje block fick sin egen förstärkning: en paus eller ett mjukt
+# meningsslut blåstes upp till "tal" (munnen halvöppen och i fel takt), och ett mjukt slut efter högt tal trycktes ner
+# (munnen stannade medan rösten fortsatte). Nu: normaliseringen räknas över de senaste NORM_S sekunderna (0 = som förut).
+NORM_S = float(os.environ.get("AF_NORM_S", "10"))
 TYST_NIVA = float(os.environ.get("AF_TYST_NIVA", "0.012"))       # ljudets RMS (-1..1) under det: tyst
 TYST_FORE, TYST_EFTER = 2, 2  # munnen öppnas 2 bilder före ljudet och stängs 2 bilder efter
 TYST_RAMP = 3            # ... och glider stängd/öppen över 3 bilder (inte på en bild)
@@ -98,9 +106,11 @@ AV_SKIFT = 2             # bilder: modellen lägger munnen 120 ms före ljudet (
 KONTAKT = 0.7            # ögonkontakt: så mycket av blicken som dras mot kameran (resten: modellens egna blickar)
 BLICK_K_YAW = -0.0914    # Robins ögon mot huvudets vridning (blick per grad, uppmätt i hans video, r = -0,73)
 BLICK_K_PITCH = 0.0545   # och mot nickningen (r = +0,68)
-BLINK_SENAST = 125       # bilder (5 s) utan blinkning: då blinkar han
+BLINK_SENAST = int(os.environ.get("AF_BLINK_SENAST", "40"))  # 125 -> 40 (1,6 s): Robin blinkar 14 gånger på 25 s (LLF)      # bilder (5 s) utan blinkning: då blinkar han
 BLINK_KURVA = [0.35, 0.75, 0.85, 0.6, 0.25]
-LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.7"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
+# 2026-12-07 med LLF-stilen: 0,85. Mätt på "Berätta ett minne" (25 s, utanför träningen), Robin / ny / förut:
+# nick 0,75 / 0,71 / 0,62 grader, vridning 0,39 / 0,40 / 0,42, blinkningar 14 / 7 / 4, läppsynk r - / 0,43 / 0,33
+LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.85"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
 STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (trana.py) i tal: 0 = av
 JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
@@ -113,6 +123,7 @@ SKARV = int(os.environ.get("AF_SKARV", "5"))              # bilder som ett hopp 
 DARR = [4, 13, 15, 16]
 DARR_TAU = float(os.environ.get("AF_DARR_TAU", "2.5"))
 REPRIS_IN, REPRIS_UT = 4, 8  # bilder: in i Robins riktiga rörelse (skratt) och tillbaka till modellens
+REPRIS_STABIL = float(os.environ.get("AF_REPRIS_STABIL", "1.0"))  # stabilisering av storlek/läge under skrattet
 GEST_TAK = 3.2          # största ändring, i riktningarnas spridningar (en blick 18° åt sidan är ca 2,8)
 
 
@@ -197,7 +208,12 @@ class Motor:
         # Robins egen rörelsestil (trana.py): LoRA på rörelsetransformern, används när han pratar (STIL), aldrig när
         # han lyssnar eller i tomgången
         self.stil = False
-        lf = PRIV / "trana" / "lora.pt"
+        # AF_STIL_FIL: annan rörelsestil, t.ex. private/trana_llf_vikt/lora.pt (bara Robins LLF-inspelningar)
+        # standard sedan 2026-12-07: LLF-stilen om den finns (gamla: AF_STIL_FIL=private/trana/lora.pt)
+        lf = Path(os.environ.get("AF_STIL_FIL") or next((f for f in (PRIV / "trana_llf_vikt" / "lora.pt",
+                                                                     PRIV / "trana" / "lora.pt") if f.exists())))
+        if not lf.is_absolute():
+            lf = HERE / lf
         if STIL > 0 and lf.exists():
             ck = torch.load(lf, map_location="cpu", weights_only=False)
             lora.ladda(self.G.flow_transformer, ck["sd"], r=ck["r"], alpha=ck["r"])
@@ -392,9 +408,13 @@ class Motor:
     def _user_tensor(self, rgb_face):
         return self.dp.transform(image=rgb_face)["image"][None]
 
-    def _wa(self, audio16: np.ndarray, n_frames: int):
-        """wav2vec2-villkor för n_frames bildrutor ur ljudet (16 kHz). -> (1, n_frames, 512)"""
-        a = self.dp.wav2vec_preprocessor(audio16, sampling_rate=SR, return_tensors="pt").input_values
+    def _wa(self, audio16: np.ndarray, n_frames: int, norm: tuple[float, float] | None = None):
+        """wav2vec2-villkor för n_frames bildrutor ur ljudet (16 kHz). -> (1, n_frames, 512). norm: (medel, std) att
+        normalisera med i stället för fönstrets egna (se NORM_S)."""
+        if norm is None:
+            a = self.dp.wav2vec_preprocessor(audio16, sampling_rate=SR, return_tensors="pt").input_values
+        else:
+            a = torch.from_numpy(((audio16 - norm[0]) / norm[1]).astype(np.float32))[None]
         need = n_frames * HOP
         a = a[:, :need] if a.shape[1] >= need else F.pad(a, (0, need - a.shape[1]))
         if GRAF and n_frames == CTX_F + BLOCK + 2 + LA_F:
@@ -415,11 +435,11 @@ class Motor:
         seg = np.concatenate([np.zeros(max(0, -s), np.float32), seg])
         return np.pad(seg, (0, (e - s) - len(seg)))
 
-    def villkor(self, avatar_win, user_win, user_motion):
+    def villkor(self, avatar_win, user_win, user_motion, norm=None):
         """Villkoren för ett block (12 rader: 2 kontext + 10 nya)."""
         n = CTX_F + BLOCK + 2 + LA_F
-        a = self.tyst12 if avatar_win is None else self._wa(avatar_win, n)[:, CTX_F:CTX_F + BLOCK + 2]
-        u = self.tyst12 if user_win is None else self._wa(user_win, n)[:, CTX_F:CTX_F + BLOCK + 2]
+        a = self.tyst12 if avatar_win is None else self._wa(avatar_win, n, norm)[:, CTX_F:CTX_F + BLOCK + 2]
+        u = self.tyst12 if user_win is None else self._wa(user_win, n, norm)[:, CTX_F:CTX_F + BLOCK + 2]
         mo = self.still_motion if user_motion is None else user_motion
         if GRAF:
             return ("graf", self._brus_for().villkor(a, u, mo))
@@ -459,6 +479,10 @@ class Motor:
                 s.ut_w = ut
                 pcm = np.repeat(x, 3)[::2].tobytes()  # ~2 s, 24 kHz
                 s.lagg_ljud(pcm, "user" if lyssna else "avatar")
+                # talets första block har egna steg (steg_forsta) och därmed en egen graf. Med läraren (AF_ELEV=0)
+                # spelades den annars in mitt i första svaret, och inspelningen krockade med rösten i samma process:
+                # båda dog med "Offset increment outside graph capture" (Meet-tagningen 2026-12-07)
+                s._forsta_tal = not lyssna
                 s.step(False, lyssna=lyssna)
         self._varmar = False
         lora.SKALA[0] = 0.0
@@ -476,6 +500,8 @@ class Motor:
         key = (tuple(round(float(t), 3) for t in self.G.denoising_step_list), lora.SKALA[0])
         b = self._brus.get(key)
         if b is None:
+            if not getattr(self, "_varmar", False):  # ska inte hända: en inspelning i drift krockar med rösten
+                print(f"VARNING: brusgraf spelas in under drift ({key[0][:2]}.., skala {key[1]})", flush=True)
             b = self._brus[key] = graf.Brus(self.G, self.G.denoising_step_list, self.r_s, self.a_cfg, self.u_cfg, BLOCK,
                                             2, dim or self.r_s.shape[-1], pool=self._graf_pool)
         return b
@@ -754,6 +780,7 @@ class Motor:
         fri: 0..1 per bild, hur mycket av bilden som är Robins riktiga rörelse (repris) och lämnas orörd."""
         _t = _tid(None)
         lat10 = self.justera(lat10, gest, tyst, fri)
+        self._stab_fri = fri  # stabil_M: skrattets huvudrörelse stabiliseras helt (se REPRIS_STABIL)
         if filt is not None:
             lat10, filt["st"] = self.darr(lat10, filt.get("st"))
         _tid(_t, "avk:justera+darr")
@@ -868,11 +895,16 @@ class Motor:
         p = X @ self.stabil
         ref = self.stabil[-1]  # alfa = 0: modellens neutralläge (inte riktigt stillbildens storlek och läge)
         g = ref if HEL else self.still_geo  # dit ansiktet ska i genomsnitt (helbild: modellens eget neutralläge)
-        k = self.STABIL
+        fri = getattr(self, "_stab_fri", None)
         Ms = []
-        for cx, cy, w in p:
+        for i, (cx, cy, w) in enumerate(p):
+            # Skrattet (repris): Robin lutade sig bakåt i videon, och i modellen blev det att hela huvudet krympte i
+            # rutan, som en kamera som zoomar ut (Robin 2026-12-07). Under reprisen tas storlek och läge bort helt.
+            f = float(fri[i]) if fri is not None and i < len(fri) else 0.0
+            k = self.STABIL + (REPRIS_STABIL - self.STABIL) * f
+            ks = self.STABIL_SKALA + (REPRIS_STABIL - self.STABIL_SKALA) * f
             # storlek: modellens neutralläge -> stillbildens, och STABIL_SKALA av rörelsen runt det
-            s = (g[2] / ref[2]) * (ref[2] / w) ** self.STABIL_SKALA
+            s = (g[2] / ref[2]) * (ref[2] / w) ** ks
             # läge: stillbildens mitt plus (1 - STABIL) av rörelsen runt neutralläget
             tx, ty = g[0] + (cx - ref[0]) * (1 - k), g[1] + (cy - ref[1]) * (1 - k)
             Ms.append(np.array([[s, 0, tx - s * cx], [0, s, ty - s * cy]], np.float32))
@@ -1211,7 +1243,13 @@ class Session:
                         rader.append(r[1])
                     mo = torch.cat(rader, 1)
                 _t = _tid(None)
-                cond = m.villkor(None if lyssna else win, win if lyssna else None, mo)
+                norm = None
+                if NORM_S > 0:  # samma förstärkning för alla block: normaliserat över de senaste NORM_S s (fönstrets slut)
+                    e = min(len(buf), (self.k + BLOCK + LA_F - AV_SKIFT) * HOP)
+                    bit = buf[max(0, e - int(NORM_S * SR)):e]
+                    if len(bit) > SR // 2 and float(np.std(bit)) > 1e-4:
+                        norm = (float(np.mean(bit)), float(np.sqrt(np.var(bit) + 1e-7)))
+                cond = m.villkor(None if lyssna else win, win if lyssna else None, mo, norm)
                 _t = _tid(_t, "villkor")
                 x = m.denoise(self.x[:, -2:], cond, self.pos - 2)
                 _t = _tid(_t, "brus")

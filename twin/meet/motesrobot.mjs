@@ -9,10 +9,11 @@
 // Bara Node 24 (inbyggd WebSocket och fetch) och Chrome; inga paket.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { natRad, natSumma } from './natrad.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..');
@@ -39,7 +40,7 @@ mkdirSync(profil, { recursive: true });
 const chrome = spawn(CHROME, [
   `--remote-debugging-port=${PORT}`, `--user-data-dir=${profil}`, '--lang=en-US', '--no-first-run',
   '--no-default-browser-check', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
-  '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
+  '--autoplay-policy=no-user-gesture-required', ...(argv.includes('--hogtalare') ? [] : ['--mute-audio']), '--disable-background-timer-throttling',  // --mute-audio: tyst i högtalarna, annars hördes mötet dubbelt på datorn (Robin 2026-12-07)
   '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--window-size=1280,860',
   'about:blank'], { stdio: 'ignore' });
 chrome.on('exit', () => { logg('Chrome stängdes'); process.exit(0); });
@@ -86,7 +87,23 @@ function tavlaKod() {
     '\nfunction tavlaVisa() { tavlaVisaUt(); }\nfunction tavlaDolj() {}\nreturn visaTavla;\n};\n';
 }
 await cdp('Page.setBypassCSP', { enabled: true });
-await cdp('Page.addScriptToEvaluateOnNewDocument', { source: tavlaKod() + readFileSync(join(HERE, 'sida.js'), 'utf8') });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__textning = ${argv.includes('--textning')};
+` + tavlaKod() + readFileSync(join(HERE, 'natstat.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'sida.js'), 'utf8') });
+
+// Nätstatistiken (natstat.js): var tionde sekund en rad i loggen och i twin/private/demo/natstat/robot_<tid>.jsonl
+// (studieguide-analys-2026-12-07.md, steg 0: uppstår Meets frysningar hos oss eller i nätet?)
+const NATDIR = join(REPO, 'twin', 'private', 'demo', 'natstat');
+mkdirSync(NATDIR, { recursive: true });
+const natFil = join(NATDIR, `robot_${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}.jsonl`);
+const natRader = [];
+setInterval(async () => {
+  const r = await kor('window.__natStat ? __natStat.las() : null').catch(() => null);
+  if (!r || (!r.ut && !r.in)) return;
+  natRader.push(r); appendFileSync(natFil, JSON.stringify(r) + '\n');
+  logg('nät:', natRad(r));
+}, 10000);
+const natSlut = () => { if (natRader.length) logg('nät, hela körningen:', JSON.stringify(natSumma(natRader))); };
+process.on('exit', natSlut);
 
 // ---------------- tomgångsbilderna (600 px JPEG ur ansiktsserverns loop) ----------------
 async function idleBilder() {

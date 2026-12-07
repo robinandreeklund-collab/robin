@@ -171,11 +171,22 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | Non
             if len(ut):
                 yield ut
         if borjat and len(vant):
-            yield vant[: int(SLUT_KVAR * SR_UT)]
+            # Slutet: ordets avklingning (under talgränsen 0,02 men över bruset) får vara kvar, sedan SLUT_KVAR s och en
+            # mjuk uttoning. Förut klipptes allt 0,12 s efter sista starka ljudet, tvärt: "tell him" blev "tell h-",
+            # och tvillingen hörde Sams fråga som "tell her" (Meet-videon 2026-12-07, Robin: "rösten bryts i slutet").
+            t_svag = _tal_index(vant, SLUT_SVAG)
+            # (vant börjar där det starka talet slutade; högst SLUT_MAX s, så att brus i slutet inte blir en paus)
+            n = min(len(vant), (int(t_svag[-1]) if len(t_svag) else 0) + int(SLUT_KVAR * SR_UT), int(SLUT_MAX * SR_UT))
+            slut = vant[:n].copy()
+            f = min(len(slut), int(SLUT_TONA * SR_UT))
+            if f:
+                slut[-f:] *= np.linspace(1.0, 0.0, f, dtype=np.float32)
+            yield slut
         torch.cuda.empty_cache()  # kortet delas med hjärnan, ansiktet och hörseln
 
 
 SLUT_VANT, SLUT_KVAR = 0.4, 0.12
+SLUT_SVAG, SLUT_TONA, SLUT_MAX = 0.004, 0.05, 0.3  # avklingningens nivågräns (RMS) och uttoningen i frasens slut (s)
 
 
 def _tal_index(w: np.ndarray, troskel: float = 0.02) -> np.ndarray:

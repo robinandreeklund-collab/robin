@@ -31,6 +31,7 @@
   const rit = { n: 0, sena: 0, max: 0, hopp: 0, t: 0 };
   function skickaBild() {
     senastBild = performance.now();
+    if (window.__natStat) window.__natStat.bild('ut');
     for (const t of [vtrack, ...egna]) if (t && t.readyState === 'live' && typeof t.requestFrame === 'function') t.requestFrame();
   }
 
@@ -275,6 +276,7 @@
     if (r) ut_.push(r); return ut_;
   }
   function ritaText(now) {
+    if (!window.__textning) return;  // ingen textning i Meet (Robin 2026-12-07); --textning slår på
     if (now > ljudSlut + 0.9) return;
     let i = -1; while (i + 1 < texter.length && texter[i + 1].t <= now) i++;
     if (i < 0) return;

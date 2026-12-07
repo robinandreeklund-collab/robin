@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { natRad, natSumma } from './natrad.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -135,7 +136,7 @@ const profil = join(REPO, 'brain', 'data', 'meet_chrome_sam');
 mkdirSync(profil, { recursive: true });
 const chrome = spawn(CHROME, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profil}`, '--lang=en-US', '--no-first-run',
   '--no-default-browser-check', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
-  '--autoplay-policy=no-user-gesture-required',
+  '--autoplay-policy=no-user-gesture-required', ...(argv.includes('--hogtalare') ? [] : ['--mute-audio']),  // tyst i högtalarna: annars hördes mötet dubbelt på datorn (Robin 2026-12-07); sidans ljudavtappning och inspelning påverkas inte
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
   '--window-size=1280,800', 'about:blank'], { stdio: 'ignore' });
 const stang = () => { try { spawn('taskkill', ['/F', '/T', '/PID', String(chrome.pid)], { stdio: 'ignore' }); } catch { /* */ } };
@@ -160,7 +161,14 @@ lyss.push((m, p) => {
 });
 await cdp('Page.enable'); await cdp('Runtime.enable');
 await cdp('Runtime.addBinding', { name: '__samUt' });
-await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)};\n` + readFileSync(join(HERE, 'scener.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)}; window.__textning = ${argv.includes('--textning')};\n` + readFileSync(join(HERE, 'scener.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'natstat.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
+// Nätstatistiken som Sam tar emot (natstat.js): var tionde sekund, sparas bredvid inspelningen
+const natRader = [];
+setInterval(async () => {
+  const r = await kor('window.__natStat ? __natStat.las() : null').catch(() => null);
+  if (!r || !r.in) return;
+  natRader.push(r); logg('nät:', natRad(r));
+}, 10000);
 await cdp('Page.navigate', { url: URL_MOTE });
 await vila(4000);
 
@@ -233,6 +241,11 @@ writeFileSync(webm, Buffer.concat(bitar));
 spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-y', '-i', webm, '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '25', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', mp4], { stdio: 'inherit' });
 logg('demo:', mp4);
 if (segment.some((x) => x.forskjut !== null)) writeFileSync(mp4.replace(/\.mp4$/, '_segment.json'), JSON.stringify(segment, null, 1));
+if (natRader.length) {
+  const summa = natSumma(natRader);
+  writeFileSync(mp4.replace(/\.mp4$/, '_natstat.json'), JSON.stringify({ summa, segment, rader: natRader }, null, 1));
+  logg('nät, hela körningen (Sam tar emot):', JSON.stringify(summa));
+}
 for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'd', code: 'KeyD', modifiers: 2, windowsVirtualKeyCode: 68 }).catch(() => {});
 stang();
 process.exit(0);

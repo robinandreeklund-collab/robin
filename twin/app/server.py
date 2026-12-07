@@ -254,6 +254,25 @@ def ssp_hander() -> list[str] | None:
 # Gester av sig själv (Avatar Forcing och Ditto har samma små gester): en liten nick när han håller med, ett litet
 # leende när något är kul, höjda ögonbryn vid en fråga, och då och då en nick i längre svar. Skillens humör styr lite.
 AUTO_JA = re.compile(r"^\W*(ja|jo|japp|precis|exakt|absolut|visst|självklart|klart|okej|mm)\b", re.I)
+# Rösten läser alltid med det lugna grundklippet (humörklippen glad/busig/bestämd/berättande lät som en annan röst).
+# TWIN_ROST_HUMOR=1: humörklipp igen, men låst per svar.
+LAS_ROST_NEUTRAL = os.environ.get("TWIN_ROST_HUMOR") != "1"
+# Inställsamma inledningar läses inte upp (Meet-granskningen 2026-12-07: "You're absolutely right" trots personan)
+# Meet-demon (granskning 2026-12-07): säkerhetsrådet hör bara hemma i svaret på frågan om hur man vet att det är Robin.
+MOTE_SAKERHET = re.compile(r"\b(verif\w*|call ?back|ring back|code ?word|approv\w*|deepfake\w*|scam\w*|fraud|secur\w*)\b", re.I)
+MOTE_SERIOST = re.compile(r"^\s*(but |and )?(seriously|honestly though|on a serious note)\b", re.I)
+MOTE_SAKERHET_FRAGA = re.compile(r"\b(how (do|can|would) (i|we|you) know|really (him|you|robin)|real robin calls|risk\w*|"
+                                 r"verif\w*|scam\w*|fraud|deepfake\w*|safe\w*)\b", re.I)
+# svenska ord och fel genus i tyska svar ("Grafikkort", "Robins digitale Zwilling")
+MOTE_TYSKA = [(re.compile(r"\bGrafikkort\w*", re.I), "Grafikkarte"), (re.compile(r"\bdigitale Zwilling\b"), "digitaler Zwilling"),
+              (re.compile(r"\b(auf|an|in|mit|von) (seinem|meinem|einem|dem) Grafikkarte\b"), lambda m: f"{m[1]} {m[2][:-1]}r Grafikkarte"),
+              (re.compile(r"\bIch fahre auf\b"), "Ich laufe auf")]
+MOTE_INSMICKER = re.compile(r"\b(you'?re|you are) (absolutely |totally |so |completely )?right\b", re.I)
+# motfrågan delas ibland vid kolon ("What do you think matters more in a meeting: speed or ...?"): känns igen på början
+MOTE_FRAGESTART = re.compile(r"^\s*(what|how|which|why|do you|did you|are you|would you|have you|was|wie|welche\w*|haben sie|möchten sie)\b", re.I)
+# "You're right that X, but Y" mitt i svaret (tagning 10: tre av nio svar) blir "X, but Y". Inte "about": "You're
+# right about the timing, but" blev "The timing, but".
+INSMICKER = re.compile(r"^\s*(you'?re|you are) (absolutely |totally |so |completely )?right(\s+that\b|( about (one|that|this) thing)?( though)?\s*[,;:.!—–-]+)\s*|^\s*(great|good|excellent) question\s*[,;:.!—–-]+\s*|^\s*(du har (helt )?rätt|bra fråga)\s*[,;:.!—–-]+\s*", re.I)
 AUTO_GLAD = re.compile(r"\b(haha|hehe|kul|roligt|härligt|grattis|toppen|underbart|mysigt|älskar|grymt|bra jobbat|"
                        r"awesome|amazing|love|fun|funny|great|cool|nice try|toll|super|lustig)\b", re.I)
 AUTO_GEST_PAUS = 2.0  # s mellan två egna gester
@@ -1367,6 +1386,10 @@ class Handler(BaseHTTPRequestHandler):
             return b
 
         style = {"humor": "neutral"}  # humöret från vald skill (brain/robin_brain/skills.py) styr rösten
+        # Rösten låses till ett referensklipp per svar: ett nytt humörklipp mitt i svaret ("glad" vid ett utrop) lät som
+        # en annan röst, upp och ner i ton (Robin 2026-12-07). Ansiktets leende följer fortfarande frasens känsla.
+        rost_las: dict = {}
+        mote_st = {"start": True, "hoppar": False, "sagt": False}  # mötets rensning per mening (voice_worker)
 
         tyst = {"n": 0}  # prov tystnad i rad i röstens ljud, över fraserna (kapa_tystnad)
 
@@ -1386,14 +1409,56 @@ class Handler(BaseHTTPRequestHandler):
                 # Skratt: börjar frasen med "Haha" spelas ett riktigt skratt i Robins röst (ljud/skratt/) med
                 # skrattgesten, och resten av frasen läses som vanligt. Förut läste rösten "haha" som ett ord, och
                 # ansiktets skrattgest användes aldrig.
+                # samma insmickrande inledning efter en mening inne i frasen (korta meningar slås ihop till en fras)
+                piece = re.sub(r"(?<=[.!?…]\s)(you'?re|you are) (absolutely |totally |so |completely )?right(\s+that\b|( about (one|that|this) thing)?( though)?\s*[,;:.!—–-]+)\s*(\w)",
+                               lambda mm: mm.group(4).upper(), piece, flags=re.I)
+                if kanal == "meet":
+                    # Mötet rensas per mening, inte per fras: frasen kan börja mitt i en mening (långa meningar delas
+                    # vid kommatecken), och när hela frasen hoppades över slutade PIN-svaret på "private," (tagning 14).
+                    # Bort: säkerhetsrådet när frågan inte gäller det (captchasvaret slutade med "verify my identity
+                    # with a callback"), "But seriously ..." och motfrågor ("What's the agenda?") efter första meningen.
+                    sakerhet_ok = bool(MOTE_SAKERHET_FRAGA.search(text))
+                    kvar = []
+                    for mening in re.split(r"(?<=[.!?…])\s+", piece.strip()):
+                        slut = bool(re.search(r"[.!?…][\"'”’)]*$", mening))
+                        if mote_st["hoppar"]:
+                            mote_st["hoppar"] = not slut
+                            continue
+                        bort = None
+                        if mote_st["start"] and (kvar or mote_st["sagt"]):  # inte kvittot ("Yeah, so, hmm...")
+                            if (MOTE_SAKERHET.search(mening) or MOTE_SERIOST.match(mening)) and not sakerhet_ok:
+                                bort = "säkerhetsråd/'but seriously'"
+                            elif MOTE_INSMICKER.search(mening):  # "Also, you're right that humans are..." (tagning 19)
+                                bort = "inställsam mening"
+                            elif mening.rstrip().endswith("?") or MOTE_FRAGESTART.match(mening):
+                                bort = "motfråga"
+                        if bort:
+                            print(f"{bort} i mötet hoppas över: {mening[:60]!r}", flush=True)
+                            mote_st["hoppar"] = not slut
+                            continue
+                        kvar.append(mening)
+                        mote_st["start"] = slut
+                    if not kvar:
+                        continue
+                    piece = " ".join(kvar)
+                    mote_st["sagt"] = mote_st["sagt"] or not piece.rstrip().endswith(("...", "…"))
+                    for fel, ratt in MOTE_TYSKA:
+                        piece = fel.sub(ratt, piece)
+                if (ms := INSMICKER.match(piece)):
+                    piece = piece[ms.end():].strip()
+                    piece = re.sub(r"^(and|but|so|och|men)\b[,\s]*", "", piece, flags=re.I)
+                    if not re.search(r"\w", piece):
+                        continue
+                    piece = piece[:1].upper() + piece[1:]
                 if (sk := SKRATT_START.match(piece)) and SKRATT:
                     import random as _rnd
                     sk_pcm, sk_repris = _rnd.choice(SKRATT)
+                    sk_text = piece[:sk.end()].strip()  # bara skrattet: hela frasen här gav meningen två gånger i texten
                     if sk_repris:  # äkta skratt: ansiktet spelar Robins riktiga rörelse i takt med just det här ljudet
-                        pcm_q.put((sk_pcm, piece, "repris:" + sk_repris))
+                        pcm_q.put((sk_pcm, sk_text, "repris:" + sk_repris))
                     else:
                         gestures.append("skratta")
-                        pcm_q.put((sk_pcm, piece))
+                        pcm_q.put((sk_pcm, sk_text))
                     marks.setdefault("first_audio", time.perf_counter() - t0)
                     piece = piece[sk.end():].strip()
                     if not re.search(r"\w", piece):
@@ -1401,9 +1466,10 @@ class Handler(BaseHTTPRequestHandler):
                     piece = piece[:1].upper() + piece[1:]
                 # Känsla per mening (research/som-en-riktig-manniska C1): ett utrop eller något glatt läses med det
                 # glada referensklippet, resten med skillens humör (förut samma ton genom hela svaret).
-                humor_nu = ("glad" if style["humor"] in ("neutral", "vanlig", "lugn") and
-                            (AUTO_GLAD.search(piece) or piece.rstrip().endswith("!")) else style["humor"])
-                rost_humor[piece] = humor_nu  # ansiktet ska le när rösten läser med det glada klippet
+                kansla = ("glad" if style["humor"] in ("neutral", "vanlig", "lugn") and
+                          (AUTO_GLAD.search(piece) or piece.rstrip().endswith("!")) else style["humor"])
+                rost_humor[piece] = kansla  # ansiktet ler vid glada fraser
+                humor_nu = rost_las.setdefault("h", "neutral" if LAS_ROST_NEUTRAL else kansla)
                 # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
                 # tankstreck: VoxCPM gjorde 1-1,6 s paus vid "—" (mat_hack.py 2026-12-06); läses som ett kommatecken
                 upplast = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", piece)
@@ -1525,7 +1591,7 @@ class Handler(BaseHTTPRequestHandler):
                 text_pend = f"{text_pend} {piece}" if text_pend and piece else (text_pend or piece)
                 if piece:  # en ny fras börjar höras just nu: en liten gest som passar (hjärnans egna går före)
                     h_fras = rost_humor.get(piece, style["humor"])
-                    print(f"fras {fras_nr}: röst {h_fras} (skill {style['humor']}): {piece[:50]!r}", flush=True)
+                    print(f"fras {fras_nr}: känsla {h_fras} (skill {style['humor']}): {piece[:50]!r}", flush=True)
                     g = auto_gest(piece, h_fras, fras_nr)
                     fras_nr += 1
                     # Rösten läste frasen med det glada klippet (ofta med ett litet skratt i rösten): då ler ansiktet
