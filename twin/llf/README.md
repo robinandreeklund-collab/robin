@@ -23,23 +23,34 @@ inspelningssidan, eller starta servern med `--telefon <IP>`.
 1. **Capture mode / läge: Live Link (ARKit).** Då spelas en .mov med ljud in, och blendshapes strömmas live.
    (MetaHuman Animator-läget fungerar också för video. Epic beskriver inte hur `/RecordStopConfirm` och
    `/Transport` beter sig där, så börja med ARKit.)
-2. **OSC → OSC Server/Listener: på.** Där står telefonens OSC-port. Epic anger ingen standardport. Om den inte
-   är `8000`, starta servern med `--osc-telefon <porten>`.
-3. **Live Link → Targets:** du behöver inte lägga till något. Servern ber appen att lägga till datorn som mål
+2. **OSC Server: Enabled.** Under Listener står telefonens port (8000 på Robins iPhone). Är den något annat,
+   starta servern med `--osc-telefon <porten>`. Target kan stå som None, eftersom servern sätter det själv
+   (`/OSCSetSendTarget`).
+3. **RTSP Server: Enabled** (port 8554, path `stream`). Med `--rtsp` spelar datorn dessutom in strömmen själv
+   (`video.mp4`, H.264 1080×1440, ca 60 fps, med ljud). Den blir en reservkopia om överföringen från telefonen
+   skulle misslyckas, och den fungerar även helt utan OSC. Kräver ffmpeg.
+4. **Live Link → Targets:** du behöver inte lägga till något. Servern ber appen att lägga till datorn som mål
    (`/AddLiveLinkAddress`, port 11111) och tar inte bort de mål som redan finns. Vill du göra det själv: lägg
    till datorns IP. Starta då servern med `--inte-livelink-mal`.
-4. **Timecode:** System Timer räcker.
-5. Ha appen **öppen i förgrunden** med skärmen på medan du spelar in. iOS pausar appen i bakgrunden.
+5. **Timecode:** System Timer räcker.
+6. Ha appen **öppen i förgrunden** med skärmen på medan du spelar in. iOS pausar appen i bakgrunden.
 
-**Windows-brandväggen** frågar första gången servern startar. Tillåt Python på **privata nätverk**. Telefonen
-behöver nå datorn på UDP 8000 (OSC-svar), TCP 8796 (filerna) och UDP 11111 (Live Link).
+**Windows-brandväggen:** telefonen behöver nå datorn på UDP 8000 (OSC-svar), TCP 8796 (filerna) och UDP 11111
+(Live Link). På Robins dator finns reglerna "LLF-station UDP (8000, 11111)" och "LLF-station TCP (8796)" (privat
+nät, bara 192.168.50.0/24, bara Python 3.12).
+
+**Provat 2026-12-07 med iPhone 14 Pro i MetaHuman Animator-läget:** /RecordStart, /RecordStop och /Transport
+fungerade. Telefonen gav relativa sökvägar (`20261207_<slate>_<take>/<slate>_<take>_iPhone.mov`). .mov-filen
+(1080×1440, ca 60 fps, AAC-ljud) och .csv kom över. I det läget strömmas inga ARKit-blendshapes på 11111, så
+`livelink.csv` blir tom och tas bort.
 
 ## 2. Varje gång: spela in
 
 ```powershell
-python twin/llf/server.py --telefon 192.168.50.23
+$env:LLF_MAPP = "C:\Users\robin\Documents\robin\twin\private\livelinkface"; python twin/llf/server.py --telefon 192.168.50.151 --rtsp
 ```
-(byt till telefonens IP). Öppna **http://127.0.0.1:8795** i webbläsaren på datorn. Ställ telefonen på stativ
+(telefonens IP står i appen under Settings → Wi-Fi Address. `LLF_MAPP` behövs bara när servern körs från en
+arbetskopia, så att filerna hamnar i huvudrepots `twin/private/`). Öppna **http://127.0.0.1:8795** i webbläsaren på datorn. Ställ telefonen på stativ
 med frontkameran mot dig, i ögonhöjd, ca 40–60 cm bort.
 
 Kolla raden överst på sidan:
@@ -65,6 +76,7 @@ twin/private/livelinkface/2026-12-07/
   las_sv_1_01/
     <slate>_<take>_iPhone.mov  video + ljud från telefonen (via /Transport)
     <slate>_<take>_iPhone.csv  LLF:s egen blendshape-CSV (via /Transport)
+    video.mp4                  datorns egen inspelning av RTSP-strömmen (med --rtsp)
     livelink.csv               blendshapes som datorn tog emot live, en rad per bild (61 kurvor + tid)
     info.json                  instruktionen, manus, tider för start/stopp och nedräkning, telefonens svar
 ```
