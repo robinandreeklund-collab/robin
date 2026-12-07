@@ -166,14 +166,14 @@
               const { value: f, done } = await r.read();
               if (done || kopplad !== t) { if (f) f.close(); break; }
               if (ram) ram.close();
-              ram = f; ruta();
+              ram = f; if (window.__natStat) window.__natStat.bild('in'); ruta();
             }
             try { r.cancel(); } catch (e) { /* redan stängd */ }
             kopia.stop();
           })();
         } else if (v.requestVideoFrameCallback) {
           kopplad = v;
-          const cb = () => { if (kopplad !== v) return; ruta(); v.requestVideoFrameCallback(cb); };
+          const cb = () => { if (kopplad !== v) return; if (window.__natStat) window.__natStat.bild('in'); ruta(); v.requestVideoFrameCallback(cb); };
           v.requestVideoFrameCallback(cb);
         }
       };

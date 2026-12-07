@@ -31,6 +31,7 @@
   const rit = { n: 0, sena: 0, max: 0, hopp: 0, t: 0 };
   function skickaBild() {
     senastBild = performance.now();
+    if (window.__natStat) window.__natStat.bild('ut');
     for (const t of [vtrack, ...egna]) if (t && t.readyState === 'live' && typeof t.requestFrame === 'function') t.requestFrame();
   }
 
