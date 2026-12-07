@@ -271,7 +271,7 @@ class Motor:
         self.still_geo = self._geo(crop)
         self.mun_ruta = self._mun_ruta(crop) if MUNSR and sr.VIKTER.exists() else None
         if self.mun_ruta is not None:
-            sr.modell()
+            sr.modell_mun()
         m = np.zeros((side, side), np.float32)
         k = max(8, side // 14)  # mjuk kant så att ansiktsrutan smälter in i bilden runt om
         top = 0 if y0 < PAD else k  # överkanten ligger i den förlängda bakgrunden: ingen kant där (håret ska med)

@@ -43,6 +43,24 @@ def modell():
     return _M
 
 
+# Munnens egen uppskalare (munforb_trana.py): samma nät, finjusterat på Robins riktiga mun. AF_MUNSR_VIKTER = sökväg
+# till vikterna; tomt = Real-ESRGAN som den är.
+MUN_VIKTER = __import__("os").environ.get("AF_MUNSR_VIKTER", "")
+_MUN = None
+
+
+def modell_mun():
+    global _MUN
+    if not MUN_VIKTER or not Path(MUN_VIKTER).exists():
+        return modell()
+    if _MUN is None:
+        m = SRVGGNetCompact()
+        m.load_state_dict(torch.load(MUN_VIKTER, map_location="cpu", weights_only=False)["params"])
+        _MUN = m.eval().half().cuda().to(memory_format=torch.channels_last)
+        print(f"munnens uppskalare: {Path(MUN_VIKTER).name}", flush=True)
+    return _MUN
+
+
 @torch.no_grad()
 def skala(img: torch.Tensor, ut: int) -> torch.Tensor:
     """img (N,3,H,W) i [-1,1] -> (N,3,ut,ut) i [-1,1], via 4x uppskalning och sedan ner till ut (skarpare än bilinjär)."""
@@ -60,7 +78,7 @@ def skala_rekt(img: torch.Tensor, hw: tuple, bland: float = BLAND) -> torch.Tens
     """Som skala, men för ett rektangulärt utsnitt: img (N,3,h,w) i [-1,1] -> (N,3,H,W) med hw = (W, H)."""
     x = ((img.float() + 1) / 2).clamp(0, 1)
     with torch.autocast("cuda", enabled=False):
-        y = modell()(x.half().contiguous(memory_format=torch.channels_last)).float()
+        y = modell_mun()(x.half().contiguous(memory_format=torch.channels_last)).float()
     y = F.interpolate(y, size=(hw[1], hw[0]), mode="area")
     if bland < 1:
         y = bland * y + (1 - bland) * F.interpolate(x, size=(hw[1], hw[0]), mode="bicubic", align_corners=False)
