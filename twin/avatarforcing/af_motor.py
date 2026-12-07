@@ -113,11 +113,17 @@ BLINK_SENAST = int(os.environ.get("AF_BLINK_SENAST", "40"))  # 125 -> 40 (1,6 s)
 BLINK_KURVA = [0.35, 0.75, 0.85, 0.6, 0.25]
 # 2026-12-07 med LLF-stilen: 0,85. Mätt på "Berätta ett minne" (25 s, utanför träningen), Robin / ny / förut:
 # nick 0,75 / 0,71 / 0,62 grader, vridning 0,39 / 0,40 / 0,42, blinkningar 14 / 7 / 4, läppsynk r - / 0,43 / 0,33
+# Nicken i tal: munförstärkningen (del 3) gav nick sd 0,79 -> 1,07 mot Robins 0,83 (eftermätningen 2026-12-07).
+# LUGN_PITCH_TAL skalar dämpningen av just nicken i tal (1 = som LUGN_STIL, mindre = lugnare nick).
+# Eftermätningen visade varför: med förstärkningen följde nicken munnen (r -0,56 till -0,78, Robin +0,1 till +0,3,
+# före 0): munnens riktningar i rörelsen drar med sig huvudet bakåt vid varje stavelse. MUN_HALL_HUVUD tar bort det.
+MUN_HALL_HUVUD = os.environ.get("AF_MUN_HALL_HUVUD", "1") == "1"
+LUGN_PITCH_TAL = float(os.environ.get("AF_LUGN_PITCH_TAL", "1.0"))
 LUGN_STIL = float(os.environ.get("AF_LUGN_STIL", "0.85"))  # dämpningen i tal med Robins stil (0,35 gav 5,4° mot hans 8,1°)
 # Del 4: i lyssnarläget är avatarens ljudvillkor wav2vec av ren tystnad (nollor), som modellen aldrig såg i träningen
 # (AvatarVoice: ger spökrörelser i munnen). VILA_BRUS = nivå i dBFS för rosa brus i stället (0 = av, nollor som förut).
 VILA_BRUS = float(os.environ.get("AF_VILA_BRUS", "0"))
-MUN_FORST = float(os.environ.get("AF_MUN_FORST", "2.6"))  # del 3: modellens egen käk-/läppöppning i tal förstärks (1 = av). Munnen öppnade sig ~halva Robins; 2,6 gav 95-106 %, Robin godkände 2026-12-07
+MUN_FORST = float(os.environ.get("AF_MUN_FORST", "1.6"))  # 1,6 (2026-12-07 kväll): Robin tyckte 2,6 var för stor; toppar 92 % av hans, nicken som hans  # del 3: modellens egen käk-/läppöppning i tal förstärks (1 = av). Munnen öppnade sig ~halva Robins; 2,6 gav 95-106 %, Robin godkände 2026-12-07
 STIL = float(os.environ.get("AF_STIL", "1.0"))  # Robins egen rörelsestil (trana.py) i tal: 0 = av
 JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB_G 0,4: ryck 0,13 -> 0,20, stabiliseringen släpade)
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
@@ -618,7 +624,8 @@ class Motor:
         if lugn < 1:  # lugnare huvud: modellens egna vinklar (inte gesternas) dras mot vilovinkeln, munnen lämnas
             for n in ("pitch", "yaw", "roll"):
                 base = self._mat(alfa, n)
-                mal[:, STYR.index(n)] += -(1 - lugn) * (base - self.rk["p50"][self.rk_i[n]])
+                l_ = lugn * LUGN_PITCH_TAL if (n == "pitch" and lora.SKALA[0] > 0) else lugn
+                mal[:, STYR.index(n)] += -(1 - l_) * (base - self.rk["p50"][self.rk_i[n]])
         if JAMN > 0:  # jämnare huvud: modellens vinklar darrade lite från bild till bild; dras mot ett glidande medel
             ema = getattr(self, "_vinkel_ema", None)
             for j in range(len(alfa)):
@@ -668,12 +675,17 @@ class Motor:
                 mal[j, iu] += self.rk["p95"][self.rk_i["titta_upp"]] - upp[j]
         if MUN_FORST != 1.0 and tyst is not None and (tyst < 1).any():  # del 3: förstärk munnen där det låter
             tal = 1.0 - tyst  # (tystnaden stängs nedan som förut; i tal skalas modellens egen öppning, takten behålls)
+            mal0 = mal.copy()
             a_ = alfa + self._alfa_mal(mal)
             B0 = self.rk["B"][-1]  # neutralläget (stillbilden, stängd mun)
             for n in ("kak", "lapp"):
                 if n in self.rk_i:
                     v = self._mat(a_, n)
                     mal[:, STYR.index(n)] += tal * (MUN_FORST - 1) * np.maximum(0.0, v - B0[self.rk_i[n]])
+            if MUN_HALL_HUVUD:  # förstärkningen fick inte tippa huvudet: det som munnens mål ändrar i vinklarna tas bort
+                a1, a0 = alfa + self._alfa_mal(mal), alfa + self._alfa_mal(mal0)
+                for n in ("pitch", "yaw", "roll"):
+                    mal[:, STYR.index(n)] -= self._mat(a1, n) - self._mat(a0, n)
         if tyst is not None and tyst.any():  # tyst: munnen stängd (tomgången och pauserna hade den halvöppen)
             kak = self._mat(alfa + self._alfa_mal(mal), "kak")
             ik = STYR.index("kak")

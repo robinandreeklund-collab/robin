@@ -337,3 +337,33 @@ Prioritet utifrån siffrorna: munnen (del 3) och ansiktets väntan (del 2) har s
   - Appens ljud_fore_bild_s (0,56–0,79) är summan av de bitar som hunnit komma, inte ansiktets krav.
 - **Att följa upp:** de två nya luckorna på 0,58 s ("kort" och "vanlig") och röstens +0,09 s. Båda hör till
   huvudsessionens område.
+
+## Munnen mindre och nicken i tal (2026-12-07 kväll)
+Robin efter Meet-demon: munnen är för stor och ser inte naturlig ut (AF_MUN_FORST 2,6). Han sa också "Ja, dämpa" om
+nicken i tal. Mätt med `diag_mun.py <klipp> a..j`.
+
+**Orsaken:** snittet i tal låg nära Robins, men topparna var 40 % större (p95 0,39–0,44 mot 0,29–0,30) och spridningen
+nästan dubbel (0,13 mot 0,075). Den stora gapningen tippade dessutom huvudet bakåt vid varje stavelse: r(nick, mun)
+var −0,56 till −0,76, mot ~0 före och +0,1–0,3 hos Robin.
+
+**Dämpning av nicken i tal** (AF_LUGN_PITCH_TAL 0,7/0,5 och LUGN_STIL 0,6):
+- Nicken sjönk bara 10–15 %, och kopplingen till munnen var kvar.
+- Att låsa huvudvinklarna under förstärkningen (MUN_HALL_HUVUD) gav bara −0,56 → −0,48. Kopplingen sitter i hur
+  modellen ritar en stor gapning, inte i vinkeln.
+
+**Lägre förstärkning** (med MUN_HALL_HUVUD):
+
+| MUN_FORST | mun p95 minne/mbp/en (Robin 0,30/0,31/0,29) | mun i tal | nick (Robin 0,83/0,45/0,72) | r(nick,mun) | läppslut minne/mbp |
+|---|---|---|---|---|---|
+| 2,6 (live) | 0,41/0,39/0,44 | 0,16/0,21/0,15 | 0,91/1,02/1,02 | −0,56/−0,76/−0,56 | 0,63/0,71 |
+| 2,2 | 0,37/0,35/0,39 | 0,15/0,19/0,14 | 0,78/0,86/0,90 | −0,39/−0,69/−0,39 | 0,75/0,86 |
+| 1,9 | 0,33/0,29/0,35 | 0,13/0,17/0,12 | 0,73/0,80/0,84 | −0,31/−0,64/−0,31 | 0,75/0,86 |
+| **1,6** | **0,28/0,25/0,30** | 0,12/0,15/0,11 | **0,69/0,72/0,80** | −0,20/−0,56/−0,22 | **0,75/1,00** |
+| 1,3 | 0,24/0,22/0,24 | 0,10/0,13/0,09 | 0,68/0,69/0,73 | −0,08/−0,52/−0,16 | 0,75/0,71 |
+
+**Valt: MUN_FORST 1,6 och MUN_HALL_HUVUD på** (LUGN_PITCH_TAL lämnas på 1,0, alltså av).
+- Topparna blir ca 92 % av Robins och nicken som hans, och läppsluten blir bäst.
+- Följsamheten är oförändrad (r 0,51/0,79/0,56).
+- Snittet i tal blir 65–77 % av Robins: tvillingens mun stänger mer mellan stavelserna, och att nå 100 % i snitt gav
+  för stora toppar.
+- Video: `twin/private/demo/mun_16_fore_efter.mp4` (nu 2,6 | ny 1,6 | Robin).
