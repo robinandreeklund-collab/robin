@@ -61,8 +61,8 @@ KOMPILERA = os.environ.get("AF_KOMPILERA", "1") == "1"
 # sökväg; "0" = läraren. Mätt 2026-12-06 (mat.py, mat_gpu alla3): identitet 0,64 = 0,64, skärpa 41 % (39), darr 99 %
 # (110), synk 0,36 (0,37-0,45 mellan körningar); block 59-75 ms (79), hjärnan 27 tok/s (24) när alla tre räknar.
 ELEV = os.environ.get("AF_ELEV", "1")
-# utstorlekar (px) som får en egen avkodningsgraf vid start, utöver AF_STORLEK: mötet och mobilen hämtar 600 px
-UT_STORLEKAR = [int(v) for v in os.environ.get("AF_UT_STORLEKAR", "600").split(",") if v.strip()]
+# utstorlekar (px) som får en egen avkodningsgraf vid start, utöver AF_STORLEK: mobilen hämtar 600 px, mötesroboten 720
+UT_STORLEKAR = [int(v) for v in os.environ.get("AF_UT_STORLEKAR", "600,720").split(",") if v.strip()]
 
 os.chdir(_cwd)
 

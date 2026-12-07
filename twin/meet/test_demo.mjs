@@ -97,14 +97,19 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
     b.requestVideoFrameCallback(ritaB);
   }
   // Chromes egna mått på mottagarsidan (det mötet upplever): frysningar enligt WebRTC-statistiken och tappade bilder
-  let forraStat = null;
+  let forraStat = null, forraUt = null;
   const rtcStat = async () => {
     let v = null; (await syster.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'video') v = r; });
     if (!v) return '';
     const nu = { f: v.freezeCount || 0, fs: v.totalFreezesDuration || 0, d: v.framesDropped || 0, p: v.totalPausesDuration || 0 };
     const f = forraStat || { f: 0, fs: 0, d: 0, p: 0 }; forraStat = nu;
     const m = { ...mott }; mott.n = 0; mott.luckor = 0; mott.max = 0;
-    return ' | mottagaren: ' + m.n + ' bilder, ' + m.luckor + ' glapp > 100 ms (längsta ' + Math.round(m.max) + ' ms), WebRTC-frysningar ' + (nu.f - f.f) + ' (' + (nu.fs - f.fs).toFixed(2) + ' s), tappade ' + (nu.d - f.d);
+    // avsändarens sida (roboten): kodade bilder, och om Chrome själv drar ner takten (processor eller bandbredd)
+    let o = null, src = null; (await robot.getStats()).forEach((r) => { if (r.type === 'outbound-rtp' && r.kind === 'video') o = r; if (r.type === 'media-source' && r.kind === 'video') src = r; });
+    const ut = o ? { e: o.framesEncoded || 0, s: src ? src.frames || 0 : 0 } : null;
+    const fu = forraUt || { e: 0, s: 0 }; forraUt = ut;
+    const sand = o ? ' | avsändaren: ' + (ut.s - fu.s) + ' bilder in, ' + (ut.e - fu.e) + ' kodade, gräns: ' + (o.qualityLimitationReason || '-') + ', ' + (o.frameWidth || '?') + 'x' + (o.frameHeight || '?') + ', kodare ' + (o.encoderImplementation || '?') : '';
+    return ' | mottagaren: ' + m.n + ' bilder, ' + m.luckor + ' glapp > 100 ms (längsta ' + Math.round(m.max) + ' ms), WebRTC-frysningar ' + (nu.f - f.f) + ' (' + (nu.fs - f.fs).toFixed(2) + ' s), tappade ' + (nu.d - f.d) + sand;
   };
   setInterval(() => logg('upplösning ' + b.videoWidth + 'x' + b.videoHeight), 30000);
   const strom = new MediaStream([cvSpar, ...rec.stream.getAudioTracks()]);

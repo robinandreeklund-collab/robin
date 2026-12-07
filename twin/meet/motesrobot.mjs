@@ -220,7 +220,7 @@ async function levSteg() {
   if (tur || levPagar || levFel > 5) return;
   const ahead = await kor('__tvilling.ahead()').catch(() => 1);
   if (ahead >= 0.7) return;
-  const q = `sid=${LSID}&state=${encodeURIComponent(JSON.stringify({ c: levState }))}&skw=600&skh=600`;
+  const q = `sid=${LSID}&state=${encodeURIComponent(JSON.stringify({ c: levState }))}&skw=720&skh=720`;
   levPagar = (async () => {
     if (Date.now() - levBild > 2000) {  // hans blick och min följer ansiktet han ser
       levBild = Date.now();
@@ -267,7 +267,7 @@ async function svara(text, sprak = null) {
   let res;
   try { res = await fetch(`${SERVER}/api/rt`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: avbrytCtl.signal,
-    body: JSON.stringify({ text, vem: VEM, ...(levIgang ? { lsid: LSID } : { frame }), kanal: 'meet', skarm: { w: 600, h: 600 }, ...(bild ? { bild } : {}), ...(sprak ? { sprak } : {}) }),
+    body: JSON.stringify({ text, vem: VEM, ...(levIgang ? { lsid: LSID } : { frame }), kanal: 'meet', skarm: { w: 720, h: 720 }, ...(bild ? { bild } : {}), ...(sprak ? { sprak } : {}) }),
   }); } catch (e) { if (avbruten) return; throw e; }
   const las = res.body.getReader(), dek = new TextDecoder();
   let buf = '', forsta = null, svar = '', resume = 0, tider = {};

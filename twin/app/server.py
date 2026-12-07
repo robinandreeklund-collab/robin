@@ -596,6 +596,8 @@ def jpeg_for(screen, ip: str | None = None) -> dict:
     annars byter bilden storlek mitt i strömmen."""
     try:
         w, h = float(screen["w"]), float(screen["h"])
+        if w == h == 720:  # mötesroboten: ansiktet visas i 720 px i mötets kamera, och motorn ritar den storleken direkt
+            return {"w": "720", "q": "85"}
         if min(w, h) < 700:
             return {"w": "600", "q": "82"}
     except (TypeError, KeyError, ValueError):
