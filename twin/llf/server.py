@@ -86,7 +86,8 @@ class Station:
         self.ll_tider = []          # mottagningstider för fps
         self.ll_subjekt = ""
         self.ll_csv = None
-        self.overforingar = 0       # pågående TCP-överföringar
+        self.hamtar = 0             # tagningar vars filer hämtas just nu (ny inspelning spärras då)
+        self.hamt_lock = threading.Lock()  # en överföring i taget
         self.osc_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         aterbruk(self.osc_sock)
         self.osc_sock.bind(("0.0.0.0", a.osc_lyssna))
@@ -207,6 +208,8 @@ class Station:
         with self.lock:
             if self.aktiv:
                 raise RuntimeError("en tagning pågår redan")
+            if self.hamtar:
+                raise RuntimeError("vänta: telefonen skickar fortfarande filerna från förra tagningen")
             st = self.status.setdefault(ins_id, {})
             take = st.get("tagningar", 0) + 1
             slate = sakert_namn(ins_id)
@@ -281,9 +284,12 @@ class Station:
             self.senaste = {"text": f"{akt['slate']} #{akt['take']}: stoppad, men telefonen gav inga filsökvägar.", "fel": True}
         else:
             self.senaste = {"text": f"{akt['slate']} #{akt['take']}: hämtar {len(filer)} fil(er) från telefonen …"}
+            with self.lock:
+                self.hamtar += 1
             threading.Thread(target=self.hamta_filer, args=(akt, filer), daemon=True).start()
+        lyckad = bek is not None or bool(akt.get("rtsp_video"))
         with self.lock:
-            if not avbruten:
+            if not avbruten and lyckad:
                 st = self.status.setdefault(akt["instruktion"]["id"], {})
                 st["tagningar"] = akt["take"]
                 st["klar"] = True
@@ -312,10 +318,43 @@ class Station:
             "rtsp_url": self.a.rtsp or None,
             "rtsp_video": akt.get("rtsp_video"),
         }
+        for x in akt["mapp"].glob("*.del"):  # rest av en avbruten överföring som nu hämtats om
+            if (akt["mapp"] / x.stem).exists():
+                x.unlink()
         (akt["mapp"] / "info.json").write_text(json.dumps(info, indent=2, ensure_ascii=False), "utf-8")
 
     # ---------- /Transport: telefonen skickar filen över TCP ----------
     def hamta_filer(self, akt, filer):
+        try:
+            with self.hamt_lock:
+                self._hamta_filer(akt, filer)
+        finally:
+            with self.lock:
+                self.hamtar = max(0, self.hamtar - 1)
+
+    def hamta_saknade(self):
+        """Ber telefonen skicka om filer som inte kom fram (t.ex. om överföringen bröts)."""
+        jobb = []
+        for info in sorted(self.mapp.glob("*/info.json")):
+            d = json.loads(info.read_text("utf-8"))
+            fatt = {m["fran"] for m in d.get("mottagna_filer", [])}
+            saknas = [f for f in d.get("filer_pa_telefonen", []) if f not in fatt]
+            if saknas:
+                akt = {"instruktion": d["instruktion"], "slate": d["slate"], "take": d["take"], "mapp": info.parent,
+                       "start_skickad": d["start_skickad"], "start_bekraftad": d.get("start_bekraftad"),
+                       "markeringar": d.get("markeringar", []), "stopp_skickad": d.get("stopp_skickad"),
+                       "stopp_bekraftad": d.get("stopp_bekraftad"), "avbruten": d.get("avbruten", False),
+                       "manuell": d.get("manuell", False), "rtsp_video": d.get("rtsp_video"),
+                       "tidigare_mottagna": d.get("mottagna_filer", [])}
+                jobb.append((akt, saknas))
+        for akt, saknas in jobb:
+            with self.lock:
+                self.hamtar += 1
+            self.log(f"hämtar om {len(saknas)} fil(er) för {akt['mapp'].name}")
+            threading.Thread(target=self.hamta_filer, args=(akt, saknas), daemon=True).start()
+        return len(jobb)
+
+    def _hamta_filer(self, akt, filer):
         mig = lan_ip_mot(self.telefon_ip)
         mottagna = []
         for sokvag in filer:
@@ -335,7 +374,9 @@ class Station:
             mottagna.append({"fil": mal.name, "bytes": resultat["bytes"], "fran": sokvag})
         with self.lock:
             self.vantande = None
-        self.skriv_info(akt, filer, mottagna)
+        tidigare = akt.get("tidigare_mottagna", [])
+        alla = json.loads((akt["mapp"] / "info.json").read_text("utf-8")).get("filer_pa_telefonen", filer) if tidigare else filer
+        self.skriv_info(akt, alla, tidigare + mottagna)
         ok = len(mottagna) == len(filer)
         mb = sum(m["bytes"] for m in mottagna) / 1e6
         self.senaste = {"text": f"{akt['slate']} #{akt['take']}: {len(mottagna)}/{len(filer)} filer sparade "
@@ -422,7 +463,7 @@ class Station:
                 "mapp": str(self.mapp),
                 "aktiv": None if not self.aktiv else {"slate": self.aktiv["slate"], "take": self.aktiv["take"]},
                 "senaste": self.senaste, "logg": self.logg[-20:], "manuell": self.manuell(),
-                "rtsp": self.a.rtsp or None,
+                "rtsp": self.a.rtsp or None, "hamtar": self.hamtar,
             }
 
 
@@ -489,6 +530,8 @@ def gor_handler(st: Station):
                 if self.path == "/api/markera":
                     st.markera(body.get("handelse", ""))
                     return self.svara(200, {"ok": True})
+                if self.path == "/api/hamta_saknade":
+                    return self.svara(200, {"tagningar": st.hamta_saknade()})
                 if self.path == "/api/hoppa":
                     st.hoppa(body["id"])
                     return self.svara(200, {"ok": True})

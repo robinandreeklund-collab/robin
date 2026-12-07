@@ -87,6 +87,7 @@
       <button id="b-omgor">↺ Gör om</button>
       <button id="b-nasta">Nästa →</button>
       <button id="b-hoppa">Hoppa över</button>
+      <button id="b-saknade">Hämta saknade filer</button>
       <span class="hint">Mellanslag: spela in / stoppa · → nästa · R gör om · S hoppa över</span>
     </div>
   </main>
@@ -137,15 +138,17 @@ function visa() {
 
 function knappar() {
   const r = fas === "redo";
-  $("b-start").disabled = !r;
+  $("b-start").disabled = !r || (S && S.hamtar > 0);
+  $("b-omgor").disabled = !r || (S && S.hamtar > 0);
   $("b-stopp").disabled = !(fas === "spelar" || fas === "nedrakning");
-  $("b-omgor").disabled = !r; $("b-nasta").disabled = !r; $("b-hoppa").disabled = !r;
+  $("b-nasta").disabled = !r; $("b-hoppa").disabled = !r;
 }
 
 function status(text, kl = "") { $("status").textContent = text; $("status").className = "status " + kl; }
 
 async function start() {
   if (fas !== "redo") return;
+  if (S.hamtar > 0) { status("Vänta – telefonen skickar fortfarande filerna från förra tagningen.", "var"); return; }
   const ins = S.instruktioner[val];
   try {
     const r = await api("/api/start", { id: ins.id });
@@ -217,7 +220,9 @@ async function hamta() {
   $("t-ll").textContent = ll.fps > 0 ? `Live Link: ${ll.subjekt} · ${ll.fps.toFixed(0)} bilder/s` : "Live Link: inget (bara i ARKit-läget)";
   $("t-mapp").textContent = (S.rtsp ? "RTSP-inspelning · " : S.manuell ? "Manuellt läge · " : "") + "Sparas i " + S.mapp;
   $("logg").textContent = S.logg.slice(-8).join("\n");
-  if (S.senaste && fas === "redo") {
+  knappar();
+  if (S.hamtar > 0 && fas === "redo") status("Hämtar filerna från telefonen … vänta med nästa tagning.", "var");
+  else if (S.senaste && fas === "redo") {
     const s = S.senaste;
     const kl = s.fel ? "fel" : s.klar ? "ok" : "var";
     status(s.text, kl);
@@ -229,6 +234,10 @@ $("b-stopp").onclick = () => stopp();
 $("b-omgor").onclick = () => start();
 $("b-nasta").onclick = nasta;
 $("b-hoppa").onclick = hoppa;
+$("b-saknade").onclick = async () => {
+  try { const r = await api("/api/hamta_saknade", {}); status(r.tagningar ? `Hämtar om filer för ${r.tagningar} tagning(ar) …` : "Inga filer saknas.", r.tagningar ? "var" : "ok"); }
+  catch (e) { status(e.message, "fel"); }
+};
 $("ip-spara").onclick = async () => {
   try { await api("/api/telefon", { ip: $("ip").value.trim() }); status("Telefonens IP sparad, skickar ping …", "var"); } catch (e) { status(e.message, "fel"); }
 };
