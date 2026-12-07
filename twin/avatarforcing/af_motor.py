@@ -130,6 +130,17 @@ SKARV = int(os.environ.get("AF_SKARV", "5"))              # bilder som ett hopp 
 DARR = [4, 13, 15, 16]
 DARR_TAU = float(os.environ.get("AF_DARR_TAU", "2.5"))
 REPRIS_IN, REPRIS_UT = 4, 8  # bilder: in i Robins riktiga rörelse (skratt) och tillbaka till modellens
+# Riktiga nickar (Robin 2026-12-07: "våran modell gör ju ingen nick, utan är mer som någon tic"): när tvillingen
+# lyssnar spelas Robins riktiga lyssnarrörelse (nick_data.py: stycken om 2-5 s ur lyssna_nicka-tagningarna, med nickar,
+# småleenden och munnen som den var) varvat med korta stunder av modellens egen rörelse. 0 = av.
+LYSSNA_NICK = os.environ.get("AF_LYSSNA_NICK", "0") == "1"
+LYSS_IN, LYSS_UT = 8, 10        # bilder: in i och ut ur ett stycke (längre än skrattets: huvudet ska inte rycka)
+LYSS_PAUS = (5, 25)             # bilder med modellens rörelse mellan styckena
+# Telefonen filmade nära: hans vinklar blev större i modellen (nick 1,2 mot 0,82, vridning 1,6 mot 0,79, mätt med
+# samma MediaPipe). Huvudets vinklar i styckena dras därför mot vilovinkeln, som LUGN gör med modellens egna.
+# Storlek och läge under styckena: han lutade sig ibland mot telefonen (ansiktet växte); stabiliseras helt som skrattet.
+LYSS_STABIL = os.environ.get("AF_LYSS_STABIL", "1") == "1"
+LYSS_LUGN = float(os.environ.get("AF_LYSS_LUGN", "0.4"))  # 0,4: nick 0,91 mot 0,82, omfång 8,9° mot 8,0°
 REPRIS_STABIL = float(os.environ.get("AF_REPRIS_STABIL", "1.0"))  # stabilisering av storlek/läge under skrattet
 GEST_TAK = 3.2          # största ändring, i riktningarnas spridningar (en blick 18° åt sidan är ca 2,8)
 
@@ -342,6 +353,12 @@ class Motor:
             _rp = np.load(PRIV / "skratt" / "skratt.npz")
             self.repriser = {k: torch.from_numpy(_rp[k].astype(np.float32)).cuda() for k in _rp.files}
             print("repriser:", {k: len(v) for k, v in self.repriser.items()}, flush=True)
+        self.lyssnar = []
+        if (PRIV / "nick" / "nick.npz").exists():
+            _ln = np.load(PRIV / "nick" / "nick.npz")
+            self.lyssnar = [torch.from_numpy(_ln[k].astype(np.float32)).cuda() for k in sorted(_ln.files)]
+            print(f"lyssnarstycken: {len(self.lyssnar)} ({sum(len(x) for x in self.lyssnar) / FPS:.0f} s)"
+                  f"{'' if LYSSNA_NICK else ', av (AF_LYSSNA_NICK)'}", flush=True)
         self._sluten = 0  # hur många bilder i rad ögonen har varit slutna (blinkspärren)
         rf = PRIV / f"riktningar_{hashlib.md5(open(bild, 'rb').read()).hexdigest()[:10]}.npz"
         self.rk = dict(np.load(rf)) if rf.exists() else None  # riktningar.py: alfa -> huvudets vinklar och miner
@@ -656,8 +673,16 @@ class Motor:
             if "lapp" in self.rk_i:
                 lp = self._mat(alfa + self._alfa_mal(mal), "lapp")
                 mal[:, STYR.index("lapp")] += tyst * np.minimum(0.0, LAPP_STANGD - lp)
+        lf = getattr(self, "_lugn_fri", None)
         if fri is not None:  # Robins riktiga rörelse (ett skratt): kisande ögon, huvudet bakåt och munnen mellan
-            mal *= (1.0 - fri.astype(np.float32))[:, None]  # "ha"-stötarna ska vara som i videon, inte rättas
+            hall = np.repeat((1.0 - fri.astype(np.float32))[:, None], len(STYR), 1)  # "ha"-stötarna som i videon
+            if lf is not None and KONTAKT > 0:  # lyssnandet: han tittade ibland på skärmen, tvillingen ska se på en
+                for n in ("blick_h", "blick_v"):
+                    hall[:, STYR.index(n)] = 1.0
+            mal *= hall
+        if lf is not None and LYSS_LUGN < 1:  # riktiga nickar: hans vinklar lite mindre (se LYSS_LUGN)
+            for n in ("pitch", "yaw", "roll"):
+                mal[:, STYR.index(n)] += lf * -(1 - LYSS_LUGN) * (self._mat(alfa, n) - self.rk["p50"][self.rk_i[n]])
         if not mal.any():
             return lat10
         d = torch.from_numpy(self._alfa_mal(mal).astype(np.float32)).cuda() @ Q.T   # (10, 512)
@@ -807,13 +832,16 @@ class Motor:
         return ((ut.clamp(-1, 1) + 1) * 127.5).round().byte().flip(1).permute(0, 2, 3, 1).contiguous()
 
     def decode(self, lat10: torch.Tensor, gest: np.ndarray | None = None, tyst: np.ndarray | None = None,
-               filt: dict | None = None, ut: int | None = None, fri: np.ndarray | None = None) -> list[np.ndarray]:
+               filt: dict | None = None, ut: int | None = None, fri: np.ndarray | None = None,
+               stab_fri: np.ndarray | None | bool = True, lugn_fri: np.ndarray | None = None) -> list[np.ndarray]:
         """10 latenter -> 10 helbilder (BGR, v4-bildens storlek), stabiliserade (se stabil_fit). filt: darrfiltrets
         tillstånd för en ström (efter justera: dess vinkelkorrigering per bild lade själv till darr, 0,08 -> 0,10).
         fri: 0..1 per bild, hur mycket av bilden som är Robins riktiga rörelse (repris) och lämnas orörd."""
         _t = _tid(None)
+        self._lugn_fri = lugn_fri
         lat10 = self.justera(lat10, gest, tyst, fri)
-        self._stab_fri = fri  # stabil_M: skrattets huvudrörelse stabiliseras helt (se REPRIS_STABIL)
+        self._lugn_fri = None
+        self._stab_fri = fri if stab_fri is True else stab_fri  # stabil_M: skrattets huvudrörelse stabiliseras helt (se REPRIS_STABIL)
         if filt is not None:
             lat10, filt["st"] = self.darr(lat10, filt.get("st"))
         _tid(_t, "avk:justera+darr")
@@ -1044,6 +1072,10 @@ class Session:
         self.last_lat = self.x[:, -1]
         self.gester: list[tuple[int, np.ndarray]] = []  # (startbild, kurvor) i måtten
         self.repris: list[tuple[int, torch.Tensor]] = []  # (startbild, Robins riktiga rörelse bild för bild)
+        self.lyss: list[tuple[int, torch.Tensor]] = []    # (startbild, Robins riktiga lyssnarrörelse), LYSSNA_NICK
+        self._lyss_slut, self._lyss_nasta, self._lyss_senast = -10 ** 6, None, -1
+        self._lyss_rng = np.random.default_rng(c)
+        self._fri_l = None
         # Levande session (hela samtalet i en ström): "lyssna" eller "tal" styr vilket ljud som driver rörelsen.
         # Båda ljuden ligger på samma tidslinje (bild k = k/25 s), så bytet sker utan klippbyte och utan frysning.
         self.lage: str | None = None
@@ -1156,6 +1188,45 @@ class Session:
                     v[0, j] = v[0, j] * (1 - w) + r[i].to(v.dtype) * w
                     self._fri[j] = max(self._fri[j], w)
         self.repris = [(s0, r) for s0, r in self.repris if s0 + len(r) > k0 + v.shape[1]]
+        return v.to(vis.dtype)
+
+    def _lyssnarrorelse(self, vis: torch.Tensor, k0: int, lyssna: bool) -> torch.Tensor:
+        """LYSSNA_NICK: Robins riktiga lyssnarrörelse i stycken, med LYSS_PAUS bilder av modellens rörelse emellan.
+        När talet börjar tonas ett pågående stycke ut över LYSS_UT bilder. self._fri_l: hur mycket av varje bild
+        som är Robins (justera rättar den inte: munnen och blicken är hans)."""
+        self._fri_l = None
+        m = self.m
+        if not (LYSSNA_NICK and m.lyssnar):
+            return vis
+        n_b = vis.shape[1]
+        if lyssna:
+            if self._lyss_slut <= k0 + n_b:
+                if self._lyss_nasta is None:
+                    self._lyss_nasta = max(k0, self._lyss_slut) + int(self._lyss_rng.integers(LYSS_PAUS[0], LYSS_PAUS[1] + 1))
+                if self._lyss_nasta < k0 + n_b:
+                    val = [i for i in range(len(m.lyssnar)) if i != self._lyss_senast] or [0]
+                    i = int(self._lyss_rng.choice(val))
+                    self.lyss.append((self._lyss_nasta, m.lyssnar[i]))
+                    self._lyss_slut, self._lyss_nasta, self._lyss_senast = self._lyss_nasta + len(m.lyssnar[i]), None, i
+        else:
+            self.lyss = [(s0, r[:max(1, min(len(r), k0 - s0 + LYSS_UT))]) for s0, r in self.lyss if k0 - s0 < len(r)]
+            self._lyss_slut = min(self._lyss_slut, k0 + LYSS_UT)
+            self._lyss_nasta = None
+        if not self.lyss:
+            return vis
+        v = vis.float().clone()
+        fri = np.zeros(n_b, np.float32)
+        for s0, r in self.lyss:
+            n = len(r)
+            for j in range(n_b):
+                i = k0 + j - s0
+                if 0 <= i < n:
+                    w = min(1.0, (i + 1) / LYSS_IN, (n - i) / LYSS_UT)
+                    w = 0.5 - 0.5 * math.cos(math.pi * w)
+                    v[0, j] = v[0, j] * (1 - w) + r[i].to(v.dtype) * w
+                    fri[j] = max(fri[j], w)
+        self.lyss = [(s0, r) for s0, r in self.lyss if s0 + len(r) > k0 + n_b]
+        self._fri_l = fri
         return v.to(vis.dtype)
 
     def repris_kvar(self) -> int:
@@ -1295,12 +1366,15 @@ class Session:
                     w = torch.tensor([min(1.0, 0.5 - 0.5 * math.cos(math.pi * (self.k + j + 1) / GLID))
                                       for j in range(BLOCK)], device="cuda")[None, :, None]
                     vis = idle_fort * (1 - w) + vis.float() * w
+                vis = self._lyssnarrorelse(vis, self.k, lyssna)
                 if not lyssna:
                     vis = self._repris(vis, self.k)
                 vis = self._skarv(vis)
                 _t = _tid(_t, "drift+skarv")
+                fri_s = None if lyssna else getattr(self, "_fri", None)  # skrattet: stabiliseras helt (REPRIS_STABIL)
+                fri = fri_s if self._fri_l is None else (self._fri_l if fri_s is None else np.maximum(fri_s, self._fri_l))
                 frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt,
-                                  ut=getattr(self, "ut_w", None), fri=None if lyssna else getattr(self, "_fri", None))
+                                  ut=getattr(self, "ut_w", None), fri=fri, stab_fri=fri if LYSS_STABIL else fri_s, lugn_fri=self._fri_l)
                 _tid(_t, "avkoda", slut=True)
             take = BLOCK if (not final or hel) else min(BLOCK, n_tot - self.k)
             out += frames[:take]

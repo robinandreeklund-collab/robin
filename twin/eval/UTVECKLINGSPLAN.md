@@ -252,3 +252,29 @@ Tystnad efter användaren → första ljud+bild skickat: median **0,50 s**, p90 
 
 Prioritet utifrån siffrorna: munnen (del 3) och ansiktets väntan (del 2) har störst gap mot målen. Engelska
 (1,46 s, hjärnan 1,1 s) är ett eget latensfynd: varför är första token tre gånger långsammare på engelska?
+
+## Riktiga nickar när tvillingen lyssnar (Robin 2026-12-07, efter del 4-videon)
+"Våran modell gör ju ingen nick, utan är mer som någon tic. Kollar du på min riktiga bild är det en riktig nick."
+- **Mätt:** telefonens HeadPitch i lyssna_nicka-tagningarna. Hans nickar är 2,7° i median (p90 5–6°), går snabbt ner
+  (0,2–0,3 s) och långsammare upp (0,4–0,5 s), ofta 1–2 i följd med 1–4 s mellanrum. Tvillingen rör huvudet en
+  fjärdedel så mycket när den lyssnar (pitch sd 0,44 mot 1,81, MediaPipe på båda), eftersom LUGN 0,35 dämpar
+  modellens vinklar. nick_liten är dessutom en symmetrisk dipp på 0,6 s.
+- **Åtgärd (AF_LYSSNA_NICK=1, av som standard):**
+  - `nick_data.py` kodar varv 2-tagningarna (lyssna_nicka_1_02 och 2_02) med rörelsekodaren, på samma sätt som
+    llf_trana.data_hel.
+  - Tagningarna skärs i stycken om 2–5 s där huvudet är stilla. Bara stycken där han inte pratar och tittar in i
+    kameran används (ARKit-blicken), vilket ger 8 stycken, 25 s.
+  - Motorn spelar dem som repriser medan tvillingen lyssnar, med 0,2–1 s av modellens egen rörelse emellan. Mun och
+    ögon kommer från honom; ögonkontakten hålls (KONTAKT); storlek och läge stabiliseras helt (LYSS_STABIL); huvudets
+    vinklar dras mot vilovinkeln med LYSS_LUGN 0,4, eftersom telefonen filmade nära.
+  - När tvillingen börjar prata tonas ett pågående stycke ut över 10 bilder.
+- **Efter (diag_mun.py vila Q, 20 s):**
+
+  | | pitch sd | omfång | nick sd | blink/min | mun medel |
+  |---|---|---|---|---|---|
+  | nu | 0,44 | 2,2° | 0,21 | 6 | 0,006 |
+  | riktiga nickar | 1,47 | 9,2° | 0,88 | 34 | 0,020 |
+  | riktiga Robin | 1,81 | 8,0° | 0,82 | 60 | 0,031 |
+- **Video:** `twin/private/demo/nick_fore_efter.mp4`. Väntar på Robins omdöme innan den slås på.
+- **Kvar:** nick_liten och nicka (gesterna i tal) har fortfarande sinusform. De kan få hans riktiga nickform på samma
+  sätt.
