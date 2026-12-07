@@ -78,7 +78,7 @@ CTX_F = int(os.environ.get("AF_CTX_F", "38"))              # bildrutor bakåt i 
 LA_F = int(os.environ.get("AF_LA_F", "5"))                # bildrutor framåt (framförhållning)
 # Utvecklingsplanen del 2: första talblocket ritas när det finns ljud till BLOCK - AV_SKIFT + FORSTA_LA bilder; det som
 # saknas av framförhållningen fylls med tystnad (bara första blocket). Standard = som förut (0,68 s ljud).
-FORSTA_LA = int(os.environ.get("AF_FORSTA_LA", str(LA_F + 2 + 2)))
+FORSTA_LA = int(os.environ.get("AF_FORSTA_LA", "3"))  # 3: 0,44 s ljud i st f 0,68; synken i början oförändrad, läppslut som förut (2 tappade läppsluten), del 2 2026-12-07
 TOMGANG = 600
 TOMGANG_DAMP = 0.55      # tomgångens rörelse mot neutralläget (latent 0 = v4-bilden)
 GLID = 10                # bilder som glider från tomgången in i talet

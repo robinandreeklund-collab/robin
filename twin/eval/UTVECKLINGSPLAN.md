@@ -63,6 +63,21 @@ Idén kommer från LiveTalking och Linly.
 - **Mått:** `ljud_fore_forsta_bild_s` (mål ≤ 0,25 s), rt `kort.forsta_hörbara_s`, luckor efter korta reaktioner (mål 0),
   `mun_mot_riktig_r` får inte sjunka.
 
+### Logg del 2 (2026-12-07)
+`AF_FORSTA_LA`: första talblocket kräver bara 3 bilders framförhållning, och resten fylls med tystnad. Bara
+första blocket påverkas. Mätt med `diag_mun.py` och bitar om 0,08 s:
+
+| krav | ljud före första talbild | synk första 2 s (minne / en) | läppslut mbp |
+|---|---|---|---|
+| idag (9) | 0,72 s | 0,59 / 0,70 | 0,86 |
+| **3 (vald)** | **0,48 s** | 0,61 / 0,71 | 0,86 |
+| 2 | 0,40 s | 0,52 / 0,73 | 0,57 |
+| 0 | 0,32 s | 0,43 / – | – |
+
+Kvar i appen (huvudsessionen): reaktionernas utfyllnad `KVITTO_LA` 0,28 s bygger på det gamla kravet. Nu räcker
+det med 0,44 s ljud för första blocket och 0,4·N + 0,12 s för N block (fönstret når k+BLOCK+LA_F−AV_SKIFT). Det
+gör pausen efter korta reaktioner kortare.
+
 ## Del 3. Munrörelsen i strömningen (wav2vec per fras)
 Idén kommer från AvatarVoice.
 - **Problem:** tvillingens mun öppnar sig ~40 % mindre än Robins under tal (baslinjen), och rytmen är ojämnare än
