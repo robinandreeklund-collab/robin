@@ -23,6 +23,9 @@ const filer = lista.slice(fran - 1, till);
 const rader = readFileSync(flagga('fragor', join(HERE, 'fragor.txt')), 'utf8').split(/\r?\n/).filter((r) => r.trim() && !r.trim().startsWith('#'))
   .map((r) => /^(?:sv|en|de)\|(?:(visa|forskjut|avbryt)=([\w.]+)\|)?/.exec(r.trim()) || []).slice(fran - 1, till);
 const VISA = rader.map((m) => (m[1] === 'visa' ? m[2] : null)), AVB = rader.map((m) => (m[1] === 'avbryt' ? Number(m[2]) : 0));
+// forskjut=ms (fragor_lappsynk.txt): robotens försprång för ljudet sätts före frågan (styrporten), och tidsavsnitten
+// sparas som motet_ser_segment.json så att twin/app/lappsynk.py mäter synken per försprång
+const FSK = rader.map((m) => (m[1] === 'forskjut' ? Number(m[2]) : null));
 // --avbryt N: på fråga N (räknat från 1) avbryter "Sam" 3 s in i svaret (avbryt.wav i meet_fragor) och provet mäter
 // hur snabbt tvillingen tystnar
 const AVBRYT = Number(flagga('avbryt', '0'));
@@ -60,7 +63,7 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
   ritaSam(); setInterval(ritaSam, 400);
   const samStrom = sc.captureStream(5); samStrom.getVideoTracks().forEach((t) => syster.addTrack(t, samStrom));
   robot.ontrack = (e) => { if (e.track.kind === 'video') samv.srcObject = new MediaStream([e.track]); };
-  const VISA = ${JSON.stringify(VISA)}, AVB = ${JSON.stringify(AVB)};
+  const VISA = ${JSON.stringify(VISA)}, AVB = ${JSON.stringify(AVB)}, FSK = ${JSON.stringify(FSK)}, segment = [];
   const o = await syster.createOffer(); await syster.setLocalDescription(o); await robot.setRemoteDescription(o);
   const s = await robot.createAnswer(); await robot.setLocalDescription(s); await syster.setRemoteDescription(s);
   await new Promise((r) => setTimeout(r, 2500));
@@ -114,12 +117,14 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
   setInterval(() => logg('upplösning ' + b.videoWidth + 'x' + b.videoHeight), 30000);
   const strom = new MediaStream([cvSpar, ...rec.stream.getAudioTracks()]);
   const mr = new MediaRecorder(strom, { mimeType: 'video/webm;codecs=vp9,opus', videoBitsPerSecond: 6e6 }), bitar = [];
-  mr.ondataavailable = (e) => bitar.push(e.data); mr.start(1000);
+  mr.ondataavailable = (e) => bitar.push(e.data); mr.start(1000); const recStart = performance.now();
   await new Promise((r) => setTimeout(r, 8000));  // roboten ska hinna börja lyssna
   await rtcStat();  // nollställ
   const t00 = performance.now();
   for (let i = 0; i < ${filer.length}; i++) {
     if (VISA[i] && scen !== VISA[i]) { scen = VISA[i]; ritaSam(); await new Promise((r) => setTimeout(r, 1500)); }
+    if (FSK[i] !== null) logg('försprång ' + await fetch('http://127.0.0.1:8786/forskjut', { method: 'POST', body: String(FSK[i]) }).then((r) => r.text()).catch((e) => 'fel ' + e) + ' ms');
+    const segStart = (performance.now() - recStart) / 1000;
     const ab = await ac.decodeAudioData(await (await fetch('/fraga' + i + '.wav')).arrayBuffer());
     const k = ac.createBufferSource(); k.buffer = ab; k.connect(mic); if (!${REN}) k.connect(rec); k.start();
     // frågans slut = sista ljudet i filen (rösten lägger tystnad efter), och svarets början mäts på 20 ms när
@@ -155,11 +160,13 @@ const logg = (t) => { st.textContent += t + '\\n'; fetch('/logg', { method: 'POS
       if (!borjade && t > 4 * 25) break;
       await new Promise((r) => setTimeout(r, 250));
     }
+    segment.push({ fraga: i + 1, forskjut: FSK[i], start_s: segStart, slut_s: (performance.now() - recStart) / 1000 });
     logg('fråga ' + (i + 1) + ': ' + (borjade ? 'svaret började ' + ((borjade - slutFraga) / 1000).toFixed(2) + ' s efter frågan, klart vid ' + ((performance.now() - t00) / 1000).toFixed(0) + ' s' : 'INGET SVAR') + await rtcStat());
     if (scen && VISA[i + 1] !== scen) { scen = null; ritaSam(); }
     await new Promise((r) => setTimeout(r, AVB[i + 1] ? 0 : 800));
   }
   mr.stop(); await new Promise((r) => (mr.onstop = r));
+  if (FSK.some((f) => f !== null)) await fetch('/segment', { method: 'POST', body: JSON.stringify(segment) });
   await fetch('/upp', { method: 'POST', body: new Blob(bitar) });
 })();
 </script>`;
@@ -173,6 +180,10 @@ createServer((req, res) => {
   if (req.url === '/avbryt.wav') { res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(readFileSync(AVBRYT_FIL)); }
   if (req.url === '/logg' && req.method === 'POST') {
     const d = []; req.on('data', (c) => d.push(c)); req.on('end', () => { console.log('  sidan | ' + Buffer.concat(d).toString()); res.end('ok'); });
+    return;
+  }
+  if (req.url === '/segment' && req.method === 'POST') {
+    const d = []; req.on('data', (c) => d.push(c)); req.on('end', () => { writeFileSync(join(UT, 'motet_ser_segment.json'), Buffer.concat(d)); res.end('ok'); });
     return;
   }
   if (req.url === '/upp' && req.method === 'POST') {

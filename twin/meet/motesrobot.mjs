@@ -359,7 +359,7 @@ const STYR = Number(flagga('styr', '8785'));
 createServer((req, res) => {
   if (req.method === 'POST' && req.url === '/forskjut') {  // läppsynk medan mötet pågår: ms som bilden ligger efter ljudet
     const d = []; req.on('data', (c) => d.push(c));
-    req.on('end', async () => { const ms = await kor(`__tvilling.forskjut(${Number(Buffer.concat(d).toString()) || 0})`); logg(`bilden ${ms} ms efter ljudet`); res.end(String(ms)); });
+    req.on('end', async () => { const ms = await kor(`__tvilling.forskjut(${Number(Buffer.concat(d).toString()) || 0})`); logg(`bilden ${ms} ms efter ljudet`); res.writeHead(200, { 'Access-Control-Allow-Origin': '*' }); res.end(String(ms)); });
     return;
   }
   // GET /tur: har tvillingen ordet (svarar eller spelar fortfarande upp)? Intervjuaren väntar på det i stället för att
