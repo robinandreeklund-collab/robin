@@ -55,3 +55,9 @@ och sidan spelar in det hon skulle se och höra (webm i %TEMP%). 2026-12-03: fr�
 1,3 s, bild och röst kom fram.
 
 Riktigt Meet 2026-12-03: gästanslutningen fungerar (Meet visar numera "Continue as guest" före namnfältet), värden släppte in, ansiktet syntes och Meet visade talarikonen när han svarade på en fråga via styrporten. Riktig röst: Meet 2026 spelar upp mötesljudet med Web Audio, inte via WebRTC-spåren (de mätte nivå 0 medan någon pratade). sida.js tappar därför av allt som kopplas till sidans högtalare. Med det hörde han "Hejsan." och svarade efter 1,4 s.
+
+Riktigt Meet 2026-12-07 (repetition efter nattens latensarbete, `fragor_snabb.txt`, sex frågor): svaret hördes hos
+intervjuaren 0,70–1,09 s efter frågans slut (median 1,04 s; det lokala testmötet 0,72 s, skillnaden är Meets ljudväg åt
+båda håll). Tvillingens sida: 0 sena bilder, längsta bildavstånd 56 ms. I inspelningen: 14 korta upprepade bilder
+(0,12–0,16 s) på 245 s, 13 av dem i skarven mellan svar och lyssnande och en mitt i ett svar. Glappen i testmötet
+(1–21 per svar) var alltså testriggens egna.
