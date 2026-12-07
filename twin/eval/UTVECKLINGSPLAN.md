@@ -128,6 +128,24 @@ Idén kommer från AvatarVoice.
 - **Mått:** ett nytt läge i baslinje.py, `vila`: 20 s tyst lyssnande, mät jawOpen-sd och medel (mål: som Robins
   `neutral_start`-tagning) och läppslut.
 
+### Logg del 4 (2026-12-07): förkastad, av som standard
+- Byggt på serversidan: `AF_VILA_BRUS` (dBFS, 0 = av). 5 s rosa brus kodas en gång i `Motor.__init__` och ersätter
+  `tyst12` i `villkor` när det inte finns något avatarljud. Mätt med `diag_mun.py vila`: 20 s lyssnande i tystnad, v5,
+  a_cfg 2,5, fast frö. Referensen är `riktig_vila.mp4` (lyssna_nicka_1_01, 2–22 s).
+
+  | | mun medel | mun sd | mun p95 | munfart | nick sd |
+  |---|---|---|---|---|---|
+  | W, nollor (nu) | 0,0062 | 0,0061 | 0,0173 | 0,0016 | 0,21 |
+  | X, −50 dBFS | 0,0066 | 0,0053 | 0,0175 | 0,0013 | 0,24 |
+  | Y, −40 dBFS | 0,0072 | 0,0064 | 0,0147 | 0,0015 | 0,31 |
+  | riktiga Robin | 0,031 | 0,045 | 0,13 | 0,006 | – |
+- **Slutsats:** spökmunnen som AvatarVoice hade finns inte här, eftersom `_tyst`-munstängningen redan håller munnen
+  stilla med nollor. Bruset ändrar ingenting som syns i mätfelet (en körning per variant), så det är av som standard.
+  Koden ligger kvar bakom variabeln.
+- **Det verkliga gapet är det motsatta:** riktiga Robin rör munnen fem gånger mer när han lyssnar (småleenden,
+  läpprörelser), medan tvillingen står nästan helt still. Det är ett eget arbete om lyssnaruttryck (stil eller STYR
+  under lyssning), inte ett brusproblem. Video: `twin/private/demo/del4_vila_fore_efter.mp4`.
+
 ## Del 5. Automatiskt avbrott i appen (full duplex)
 Idéerna kommer från OpenTalking och AvatarVoice.
 - **Idag:** appen är halvduplex. Mikrofonen är döv när tvillingen talar och avbrott sker bara med mellanslag.

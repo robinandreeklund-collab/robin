@@ -83,7 +83,54 @@ def rendera(am, m, pcm, hel_feat=False):
     return bilder
 
 
+def vila(am, m, sek=20):
+    """Del 4: bara lyssnande i tystnad (som appens närvaro utan att användaren pratar), sek sekunder."""
+    s = am.Session(m, 0)
+    s.ut_w = 720
+    tyst = b"\0" * bl.BIT * 2
+    bilder = []
+    for _ in range(int(sek / 0.4)):
+        s.lagg_ljud(tyst, "user")
+        bilder += s.step(False, lyssna=True)
+    return bilder
+
+
+def main_vila(varianter):
+    import af_motor as am
+    am.HERE = AF
+    import cv2
+    res = {}
+    lm = bl.landmarker()
+    for v in varianter:
+        am.VILA_BRUS = {"W": 0.0, "X": -50.0, "Y": -40.0}[v]
+        m = am.Motor(str(AF / "private" / "robin_v5.jpg"), a_cfg=2.5)
+        torch.manual_seed(25)
+        with torch.no_grad():
+            bilder = vila(am, m)
+        mp4 = UT / f"vila_{v}.mp4"
+        bl.skriv_video([cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes() for f in bilder], b"", mp4)
+        st = bl.spar(mp4, lm)
+        j = st["jaw"][~np.isnan(st["jaw"])]
+        res[v] = {"mun_medel": round(float(j.mean()), 4), "mun_sd": round(float(j.std()), 4),
+                  "mun_p95": round(float(np.percentile(j, 95)), 4), "mun_fart": round(float(np.abs(np.diff(j)).mean()), 4),
+                  "nick_sd": bl.matt(st)["nick_sd"], "blink_per_min": bl.matt(st)["blink_per_min"]}
+        print(v, res[v], flush=True)
+        del m
+        torch.cuda.empty_cache()
+    r = bl.spar(bl.UT / "riktig_vila.mp4", lm) if (bl.UT / "riktig_vila.mp4").exists() else None
+    if r is not None:
+        j = r["jaw"][~np.isnan(r["jaw"])]
+        print("riktig", {"mun_medel": round(float(j.mean()), 4), "mun_sd": round(float(j.std()), 4),
+              "mun_p95": round(float(np.percentile(j, 95)), 4), "mun_fart": round(float(np.abs(np.diff(j)).mean()), 4)})
+    (UT / "vila.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+
+
 def main():
+    if sys.argv[1:2] == ["vila"]:
+        torch.cuda.set_per_process_memory_fraction(5.5 / 32.6)
+        sys.stdout.reconfigure(encoding="utf-8")
+        UT.mkdir(parents=True, exist_ok=True)
+        return main_vila(sys.argv[2] if sys.argv[2:] else "WXY")
     sys.stdout.reconfigure(encoding="utf-8")
     namn = sys.argv[1] if sys.argv[1:] else "minne"
     varianter = sys.argv[2] if sys.argv[2:] else "ABCDEF"
