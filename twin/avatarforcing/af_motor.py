@@ -60,7 +60,10 @@ KOMPILERA = os.environ.get("AF_KOMPILERA", "1") == "1"
 # Eleven (destill.py): 2 steg i en variant i stället för 8 steg i tre. "1" = private/destill/elev_k2.pt, eller en
 # sökväg; "0" = läraren. Mätt 2026-12-06 (mat.py, mat_gpu alla3): identitet 0,64 = 0,64, skärpa 41 % (39), darr 99 %
 # (110), synk 0,36 (0,37-0,45 mellan körningar); block 59-75 ms (79), hjärnan 27 tok/s (24) när alla tre räknar.
-ELEV = os.environ.get("AF_ELEV", "1")
+# 2026-12-07: läraren igen (AF_ELEV=0). Eleven kostade läppsynken: över tio mätklipp, parvis, synk r 0,256 mot lärarens
+# 0,307 i samma grafväg (+0,051 +-0,015, bättre i 7/10) och originalet 0,348; munnen rörde sig ~15 % mindre och höll
+# inte röstens takt (Robin: "stämmer inte med röstens takt"). Läraren kostar 14 ms brus per block i stället för 7.
+ELEV = os.environ.get("AF_ELEV", "0")
 # utstorlekar (px) som får en egen avkodningsgraf vid start, utöver AF_STORLEK: mobilen hämtar 600 px, mötesroboten 720
 UT_STORLEKAR = [int(v) for v in os.environ.get("AF_UT_STORLEKAR", "600,720").split(",") if v.strip()]
 
@@ -91,6 +94,11 @@ DRIFT_K = float(os.environ.get("AF_DRIFT_K", "0.6"))           # så mycket av d
 LUGN = float(os.environ.get("AF_LUGN", "0.35"))  # så mycket av huvudets egna rörelse som behålls (1 = som modellen; 0,45 gav 9,3° vridning mot Robins 8,1°, modellen själv 17,6°)
 KAK_STANGD = 0.02        # hakan (jawOpen) i tystnad
 LAPP_STANGD = 0.0        # läppöppningen (inre läppar / ansiktshöjd) i tystnad (sikta på stängd; 0,008 landade på 0,022)
+# wav2vec2:s förbehandling normaliserar ljudet (medel 0, varians 1) över det den får. Originalet ger den hela klippet;
+# vi gav den bara blockets fönster (2,2 s), så varje block fick sin egen förstärkning: en paus eller ett mjukt
+# meningsslut blåstes upp till "tal" (munnen halvöppen och i fel takt), och ett mjukt slut efter högt tal trycktes ner
+# (munnen stannade medan rösten fortsatte). Nu: normaliseringen räknas över de senaste NORM_S sekunderna (0 = som förut).
+NORM_S = float(os.environ.get("AF_NORM_S", "10"))
 TYST_NIVA = float(os.environ.get("AF_TYST_NIVA", "0.012"))       # ljudets RMS (-1..1) under det: tyst
 TYST_FORE, TYST_EFTER = 2, 2  # munnen öppnas 2 bilder före ljudet och stängs 2 bilder efter
 TYST_RAMP = 3            # ... och glider stängd/öppen över 3 bilder (inte på en bild)
@@ -392,9 +400,13 @@ class Motor:
     def _user_tensor(self, rgb_face):
         return self.dp.transform(image=rgb_face)["image"][None]
 
-    def _wa(self, audio16: np.ndarray, n_frames: int):
-        """wav2vec2-villkor för n_frames bildrutor ur ljudet (16 kHz). -> (1, n_frames, 512)"""
-        a = self.dp.wav2vec_preprocessor(audio16, sampling_rate=SR, return_tensors="pt").input_values
+    def _wa(self, audio16: np.ndarray, n_frames: int, norm: tuple[float, float] | None = None):
+        """wav2vec2-villkor för n_frames bildrutor ur ljudet (16 kHz). -> (1, n_frames, 512). norm: (medel, std) att
+        normalisera med i stället för fönstrets egna (se NORM_S)."""
+        if norm is None:
+            a = self.dp.wav2vec_preprocessor(audio16, sampling_rate=SR, return_tensors="pt").input_values
+        else:
+            a = torch.from_numpy(((audio16 - norm[0]) / norm[1]).astype(np.float32))[None]
         need = n_frames * HOP
         a = a[:, :need] if a.shape[1] >= need else F.pad(a, (0, need - a.shape[1]))
         if GRAF and n_frames == CTX_F + BLOCK + 2 + LA_F:
@@ -415,11 +427,11 @@ class Motor:
         seg = np.concatenate([np.zeros(max(0, -s), np.float32), seg])
         return np.pad(seg, (0, (e - s) - len(seg)))
 
-    def villkor(self, avatar_win, user_win, user_motion):
+    def villkor(self, avatar_win, user_win, user_motion, norm=None):
         """Villkoren för ett block (12 rader: 2 kontext + 10 nya)."""
         n = CTX_F + BLOCK + 2 + LA_F
-        a = self.tyst12 if avatar_win is None else self._wa(avatar_win, n)[:, CTX_F:CTX_F + BLOCK + 2]
-        u = self.tyst12 if user_win is None else self._wa(user_win, n)[:, CTX_F:CTX_F + BLOCK + 2]
+        a = self.tyst12 if avatar_win is None else self._wa(avatar_win, n, norm)[:, CTX_F:CTX_F + BLOCK + 2]
+        u = self.tyst12 if user_win is None else self._wa(user_win, n, norm)[:, CTX_F:CTX_F + BLOCK + 2]
         mo = self.still_motion if user_motion is None else user_motion
         if GRAF:
             return ("graf", self._brus_for().villkor(a, u, mo))
@@ -1211,7 +1223,13 @@ class Session:
                         rader.append(r[1])
                     mo = torch.cat(rader, 1)
                 _t = _tid(None)
-                cond = m.villkor(None if lyssna else win, win if lyssna else None, mo)
+                norm = None
+                if NORM_S > 0:  # samma förstärkning för alla block: normaliserat över de senaste NORM_S s (fönstrets slut)
+                    e = min(len(buf), (self.k + BLOCK + LA_F - AV_SKIFT) * HOP)
+                    bit = buf[max(0, e - int(NORM_S * SR)):e]
+                    if len(bit) > SR // 2 and float(np.std(bit)) > 1e-4:
+                        norm = (float(np.mean(bit)), float(np.sqrt(np.var(bit) + 1e-7)))
+                cond = m.villkor(None if lyssna else win, win if lyssna else None, mo, norm)
                 _t = _tid(_t, "villkor")
                 x = m.denoise(self.x[:, -2:], cond, self.pos - 2)
                 _t = _tid(_t, "brus")
