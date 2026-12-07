@@ -293,6 +293,6 @@ Prioritet utifrån siffrorna: munnen (del 3) och ansiktets väntan (del 2) har s
   | v2 (diag_mun.py vila R) | pitch sd | omfång | nick sd | blink/min | mun medel |
   |---|---|---|---|---|---|
   | riktiga nickar v2 | 1,52 | 8,1° | 0,72 | 15 | 0,008 |
-- **Video v2:** `twin/private/demo/nick_fore_efter_v2.mp4`. Väntar på Robins omdöme innan den slås på.
+- **Video v2:** `twin/private/demo/nick_fore_efter_v2.mp4`. Robin godkände v2 ("Ja, slå på"), AF_LYSSNA_NICK är på som standard.
 - **Kvar:** nick_liten och nicka (gesterna i tal) har fortfarande sinusform. De kan få hans riktiga nickform på samma
   sätt.

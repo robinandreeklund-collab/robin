@@ -133,7 +133,7 @@ REPRIS_IN, REPRIS_UT = 4, 8  # bilder: in i Robins riktiga rörelse (skratt) och
 # Riktiga nickar (Robin 2026-12-07: "våran modell gör ju ingen nick, utan är mer som någon tic"): när tvillingen
 # lyssnar spelas Robins riktiga lyssnarrörelse (nick_data.py: stycken om 2-5 s ur lyssna_nicka-tagningarna, med nickar,
 # småleenden och munnen som den var) varvat med korta stunder av modellens egen rörelse. 0 = av.
-LYSSNA_NICK = os.environ.get("AF_LYSSNA_NICK", "0") == "1"
+LYSSNA_NICK = os.environ.get("AF_LYSSNA_NICK", "1") == "1"  # på: Robin godkände v2 2026-12-07
 LYSS_IN, LYSS_UT = 8, 10        # bilder: in i och ut ur ett stycke (längre än skrattets: huvudet ska inte rycka)
 LYSS_PAUS = (5, 25)             # bilder med modellens rörelse mellan styckena
 # Telefonen filmade nära: hans vinklar blev större i modellen (nick 1,2 mot 0,82, vridning 1,6 mot 0,79, mätt med
