@@ -700,7 +700,7 @@ def valj_kvitto(text: str, sprak: str | None) -> dict | None:
     return {**lista[i], "gest": KVITTO_GEST[sort], "sort": sort}
 
 
-KVITTO_SENASTE: list = []  # de två senast spelade reaktionerna
+KVITTO_SENASTE: list = []  # de fyra senast spelade reaktionerna (två före 2026-12-07)
 
 TYST_MAX_S = 0.4  # längsta tystnad i röstens ljud (mellan meningar och vid komman)
 
@@ -1458,7 +1458,7 @@ class Handler(BaseHTTPRequestHandler):
         # ansiktstråden ritar direkt och behöver bildstorleken)
         kvitto = None if (proactive or halsa or test) else valj_kvitto(text, sprak)
         if kvitto:
-            KVITTO_SENASTE[:] = (KVITTO_SENASTE + [kvitto["text"]])[-2:]
+            KVITTO_SENASTE[:] = (KVITTO_SENASTE + [kvitto["text"]])[-4:]
             gestures.append(kvitto["gest"])
             # i ansiktets block (första 0,68 s, sedan 0,4 s): hela reaktionen i ett anrop gav första bilden efter 0,5-0,7 s
             kp, forsta_b = kvitto["pcm"], (KVITTO_BLOCK + KVITTO_LA) * 2
