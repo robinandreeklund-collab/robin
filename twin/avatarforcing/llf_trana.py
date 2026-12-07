@@ -154,9 +154,90 @@ def kombinera(gammal=AF / "private" / "trana" / "data.npz", ny=None, ut_namn="da
     print(f"kombinerat: {len([k for k in d if k.endswith('_rd')])} avsnitt -> {UT / ut_namn}", flush=True)
 
 
-def trana(argv):
+VIKT = {"blink": 3.0, "huvud": 1.5, "mun": 1.0}  # extra vikt i förlusten för bilder med blinkning/huvudrörelse/mun
+
+
+def vikter(dag, ut_namn="vikter.npz"):
+    """Vikt per bild (25 bilder/s, samma rutor som data_hel) ur LLF:s blendshape-CSV: bilder där Robin blinkar,
+    rör huvudet (vrider/nickar) eller rör munnen väger tyngre i träningen. Medelvikten är 1 per avsnitt."""
+    import csv
+    import numpy as np
+    import trana_data as td
+    tag = senaste_tagningar(dag)
+    ut = {}
+    for namn, iid in TAL.items():
+        if iid not in tag:
+            continue
+        mov, start, take = tag[iid]
+        f = mov.with_suffix(".csv")
+        rader = list(csv.DictReader(open(f, encoding="utf-8")))
+        k = lambda n: np.array([float(r[n]) for r in rader])
+        fps = len(rader) / langd(mov)
+        blink = np.maximum(k("EyeBlinkLeft"), k("EyeBlinkRight"))
+        yaw, pitch, jaw = np.degrees(k("HeadYaw")), np.degrees(k("HeadPitch")), k("JawOpen")
+        n = len(np.load(UT / "data_hel.npz")[namn + "_rd"]) if (UT / "data_hel.npz").exists() else None
+        n = n or int((langd(mov) - 0.3 - start) * td.FPS)
+        idx = np.clip(np.round((start + np.arange(n) / td.FPS) * fps).astype(int), 0, len(rader) - 1)
+        b, y, p, j = blink[idx], yaw[idx], pitch[idx], jaw[idx]
+        bl = (b > 0.45).astype(float)
+        bl = np.maximum.reduce([np.roll(bl, s) for s in (-2, -1, 0, 1, 2)])  # hela blinkningen, inte bara toppen
+        hu = np.hypot(np.gradient(y), np.gradient(p))
+        mu = np.abs(np.gradient(j))
+        norm = lambda x: np.clip(x / (np.percentile(x, 90) + 1e-6), 0, 2)
+        w = 1 + VIKT["blink"] * bl + VIKT["huvud"] * norm(hu) + VIKT["mun"] * norm(mu)
+        ut[namn] = (w / w.mean()).astype(np.float32)
+        print(f"{namn}: {n} bilder, blinkning i {bl.mean():.0%}, vikt {w.min() / w.mean():.2f}–{w.max() / w.mean():.2f}",
+              flush=True)
+    np.savez(UT / ut_namn, **ut)
+    print("sparat", UT / ut_namn, flush=True)
+
+
+def trana(argv, viktad=False):
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
     import trana as tr
     tr.UT = UT
+    if viktad:
+        # vikterna hittas via avsnittets rörelsekoder (trana.main bygger listan själv, utan namn)
+        v = np.load(UT / "vikter.npz")
+        d = np.load(UT / "data.npz")
+        nyckel = lambda rd: (len(rd), rd[0, :8].astype(np.float32).tobytes())
+        karta = {nyckel(d[k + "_rd"]): v[k] for k in v.files if k + "_rd" in d.files}
+        senaste = {}
+        forlust0 = tr.forlust
+
+        def fonster(seg, rng, n):
+            out, ws = [], []
+            for _ in range(n):
+                rd, wa = seg[rng.integers(len(seg))]
+                i = rng.integers(0, len(rd) - tr.L + 1)
+                out.append((rd[i:i + tr.L], wa[i:i + tr.L]))
+                w = karta.get(nyckel(rd))
+                ws.append(w[i:i + tr.L] if w is not None else np.ones(tr.L, np.float32))
+            senaste["w"] = torch.from_numpy(np.stack(ws)).float().cuda()
+            x0 = torch.from_numpy(np.stack([o[0] for o in out])).float().cuda()
+            wa = torch.from_numpy(np.stack([o[1] for o in out])).float().cuda()
+            return x0, wa
+
+        def forlust(G, x0, wa, r_s, gen=None, t=None):
+            if gen is not None:  # kontrollen mäts oviktad, jämförbar med de andra proven
+                return forlust0(G, x0, wa, r_s, gen, t)
+            B = x0.shape[0]
+            t = G._get_timestep(0, G.num_train_timestep, B, tr.L, tr.BLOCK).float()
+            s = (t / G.num_train_timestep)[..., None]
+            brus = torch.randn(x0.shape, device="cuda")
+            xt = (1 - s) * x0 + s * brus
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                vv = G.flow_transformer(t, xt, wa.clone(), torch.zeros_like(wa), torch.zeros_like(wa),
+                                        r_s.expand(B, -1).clone(), train=True)
+            fel = F.mse_loss(vv.float(), brus - x0, reduction="none").mean(-1)
+            w = senaste["w"]
+            return (fel * w).sum() / w.sum()
+
+        tr.fonster = fonster
+        tr.forlust = forlust
+        print(f"viktad träning: {len(karta)} avsnitt med vikter {VIKT}", flush=True)
     sys.argv = ["trana.py", *argv]
     tr.main()
 
@@ -170,8 +251,12 @@ if __name__ == "__main__":
         data_hel(Path(sys.argv[2]) if sys.argv[2:] else LLF / "2026-12-07")
     elif steg == "kombinera":
         kombinera()
+    elif steg == "vikter":
+        vikter(Path(sys.argv[2]) if sys.argv[2:] else LLF / "2026-12-07")
     elif steg == "trana":
         trana(sys.argv[2:])
+    elif steg == "trana_viktad":
+        trana(sys.argv[2:], viktad=True)
     elif steg == "jamfor":
         import llf_jamfor
         llf_jamfor.main(float(sys.argv[2]) if sys.argv[2:] else 25.0)
