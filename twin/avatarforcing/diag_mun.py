@@ -151,7 +151,7 @@ def main():
     lm = bl.landmarker()
     sr_ = bl.spar(riktig, lm)
     orig_villkor, orig_fonster = am.Motor.villkor, am.Motor.fonster
-    std = {k: getattr(am, k) for k in ("DARR_TAU", "LUGN_STIL", "DRIFT_K", "GLID")}
+    std = {k: getattr(am, k) for k in ("DARR_TAU", "LUGN_STIL", "DRIFT_K", "GLID", "LUGN_PITCH_TAL")}
     steg_tal0 = m.steg_tal.clone()
     res = {}
     for v in varianter:
@@ -161,6 +161,14 @@ def main():
         am.FORSTA_LA = am.LA_F + 4
         am.DARR_TAU, am.LUGN_STIL, am.DRIFT_K, am.GLID = std["DARR_TAU"], std["LUGN_STIL"], std["DRIFT_K"], std["GLID"]
         am.Motor.villkor, am.Motor.fonster = orig_villkor, orig_fonster
+        am.LUGN_PITCH_TAL = std["LUGN_PITCH_TAL"]
+        am.MUN_HALL_HUVUD = v in "efghij"
+        if v in "ghij":  # mindre munförstärkning (Robin: "för stor, inte naturlig"), med huvudet låst
+            am.FORSTA_LA, am.MUN_FORST = 3, {"g": 1.6, "h": 1.9, "i": 2.2, "j": 1.3}[v]
+        if v in "abcdef":  # som live efter del 2 och 3 (MUN_FORST 2,6, FORSTA_LA 3), med dämpning av huvudet i tal
+            am.MUN_FORST, am.FORSTA_LA = 2.6, 3
+            am.LUGN_STIL, am.LUGN_PITCH_TAL = {"a": (0.85, 1.0), "b": (0.6, 1.0), "c": (0.85, 0.7), "d": (0.85, 0.5),
+                                               "e": (0.85, 1.0), "f": (0.85, 0.7)}[v]
         if v == "B":
             def fonster(self, buf, k, final, _o=orig_fonster):
                 self._k_nu = k
@@ -211,7 +219,7 @@ def main():
         d["tvilling"]["lapp"] = bl.lappslut(mp4, next(k[4] for k in bl.KLIPP if k[0] == namn))
         res[v] = d
         tt = d["tvilling"]
-        print(f"{v}: mun under tal {tt['mun_tal_medel']} (riktig {bl.matt(sr_)['mun_tal_medel']}), mot riktig r "
+        print(f"{v}: mun sd {tt['mun_sd']} (riktig {bl.matt(sr_)['mun_sd']}), mun under tal {tt['mun_tal_medel']} (riktig {bl.matt(sr_)['mun_tal_medel']}), mot riktig r "
               f"{d['mun_mot_riktig_r']}, mun-ljud r {tt['mun_ljud_r']}, nick {tt['nick_sd']}, läppslut {tt['lapp'].get('lappslut_mbp')}, "
               f"förskjutning {tt['lapp'].get('forskjutning_ms')} ms, ljud före första bild {d['ljud_fore_forsta_bild_s']} s, "
               f"första 2 s r {d['mot_riktig_r_forsta_2s']}, {d['sek']} s", flush=True)
