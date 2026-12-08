@@ -191,6 +191,10 @@
   const texter = [];  // {t (ljudklockan), text}
   const tavla = { pa: false, t0: 0, rubrik: [], tips: [], img: null, iw: 1, ih: 1 };
   const TB = { x: 756, y: 150, w: 500, h: 440 };
+  // Minneskortet i demon (POST /kort till mötesroboten): det tvillingen "delar" bredvid ansiktet. Ligger kvar över
+  // turerna (nyTur rensar bara tavlan) tills tiden gått ut. rader: text, eller {t, c: färg, s: liten}.
+  let kort = null;
+  const kortPa = (pn) => kort && pn < kort.slut;
   const SKILLNAMN = { senior_utvecklare: 'Senior developer', laxhjalp_matte: 'Math teacher', peppa: 'Pep talk',
     beratta: 'Storyteller', busig: 'Playful', gratulera: 'Celebrate', trosta: 'Comfort', jobbprat: 'Work talk' };
   const ok = (f) => f && f.bmp && f.bmp !== 'fel';
@@ -224,7 +228,7 @@
   function komponera() {
     const pn = performance.now(), now = actx.currentTime;
     g.fillStyle = `rgb(${bg})`; g.fillRect(0, 0, W, H);
-    const mal = tavla.pa ? 24 : (W - FACE) / 2;
+    const mal = tavla.pa || kortPa(pn) ? 24 : (W - FACE) / 2;
     faceX += (mal - faceX) * 0.12; if (Math.abs(mal - faceX) < 0.5) faceX = mal;
     if (ok(cur)) {
       g.drawImage(cur.bmp, faceX, 0, FACE, FACE);
@@ -234,7 +238,7 @@
       }
       try { ritaSidor(); } catch (e) { /* aldrig stoppa bilden */ }
     }
-    if (tavla.pa) ritaTavla(pn);
+    if (tavla.pa) ritaTavla(pn); else if (kortPa(pn)) ritaKort(pn);
     if (chip) ritaChip(pn);
     ritaText(now);
     skickaBild();
@@ -248,6 +252,27 @@
     g.fillStyle = 'rgba(20,24,31,.78)'; g.beginPath(); g.roundRect(x, y, w, h, 23); g.fill();
     g.fillStyle = '#7dd3fc'; g.font = '600 15px "Segoe UI", sans-serif'; g.fillText('SKILL', x + 20, y + h / 2 + 1);
     g.fillStyle = '#fff'; g.font = '600 24px "Segoe UI", sans-serif'; g.fillText(chip.namn, x + 34 + w1, y + h / 2 + 1);
+    g.restore();
+  }
+  function ritaKort(pn) {
+    const a = Math.min(1, (pn - kort.t0) / 450, (kort.slut - pn) / 400);
+    const K = { x: 690, y: 165, w: 546, h: 535 };  // under intervjuarens ruta uppe till höger
+    g.save(); g.globalAlpha = Math.max(0, a); g.translate(0, (1 - Math.min(1, (pn - kort.t0) / 450)) * 24);
+    g.shadowColor = 'rgba(0,0,0,.25)'; g.shadowBlur = 28; g.fillStyle = '#fff';
+    g.beginPath(); g.roundRect(K.x, K.y, K.w, K.h, 22); g.fill(); g.shadowBlur = 0;
+    g.fillStyle = '#0f766e'; g.font = '600 17px "Segoe UI", sans-serif'; g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    g.fillText((kort.over || 'SHARED FROM MEMORY').toUpperCase(), K.x + 32, K.y + 44);
+    g.fillStyle = '#111827'; g.font = '700 32px "Segoe UI", sans-serif'; g.fillText(kort.rubrik || '', K.x + 32, K.y + 86);
+    let y = K.y + 128;
+    for (const r0 of kort.rader || []) {
+      const r = typeof r0 === 'string' ? { t: r0 } : r0;
+      if (r.linje) { g.strokeStyle = '#e5e7eb'; g.lineWidth = 2; g.beginPath(); g.moveTo(K.x + 32, y - 10); g.lineTo(K.x + K.w - 32, y - 10); g.stroke(); y += 10; continue; }
+      g.font = r.s ? '18px "Segoe UI", sans-serif' : (r.b ? '600 23px "Segoe UI", sans-serif' : '23px "Segoe UI", sans-serif');
+      g.fillStyle = r.c || (r.s ? '#6b7280' : '#1f2937');
+      for (const rr of rader(r.t, K.w - 64)) { g.fillText(rr, K.x + 32, y); y += r.s ? 24 : 31; }
+      y += r.s ? 8 : 4;
+      if (y > K.y + K.h - 20) break;
+    }
     g.restore();
   }
   function ritaTavla(pn) {
@@ -438,6 +463,7 @@
       for (let i = kallor.length - 1; i >= 0; i--) { if (kallor[i].slut <= now) kallor.splice(i, 1); else kallor[i].text = ''; }
     },  // ny fråga: tavlan och skillen bort tills svaret har egna
     tavla(ev) { tavlaIn(ev); return tavla.pa; },
+    kort(k) { const pn = performance.now(); kort = k ? { ...k, t0: pn, slut: pn + (k.s || 25) * 1000 } : null; return !!kort; },
     skill(ev) { const namn = SKILLNAMN[ev.slug] || ev.titel; if (!chip || chip.namn !== namn) chip = { namn, t0: performance.now() }; },
     bildUt() { return canvas ? canvas.toDataURL('image/jpeg', 0.85).split(',')[1] : null; },  // test: det mötet ser
     rit() { const r = { ...rit }; delete r.t; rit.n = rit.sena = rit.max = rit.hopp = 0; r.max = Math.round(r.max); return r; },

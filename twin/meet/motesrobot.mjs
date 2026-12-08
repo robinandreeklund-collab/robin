@@ -268,7 +268,9 @@ async function levSteg() {
 function slappTur() { tur = false; sid = randomUUID(); kor('__tvilling.lyssna(true)').catch(() => {}); }
 
 let senBild = null;
+let dov = false;
 async function svara(text, sprak = null) {
+  if (dov) { logg(`döv, svarar inte: "${text}"`); slappTur(); return; }
   tur = true;
   if (fortsattning && Date.now() - fortsattning.t < 15000) { text = fortsattning.text.replace(/\s+$/, '') + ' ' + text; logg('fortsättning på frågan, slås ihop'); }
   fortsattning = null; fragaNu = text; fragaT = Date.now();
@@ -307,7 +309,7 @@ async function svara(text, sprak = null) {
         if (pr && typeof pr === 'object') tider = { ...pr, push_ms: Date.now() - t0 };
       } else if (ev.type === 'end') resume = ev.resume || 0;
       else if (ev.type === 'tavla') { const pa = await kor(`__tvilling.tavla(${JSON.stringify(ev)})`).catch((e) => logg('tavlan:', e.message)); logg(`tavlan: ${ev.typ || ev.op || ''} ${pa ? 'visas' : 'visas inte'}`); }
-      else if (ev.type === 'skill') { await kor(`__tvilling.skill(${JSON.stringify(ev)})`).catch(() => {}); logg(`skill: ${ev.titel}`); }
+      else if (ev.type === 'skill' && !argv.includes('--utan-skill')) { await kor(`__tvilling.skill(${JSON.stringify(ev)})`).catch(() => {}); logg(`skill: ${ev.titel}`); }
       else if (ev.type === 'error') logg('fel från servern:', ev.message);
     }
   }
@@ -385,12 +387,25 @@ createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
     return res.end(JSON.stringify({ tur }));
   }
+  // Demon (intervjuare.mjs --demo): POST /kort {rubrik, rader, s} = minneskortet bredvid ansiktet, POST /dov 1|0 =
+  // tvillingen svarar inte på det som sägs (Robins sista replik är till kameran, inte till tvillingen).
+  if (req.method === 'POST' && (req.url === '/kort' || req.url === '/dov')) {
+    const d = []; req.on('data', (c) => d.push(c));
+    req.on('end', async () => {
+      const b = Buffer.concat(d).toString('utf8').trim();
+      if (req.url === '/dov') { dov = b === '1'; logg(dov ? 'döv: svarar inte förrän /dov 0' : 'lyssnar igen'); return res.end(String(dov)); }
+      const k = b ? JSON.parse(b) : null;
+      const pa = await kor(`__tvilling.kort(${JSON.stringify(k)})`).catch((e) => { logg('kortet:', e.message); return false; });
+      logg(`minneskortet: ${k ? k.rubrik : 'bort'}`); res.end(String(pa));
+    });
+    return;
+  }
   if (req.method !== 'POST' || req.url !== '/fraga') { res.writeHead(404); return res.end(); }
   const d = []; req.on('data', (c) => d.push(c));
   req.on('end', () => {
     const text = Buffer.concat(d).toString('utf8').trim();
     if (!text || tur) { res.writeHead(409); return res.end(tur ? 'pratar redan' : 'tom'); }
-    sid = randomUUID(); svara(text).catch((e) => { logg('svar:', e.message); slappTur(); });
+    sid = randomUUID(); svara(text, SPRAK !== 'auto' ? SPRAK : null).catch((e) => { logg('svar:', e.message); slappTur(); });  // låst språk: även reaktionen ("Okej, ja...") på rätt språk
     res.end('ok');
   });
 }).listen(STYR, '127.0.0.1', () => logg(`styrport: POST http://127.0.0.1:${STYR}/fraga`));

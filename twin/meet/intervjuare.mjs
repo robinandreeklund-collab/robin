@@ -33,11 +33,19 @@ const fragor = readFileSync(flagga('fragor', join(HERE, 'fragor.txt')), 'utf8').
   // rad: språk|text, språk|visa=scen|text, språk|forskjut=ms|text (läppsynksprovet: robotens försprång för ljudet)
   .map((r) => {
     // avbryt=s: frågan ställs s sekunder in i förra svaret, som ett avbrott (visar att han tystnar och svarar på det nya)
-    const m = /^(sv|en|de)\|(?:(visa|forskjut|avbryt)=([\w.]+)\|)?(.*)$/.exec(r.trim());
-    if (!m) return { lang: 'en', visa: null, forskjut: null, avbryt: null, text: r.trim() };
-    return { lang: m[1], visa: m[2] === 'visa' ? m[3] : null, forskjut: m[2] === 'forskjut' ? Number(m[3]) : null,
-             avbryt: m[2] === 'avbryt' ? Number(m[3]) : null, text: m[4].trim() };
+    // Demon (--demo): tyst=s väntar s sekunder först; kort=namn visar minneskortet (--kort fil.json) när repliken
+    // sagts; cue = ingen röst, texten (en scenanvisning) går direkt till tvillingen via robotens /fraga; slut = sägs
+    // utan att tvillingen svarar (roboten görs döv), sedan slutar inspelningen.
+    const m = /^(sv|en|de)\|((?:(?:visa|forskjut|avbryt|tyst|kort)=[\w.]+\||(?:cue|slut)\|)*)(.*)$/.exec(r.trim());
+    if (!m) return { lang: 'en', visa: null, forskjut: null, avbryt: null, tyst: 0, kort: null, cue: false, slut: false, text: r.trim() };
+    const o = {}; for (const x of m[2].split('|').filter(Boolean)) { const [k, v] = x.split('='); o[k] = v === undefined ? true : v; }
+    return { lang: m[1], visa: o.visa || null, forskjut: o.forskjut !== undefined ? Number(o.forskjut) : null,
+             avbryt: o.avbryt !== undefined ? Number(o.avbryt) : null, tyst: Number(o.tyst || 0), kort: o.kort || null,
+             cue: !!o.cue, slut: !!o.slut, text: m[3].trim() };
   });
+const KORT = flagga('kort', null) ? JSON.parse(readFileSync(flagga('kort', null), 'utf8')) : {};
+const DIREKT = argv.includes('--spela-direkt');  // inspelningen börjar innan tvillingen går med (demon: han ansluter i bild)
+const titlar = (namn, std) => { const v = flagga(namn, null); return v === null ? std : v === '-' ? null : v.split('|'); };
 const REN = argv.includes('--ren');  // bara tvillingen i inspelningen (läppsynksmätningen): Sams frågor hörs inte där
 const segment = [];  // läppsynksprovet: när varje svar började och slutade i inspelningen, och med vilket försprång
 mkdirSync(FRAGOR, { recursive: true });
@@ -105,7 +113,7 @@ async function hor(wav) {
   return r.json();
 }
 const FORSOK = Number(flagga('forsok', '6'));
-for (const f of fragor) {  // varje fråga läses in (VoxCPM, rollens referensklipp), kontrolleras och sparas
+for (const f of fragor.filter((x) => !x.cue)) {  // varje fråga läses in (VoxCPM, rollens referensklipp), kontrolleras och sparas
   f.fil = join(FRAGOR, `${ROLL}_${createHash('sha1').update(f.text).digest('hex').slice(0, 12)}_k.wav`);
   const okFil = f.fil + '.ok';  // det tolkningen hörde, när frågan godkänts
   if (existsSync(f.fil) && (existsSync(okFil) || argv.includes('--utan-kontroll'))) continue;
@@ -130,7 +138,7 @@ for (const f of fragor) {  // varje fråga läses in (VoxCPM, rollens referenskl
   else if (bast.h) logg(`VARNING: frågan hörs fel efter ${FORSOK} försök (bäst ${Math.round(bast.l * 100)} %): ${f.text}`);
   logg('inläst:', f.text, bast.h ? `(hörs: "${bast.h.text}")` : '');
 }
-if (BARA_LJUD) { for (const f of fragor) console.log(`${f.lang}	${f.fil}`); process.exit(0); }
+if (BARA_LJUD) { for (const f of fragor.filter((x) => !x.cue)) console.log(`${f.lang}	${f.fil}`); process.exit(0); }
 
 const profil = join(REPO, 'brain', 'data', 'meet_chrome_sam');
 mkdirSync(profil, { recursive: true });
@@ -161,7 +169,7 @@ lyss.push((m, p) => {
 });
 await cdp('Page.enable'); await cdp('Runtime.enable');
 await cdp('Runtime.addBinding', { name: '__samUt' });
-await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)}; window.__textning = ${argv.includes('--textning')};\n` + readFileSync(join(HERE, 'scener.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'natstat.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
+await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.__samNamn = ${JSON.stringify(NAMN)}; window.__samUnder = ${JSON.stringify(flagga('under', ''))}; window.__textning = ${argv.includes('--textning')};\n` + readFileSync(join(HERE, 'scener.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'natstat.js'), 'utf8') + '\n' + readFileSync(join(HERE, 'intervjuare_sida.js'), 'utf8') });
 // Nätstatistiken som Sam tar emot (natstat.js): var tionde sekund, sparas bredvid inspelningen
 const natRader = [];
 setInterval(async () => {
@@ -188,26 +196,40 @@ let lage = '', forra = '';
 for (let i = 0; i < 600 && lage !== 'i-mote'; i++) { lage = await kor(GA_MED).catch(() => 'laddar'); if (lage !== forra) { logg('mötet:', lage); forra = lage; } await vila(1000); }
 if (lage !== 'i-mote') { logg('kom inte in'); stang(); process.exit(1); }
 
-// vänta på tvillingen i mötet och starta inspelningen
-for (let i = 0; i < 60; i++) { if (await kor(`document.body.innerText.includes('Robin (AI)')`)) break; await vila(1000); }
+// vänta på tvillingen i mötet och starta inspelningen (--spela-direkt: inspelningen först, tvillingen går med i bild)
+const spelaIn = async () => {
+  const ok = await kor(`__sam.spelaIn(${REN})`, true).catch((e) => { logg('inspelning:', e.message); return false; });
+  if (!ok) { logg('ingen inspelning, avbryter'); stang(); process.exit(1); }
+  return Date.now();
+};
+let recStart = DIREKT ? await spelaIn() : 0;
+if (DIREKT) logg('spelar in, väntar på tvillingen (starta mötesroboten nu)');
+for (let i = 0; i < (DIREKT ? 600 : 60); i++) { if (await kor(`document.body.innerText.includes('Robin (AI)')`)) break; await vila(1000); }
 await vila(3000);
-const spelar = await kor(`__sam.spelaIn(${REN})`, true).catch((e) => { logg('inspelning:', e.message); return false; });
-const recStart = Date.now();
-if (!spelar) { logg('ingen inspelning, avbryter'); stang(); process.exit(1); }
-const TITEL = ["Robin's AI twin, live in Google Meet", 'Brain, voice and face run 100% locally on one RTX 5090', 'One take. No edits. Everything is generated live.'];
-await kor(`__sam.titel(${JSON.stringify(TITEL)}, 5200)`);
-await vila(6200);
+if (!DIREKT) recStart = await spelaIn();
+const TITEL = titlar('titel', ["Robin's AI twin, live in Google Meet", 'Brain, voice and face run 100% locally on one RTX 5090', 'One take. No edits. Everything is generated live.']);
+if (TITEL) { await kor(`__sam.titel(${JSON.stringify(TITEL)}, 5200)`); await vila(6200); }
+const robot = (vag, body) => fetch(`http://127.0.0.1:${ROBOT_STYR}${vag}`, { method: 'POST', body }).then((r) => r.text()).catch((e) => logg(`roboten ${vag}:`, e.message));
 
 for (let i = 0; i < fragor.length; i++) {
-  const b64 = readFileSync(fragor[i].fil).toString('base64');
+  if (fragor[i].tyst) { logg(`  tyst i ${fragor[i].tyst} s`); await vila(fragor[i].tyst * 1000); }
+  if (fragor[i].slut) await robot('/dov', '1');
+  const b64 = fragor[i].cue ? null : readFileSync(fragor[i].fil).toString('base64');
   logg(`fråga ${i + 1} (${fragor[i].lang}${fragor[i].visa ? ', visar ' + fragor[i].visa : ''}): ${fragor[i].text}`);
   if (fragor[i].visa) { await kor(`__sam.visa(${JSON.stringify(fragor[i].visa)})`); await vila(1500); }  // upp med det i kameran först
   if (fragor[i].forskjut !== null) {  // läppsynksprovet: nytt försprång för ljudet i roboten (dess styrport)
     await fetch('http://127.0.0.1:8785/forskjut', { method: 'POST', body: String(fragor[i].forskjut) }).catch((e) => logg('styrporten:', e.message));
   }
   const segStart = (Date.now() - recStart) / 1000;
-  const dur = await kor(`__sam.fraga(${JSON.stringify(b64)}, ${JSON.stringify(fragor[i].text)}, ${JSON.stringify(fragor[i].lang)})`);
+  let dur = 0;
+  if (fragor[i].cue) {  // scenanvisning: ingen röst, tvillingen får texten direkt
+    for (let n = 0; n < 40 && (await robot('/fraga', fragor[i].text)) !== 'ok'; n++) await vila(500);
+  } else {
+    dur = await kor(`__sam.fraga(${JSON.stringify(b64)}, ${JSON.stringify(fragor[i].text)}, ${JSON.stringify(fragor[i].lang)})`);
+  }
+  if (fragor[i].kort) { if (!KORT[fragor[i].kort]) logg('  inget kort som heter', fragor[i].kort); else await robot('/kort', JSON.stringify(KORT[fragor[i].kort])); }
   await vila(dur * 1000 + 300);
+  if (fragor[i].slut) { await vila(2500); segment.push({ fraga: i + 1, start_s: segStart, slut_s: (Date.now() - recStart) / 1000 }); break; }
   let borjade = false, tyst = 0, borjadeT = 0;
   for (let t = 0; t < 120 * 4; t++) {  // högst 2 min per svar
     const n = await kor('__sam.niva()');
@@ -218,7 +240,7 @@ for (let i = 0; i < fragor.length; i++) {
     // förut på tystnad. En paus mitt i svaret (bilden tolkas, rösten hinner inte med) avbröts annars av nästa fråga.
     if (borjade && tyst >= 750) {
       const har = await fetch(`http://127.0.0.1:${ROBOT_STYR}/tur`).then((r) => r.json()).then((j) => j.tur).catch(() => null);
-      if (har === false || (har === null && tyst >= 2500) || tyst >= 8000) break;
+      if (har === false || (har === null && tyst >= 2500) || (har !== true && tyst >= 8000) || tyst >= 30000) break;  // har han fortfarande ordet (hjärnan tänker) väntar vi
     }
     if (!borjade && t > 25 * 4) { logg('  inget svar på 25 s'); break; }
     await vila(250);
@@ -229,8 +251,9 @@ for (let i = 0; i < fragor.length; i++) {
   await vila(fragor[i + 1] && fragor[i + 1].avbryt ? 0 : 800);
 }
 await vila(1500);
-await kor(`__sam.titel(${JSON.stringify(['Qwen 3.5 9B · VoxCPM 2 · Avatar Forcing · Whisper · Smart Turn', 'Memory: bge-m3 fine-tuned on Robin · one RTX 5090 · no cloud'])}, 5000)`);
-await vila(4800);
+const SLUTTITEL = titlar('sluttitel', ['Qwen 3.5 9B · VoxCPM 2 · Avatar Forcing', 'KB-Whisper · Smart Turn · memory: bge-m3 fine-tuned on Robin', 'One RTX 5090 at home · no cloud']);
+if (SLUTTITEL) { await kor(`__sam.titel(${JSON.stringify(SLUTTITEL)}, 5000)`); await vila(4800); }
+await robot('/dov', '0');
 const klar = new Promise((r) => { slutCb = r; });
 await kor('__sam.stoppa()');
 await Promise.race([klar, vila(15000)]);

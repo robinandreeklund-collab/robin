@@ -7,6 +7,7 @@ repliken låter som att något ska göras (wants_action) eller när tvillingen s
 """
 import copy
 import json
+import os
 import random
 import re
 import sqlite3
@@ -727,6 +728,7 @@ class Twin:
             (4, self._profil_rad()),
             (7, self._stamning_rad()),
             (8, self._krock_fraga()),
+            (10, self._demo_scen() if pub else ""),
         ]
         return "<bakgrund>\n" + self._budget(delar, mem_head) + "</bakgrund>\n\n"
 
@@ -924,6 +926,29 @@ class Twin:
             return ""
         return "\n".join(f"- {r['text']}" for r in rows
                          if self.is_owner or r["lager"] == "familj" or (r["lager"] == "person" and r["person"] == self.listener))
+
+    def _demo_scen(self) -> str:
+        """Demons scen (TWIN_DEMO_SCEN=fil, bara offentligt, t.ex. Meet-demon med Robin som motpart): vad som ska
+        hända och de få minnen Robin valt ut för videon. Filen ligger i twin/private/ (gitignorerad); rader som börjar
+        med "minne: <id>" byts mot minnet ur databasen med källa och giltighet, så att det tvillingen visar är äkta.
+        Inget annat ur minnet når den offentliga tvillingen."""
+        fil = os.environ.get("TWIN_DEMO_SCEN")
+        if not fil or not os.path.exists(fil):
+            return ""
+        ut = []
+        for rad in open(fil, encoding="utf-8").read().splitlines():
+            m = re.match(r"\s*minne:\s*(\d+)\s*$", rad)
+            if not m:
+                ut.append(rad)
+                continue
+            r = self.con.execute("SELECT text, skapad, giltig_fran, giltig_till, vem_sa, kalla FROM minnen WHERE id=?",
+                                 (int(m.group(1)),)).fetchone()
+            if r:
+                t, skapad, fran, till, vem, kalla = r
+                extra = [f"sagt av {vem}" if vem else "", f"sparat {str(skapad)[:10]}" if skapad else "",
+                         f"gällde från {fran}" if fran else "", f"STÄNGT {till} (gäller inte längre)" if till else "gäller nu"]
+                ut.append(f"- {t} ({', '.join(x for x in extra if x)})")
+        return "\n".join(ut).strip() + "\n"
 
     def _gather(self, text: str, proactive: bool = False):
         """Minnets underlag (hamtning.py): grind, en inbäddning, sammanvägd sökning. Tidsmätt i last_prep_ms."""

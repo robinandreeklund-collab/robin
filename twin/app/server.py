@@ -730,6 +730,8 @@ def valj_kvitto(text: str, sprak: str | None) -> dict | None:
     """Samma val för samma text (den spekulativa starten och /api/rt måste välja samma), eller None för korta repliker
     ("Hej!", "Tack"): där vore ett "Hmm." konstigt."""
     t = (text or "").strip()
+    if os.environ.get("TWIN_KVITTON") == "0":  # av (t ex i inspelade demos, där svaret ändå kommer på under en sekund)
+        return None
     if len(t.split()) < 4 or not KVITTON:
         return None
     sort = "visar" if KVITTO_VISAR.search(t) else "fraga" if KVITTO_FRAGA.search(t) else "pastaende"
@@ -1430,7 +1432,8 @@ class Handler(BaseHTTPRequestHandler):
                                 bort = "säkerhetsråd/'but seriously'"
                             elif MOTE_INSMICKER.search(mening):  # "Also, you're right that humans are..." (tagning 19)
                                 bort = "inställsam mening"
-                            elif mening.rstrip().endswith("?") or MOTE_FRAGESTART.match(mening):
+                            # demon (TWIN_DEMO_SCEN): scenen har en fråga tillbaka ("remind you tonight, or ...?")
+                            elif (mening.rstrip().endswith("?") or MOTE_FRAGESTART.match(mening)) and not os.environ.get("TWIN_DEMO_SCEN"):
                                 bort = "motfråga"
                         if bort:
                             print(f"{bort} i mötet hoppas över: {mening[:60]!r}", flush=True)

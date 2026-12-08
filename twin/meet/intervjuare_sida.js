@@ -29,6 +29,13 @@
       g.fillStyle = '#1f2a36'; g.fillRect(0, 0, 1280, 720);
       g.fillStyle = '#5b8def'; g.beginPath(); g.arc(640, 360, 168, 0, Math.PI * 2); g.fill();
       g.fillStyle = '#fff'; g.font = 'bold 144px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(NAMN[0], 640, 368);
+      if (window.__samUnder) {  // namnkortet med en rad under (demon: "Robin" / "the real one"), stort nog för en liten ruta
+        g.fillStyle = '#1f2a36'; g.fillRect(0, 0, 1280, 720);
+        g.fillStyle = '#5b8def'; g.beginPath(); g.arc(640, 250, 150, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#fff'; g.font = 'bold 130px sans-serif'; g.fillText(NAMN[0], 640, 258);
+        g.font = '600 110px "Segoe UI", sans-serif'; g.fillText(NAMN, 640, 500);
+        g.fillStyle = '#9fb3c8'; g.font = '76px "Segoe UI", sans-serif'; g.fillText(window.__samUnder, 640, 610);
+      }
     };
     rita();
     ritaKamera = rita;
