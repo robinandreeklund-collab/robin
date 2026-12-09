@@ -36,6 +36,8 @@ def main():
     ap.add_argument("--gpu-klass", default=os.environ.get("GPU_KLASS", "normal"),
                     help="Windows schemaläggningsprioritet på grafikkortet för den här processen (gpu_prio.py)")
     ap.add_argument("--utan-strommar", action="store_true", help="jämförelse: allt på standardströmmen")
+    ap.add_argument("--hjarna-fitq", action="store_true",
+                    help="FITQ-hjärnan (tensorfold.dll) i samma process på 1234, startad först (fitq_hjarna.py)")
     a = ap.parse_args()
 
     import gpu_prio
@@ -47,6 +49,9 @@ def main():
     s_ansikte = torch.cuda.Stream(priority=a.prio_ansikte)
     print(f"strömmar: röst prio {s_rost.priority}, ansikte prio {s_ansikte.priority} (kortets intervall {lo}..{hi})",
           flush=True)
+    if a.hjarna_fitq:  # först, så att hjärnans grafikminne ligger på plats innan rösten och ansiktet laddas
+        import fitq_hjarna
+        fitq_hjarna.starta()
 
     import voice_server_vox as vs
     import af_server as af

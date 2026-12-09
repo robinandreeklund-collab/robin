@@ -14,6 +14,8 @@ _FINJUSTERAD = Path(__file__).resolve().parents[1] / "data" / "modeller" / "bge-
 EMBED_URL = os.environ.get("ROBIN_EMBED_URL", "http://127.0.0.1:8799/v1" if _FINJUSTERAD.exists() else "http://127.0.0.1:1234/v1")
 # Identifierarna som setup.ps1 laddar modellerna med i LM Studio.
 CHAT_MODEL = os.environ.get("ROBIN_CHAT_MODEL", "robin-hjarna")
+# Tar hjärnan emot bilder? ROBIN_HJARNAN_SER=0 skickar ingen kamerabild (FITQ ser sedan --vision, 2026-12-09)
+HJARNAN_SER = os.environ.get("ROBIN_HJARNAN_SER", "1") != "0"
 EMBED_MODEL = os.environ.get("ROBIN_EMBED_MODEL", "robin-minne")
 # cross-encoder som sorterar om minnesträffarna (brain/reranker_server.py, bge-reranker-v2-m3); tom = av
 RERANKER_URL = os.environ.get("ROBIN_RERANKER_URL", "http://127.0.0.1:8799")

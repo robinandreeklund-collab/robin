@@ -976,6 +976,8 @@ class Twin:
         import base64
         import time as _t
         cam = self.camera or {}
+        if not config.HJARNAN_SER:  # hjärnan utan syn
+            return None
         if not cam.get("jpg") or _t.time() - cam.get("t", 0) > CAMERA_MAX_AGE or not SEE.search(text):
             return None
         return base64.b64encode(cam["jpg"]).decode()

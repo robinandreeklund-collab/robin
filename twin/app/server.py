@@ -411,7 +411,8 @@ def observera_senare(twin, lock, kanal):
     """Kamerans observation om Robin (brain/robin_brain/nu.py): efter ett svar till Robin i appen, när kameran nyss
     kände igen honom och grafikkortet är ledigt. Robins beslut 2026-12-06: bara om Robin, privat, inga bilder sparas,
     inget om barnen (nämns någon annan kastas anteckningen), raderas efter 7 dagar."""
-    if kanal or not twin.is_owner:
+    from robin_brain import config as _cfg
+    if kanal or not twin.is_owner or not _cfg.HJARNAN_SER:  # hjärnan utan syn
         return
     cam = dict(kamera(None))
     if (not cam.get("jpg") or time.time() - cam.get("t", 0) > 15 or (PRESENCE.get("name") or "").lower() != "robin"
