@@ -52,6 +52,10 @@ def main():
     if a.hjarna_fitq:  # först, så att hjärnans grafikminne ligger på plats innan rösten och ansiktet laddas
         import fitq_hjarna
         fitq_hjarna.starta()
+    # felsökning: TWIN_STOPP_EFTER=hjarna|rost stannar där (hjärnan kör vidare i sin tråd)
+    stopp = os.environ.get("TWIN_STOPP_EFTER", "")
+    if stopp == "hjarna":
+        print("stannar efter hjärnan", flush=True); time.sleep(10**7)
 
     import voice_server_vox as vs
     import af_server as af
@@ -92,6 +96,8 @@ def main():
         for _ in vs.tala("Hej, nu är jag igång och redo att prata.", h):
             pass
     print(f"rösten redo på {time.time() - t0:.0f} s", flush=True)
+    if stopp == "rost":
+        print("stannar efter rösten", flush=True); time.sleep(10**7)
 
     threading.Thread(target=af._gpu_worker, daemon=True).start()
     bild = ROT / "avatarforcing" / "private" / "robin_v5.jpg"

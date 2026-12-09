@@ -20,8 +20,8 @@ CUDA_BIN = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5\bin\x64"
 ARG = ["tensorfold-native", "serve", os.path.join(B, "modeller", "qwen4"), "--name", "robin-hjarna",
        "--host", "127.0.0.1", "--port", str(PORT), "--context", "12288", "--parallel", "2", "--max-tokens", "4096",
        "--kv-cache", "int8", "--no-thinking", "--temperature", "0.7", "--top-p", "0.95", "--top-k", "20",
-       "--prompt-cache-gib", "2", "--no-drafts", "--vision"]
-MILJO = {"TENSORFOLD_MEMORY_RESERVE_GIB": "1", "TF_QWEN4_PREFILL_STEP": "2048",
+       "--prompt-cache-gib", "2", "--no-drafts"] + (["--vision"] if os.environ.get("TWIN_FITQ_SYN", "1") != "0" else [])
+MILJO = {"TENSORFOLD_MEMORY_RESERVE_GIB": "1", "TF_QWEN4_PREFILL_STEP": os.environ.get("TWIN_FITQ_STEG", "1024"),
          "CUDA_CACHE_PATH": os.path.join(B, "cache", "nv"), "XDG_CACHE_HOME": os.path.join(B, "cache"),
          "TENSORFOLD_ROOT": os.path.join(B, "inst", "native")}
 # Bara under starten: med XDG_CACHE_HOME kvar hittar rösten inte VoxCPM2 i HF-cachen

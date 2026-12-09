@@ -96,13 +96,16 @@ def say(text: str) -> bytes:
 FACE_THRESHOLD = 0.60   # cosinuslikhet, FaceNet
 VOICE_THRESHOLD = 0.82  # cosinuslikhet, VoiceEncoder (en annan man låg kring 0,80 i testet; justeras)
 ID = {"face": [], "voice": []}  # face: [(namn, avtryck)], voice: [avtryck] (Robin)
+# Igenkänningens enhet. --bara-igenkanning kör på processorn (TWIN_IGENKANNING_ENHET=cuda för kortet): modellerna är
+# små, och en egen CUDA-kontext med PyTorchs cache tog 2 GB grafikminne som hjärnan behöver (2026-12-09).
+ENHET = "cuda"
 
 
 def _face_models():
     from facenet_pytorch import MTCNN, InceptionResnetV1
     if "mtcnn" not in ID:
-        ID["mtcnn"] = MTCNN(image_size=160, margin=20, device="cuda", post_process=True)
-        ID["facenet"] = InceptionResnetV1(pretrained="vggface2").eval().to("cuda")
+        ID["mtcnn"] = MTCNN(image_size=160, margin=20, device=ENHET, post_process=True)
+        ID["facenet"] = InceptionResnetV1(pretrained="vggface2").eval().to(ENHET)
     return ID["mtcnn"], ID["facenet"]
 
 
@@ -116,7 +119,7 @@ def _face_embedding(img_bytes: bytes):
     if face is None:
         return None
     with torch.no_grad():
-        e = net(face.unsqueeze(0).to("cuda"))[0].cpu().numpy()
+        e = net(face.unsqueeze(0).to(ENHET))[0].cpu().numpy()
     return e / np.linalg.norm(e)
 
 
@@ -255,6 +258,8 @@ def main():
                     help="bara ansikte och röst (talet sköts av voice_server_vox.py): laddar inte Chatterbox talmodell")
     args = ap.parse_args()
     if args.bara_igenkanning:
+        global ENHET
+        ENHET = os.environ.get("TWIN_IGENKANNING_ENHET", "cpu")
         # Bara röstavtrycksmodellen (ve.pt, liten) ur Chatterbox; talmodellen (ca 5,9 GB grafikminne) behövs inte.
         import types
         from huggingface_hub import hf_hub_download
@@ -263,7 +268,8 @@ def main():
         ve = VoiceEncoder()
         ve.load_state_dict(torch.load(hf_hub_download("ResembleAI/chatterbox", "ve.pt"), map_location="cpu",
                                       weights_only=True))
-        TTS = types.SimpleNamespace(ve=ve.to("cuda").eval())
+        TTS = types.SimpleNamespace(ve=ve.to(ENHET).eval())
+        print(f"igenkänningen kör på {ENHET}", flush=True)
         threading.Thread(target=worker, daemon=True).start()
         gpu(enroll_from_disk)
         print(f"Igenkänning (ansikte + röst): http://127.0.0.1:{args.port}", flush=True)
