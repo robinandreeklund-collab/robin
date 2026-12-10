@@ -11,7 +11,6 @@ Prioritet: lägre tal = högre prioritet (CUDA: 0 är normal, -1 eller -2 högst
 är röstens paket plus opencv-python-headless och timm (twin/gpu/krav_vox.txt).
 """
 import argparse
-import faulthandler
 import os
 import sys
 import threading
@@ -23,31 +22,8 @@ sys.path.insert(0, str(ROT / "voice"))
 sys.path.insert(0, str(ROT / "avatarforcing"))
 
 
-def vakta(af, grans_s: float = 30.0):
-    """Står ett jobb i ansiktets kö still skrivs alla trådars läge till felloggen, högst en gång per 10 minuter. Processen
-    låste sig två gånger 2026-12-10 (vid uppstart och efter 14 repliker) utan något fel i loggen."""
-    orig, senast = af.gpu_run, [-1e9]
-
-    def las():
-        if time.time() - senast[0] > 600:
-            senast[0] = time.time()
-            print(f"LÅST: ett ansiktsjobb har väntat i {grans_s:.0f} s, trådarnas läge:", file=sys.stderr, flush=True)
-            faulthandler.dump_traceback(all_threads=True)
-
-    def gpu_run(fn):
-        t = threading.Timer(grans_s, las)
-        t.daemon = True
-        t.start()
-        try:
-            return orig(fn)
-        finally:
-            t.cancel()
-    af.gpu_run = gpu_run
-
-
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    faulthandler.dump_traceback_later(180, repeat=True)  # uppstarten tar cirka 70 s; tills ansiktet är redo
     ap = argparse.ArgumentParser()
     ap.add_argument("--prio-rost", type=int, default=int(os.environ.get("GPU_PRIO_ROST", "-1")))
     ap.add_argument("--prio-ansikte", type=int, default=int(os.environ.get("GPU_PRIO_ANSIKTE", "-1")))
@@ -65,6 +41,9 @@ def main():
     ap.add_argument("--taltolk", action="store_true", help="KB-Whisper som strömmande taltolk i samma process (8796)")
     a = ap.parse_args()
 
+    from vakt import Vakt
+    vakt = Vakt()  # står något still sparas läget i loggmappens vakt.log (vakt.py)
+    vakt.steg("PyTorch och strömmarna")
     import gpu_prio
     print(f"grafikkortsprioritet {a.gpu_klass}: status {gpu_prio.satt(os.getpid(), a.gpu_klass):#x}", flush=True)
     import torch
@@ -76,12 +55,15 @@ def main():
           flush=True)
     if a.hjarna_fitq:  # först, så att hjärnans grafikminne ligger på plats innan rösten och ansiktet laddas
         import fitq_hjarna
+        vakt.steg("hjärnan")
         fitq_hjarna.starta()
     # felsökning: TWIN_STOPP_EFTER=hjarna|rost stannar där (hjärnan kör vidare i sin tråd)
     stopp = os.environ.get("TWIN_STOPP_EFTER", "")
     if stopp == "hjarna":
+        vakt.drift()
         print("stannar efter hjärnan", flush=True); time.sleep(10**7)
 
+    vakt.steg("rösten")
     import voice_server_vox as vs
     import af_server as af
     from http.server import ThreadingHTTPServer
@@ -101,6 +83,20 @@ def main():
             yield w
     if not a.utan_strommar:
         vs.tala = tala_strom
+    tala_ovaktad = vs.tala
+
+    def tala_vakt(*args, **kw):  # en bit i taget: tiden då mottagaren läser ljudet räknas inte
+        g = tala_ovaktad(*args, **kw)
+        try:
+            while True:
+                with vakt.jobb("röst"):
+                    w = next(g, None)
+                if w is None:
+                    return
+                yield w
+        finally:
+            g.close()
+    vs.tala = tala_vakt
 
     # Ansiktet: allt grafikkortsarbete går redan genom en enda tråd (af._gpu_worker); den tråden får ansiktets ström.
     orig_worker = af._gpu_worker
@@ -110,6 +106,12 @@ def main():
         orig_worker()
     if not a.utan_strommar:
         af._gpu_worker = worker_strom
+    kor_ansikte = af.gpu_run
+
+    def gpu_run_vakt(fn):
+        with vakt.jobb("ansikte"):
+            return kor_ansikte(fn)
+    af.gpu_run = gpu_run_vakt
 
     t0 = time.time()
     with torch.cuda.stream(torch.cuda.current_stream() if a.utan_strommar else s_rost):
@@ -119,9 +121,12 @@ def main():
             pass
     print(f"rösten redo på {time.time() - t0:.0f} s", flush=True)
     if stopp == "rost":
+        vakt.drift()
         print("stannar efter rösten", flush=True); time.sleep(10**7)
 
-    threading.Thread(target=af._gpu_worker, daemon=True).start()
+    vakt.cuda(röst=s_rost, ansikte=s_ansikte)
+    vakt.steg("ansiktet")
+    threading.Thread(target=af._gpu_worker, daemon=True, name="ansiktets arbetstråd").start()
     bild = ROT / "avatarforcing" / "private" / "robin_v5.jpg"
     if not bild.exists():
         bild = ROT / "avatarforcing" / "private" / "robin_v4.jpg"
@@ -134,8 +139,6 @@ def main():
     # 2,7 s till första ljud i stället för 0,13 s. Ansiktets grafer är redan inspelade med sina algoritmer.
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = False
-    faulthandler.cancel_dump_traceback_later()
-    vakta(af)
     print(f"ansiktet redo, grafikminne {torch.cuda.max_memory_allocated() / 2**30:.1f} GB som mest, "
           f"{torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
     # F21: uppstarten (uppvärmning, grafinspelning, TensorRT) toppar på ~8,2 GB, men i samtal används ~6,8. Utan det här
@@ -146,16 +149,19 @@ def main():
     print(f"cachen släppt: {torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
 
     if a.taltolk:  # KB-Whisper som strömmande taltolk på en egen ström (twin/asr/kb_strom.py)
+        vakt.steg("taltolken")
         sys.path.insert(0, str(ROT / "asr"))
         import tolkserver
         s_tolk = torch.cuda.Stream(priority=a.prio_rost)
 
         def kor_tolk(f):
-            with torch.cuda.stream(s_tolk):
+            with vakt.jobb("taltolk"), torch.cuda.stream(s_tolk):
                 return f()
+        vakt.cuda(röst=s_rost, ansikte=s_ansikte, taltolk=s_tolk)
         tolkserver.starta(os.environ.get("TWIN_TOLK_ORD", ""), kor=kor_tolk)
         torch.cuda.empty_cache()
 
+    vakt.drift()
     threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", a.rost_port), vs.Handler).serve_forever,
                      daemon=True).start()
     print(f"Talserver (VoxCPM2, gemensam process): http://127.0.0.1:{a.rost_port}", flush=True)
