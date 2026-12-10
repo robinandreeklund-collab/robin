@@ -32,6 +32,7 @@ MILJO = {"TENSORFOLD_MEMORY_RESERVE_GIB": "1",
          "TENSORFOLD_ROOT": os.path.join(B, INST, "native")}
 if os.environ.get("TWIN_FORLAS") == "1":  # läget före </bakgrund sparas (brain/robin_brain/forlas.py), som i hjarnan.ps1
     MILJO["TF_CUT_TEXT"] = "</bakgrund"
+    MILJO.update(TENSORFOLD_PREFILL_POLICY="fcfs", TENSORFOLD_PREFILL_TOKENS="256")  # korta steg, som i hjarnan.ps1
 # Bara under starten: med XDG_CACHE_HOME kvar hittar rösten inte VoxCPM2 i HF-cachen
 BARA_START = ("XDG_CACHE_HOME",)
 

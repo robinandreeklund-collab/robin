@@ -4,7 +4,7 @@
 #   .\start_tvillingen.ps1 -Stoppa    stoppa tvillingens egna tjänster och hjärnan (inte Home Assistant)
 # Loggarna hamnar i %LOCALAPPDATA%\Tvillingen\loggar (utanför repot). Läget syns också på http://127.0.0.1:8790/halsa
 #   .\start_tvillingen.ps1 -Hjarna fitq   Qwen 3.5 9B FITQ 5.0 bpw i TensorFold som hjärna (standard; -Hjarna llama eller $env:TWIN_HJARNA = 'llama' ger Q8_0 i llama.cpp)
-#   .\start_tvillingen.ps1 -Hjarna fitqdll   samma FITQ-hjärna, men som tensorfold.dll i röstens och ansiktets process
+#   .\start_tvillingen.ps1 -Hjarna fitqdll   samma FITQ-hjärna, men som tensorfold.dll i röstens och ansiktets process (låste sig i prov 2026-12-10, använd inte i drift)
 #                                            (twin/gpu/fitq_hjarna.py): en CUDA-kontext, ingen tidsdelning
 param([switch]$Status, [switch]$Stoppa,
       [ValidateSet('llama', 'fitq', 'fitqdll')][string]$Hjarna = $(if ($env:TWIN_HJARNA) { $env:TWIN_HJARNA } else { 'fitq' }))
@@ -26,7 +26,7 @@ foreach ($k in $SNABBA.Keys) {
     elseif (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item "Env:$k" $SNABBA[$k] }
 }
 # Namn och ord som taltolken ska känna igen (privat, gitignorerad)
-$tolkOrd = Join-Path $ROT 'brain\data	olk_ord.txt'
+$tolkOrd = Join-Path $ROT 'brain\data\tolk_ord.txt'
 if (-not $env:TWIN_TOLK_ORD -and (Test-Path $tolkOrd)) { $env:TWIN_TOLK_ORD = (Get-Content $tolkOrd -Raw -Encoding UTF8).Trim() }
 
 # namn, port, mapp, python, argument, miljö, matchning för -Stoppa
