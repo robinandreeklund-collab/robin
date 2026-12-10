@@ -514,10 +514,18 @@ class Twin:
         self.persona = (real if real.exists() else config.ROOT / "persona.md").read_text(encoding="utf-8")
         if self.listener == PUBLIK:  # främlingar: den offentliga personan, utan familj, vänner, ort och datum
             self.persona = (config.ROOT / "persona_publik.md").read_text(encoding="utf-8")
+        # Demominnet (TWIN_DEMO_MINNE=fil, brain/demo_minne.py): en egen databas med minnen som får visas för vem som helst.
+        # Bara den offentliga tvillingen söker i den, och den söker aldrig i något annat (hamtning.prepare).
+        fil = os.environ.get("TWIN_DEMO_MINNE")
+        self.demo_minne = None
+        if self.listener == PUBLIK and fil and os.path.exists(fil):
+            self.demo_minne = Memory(db.connect(fil), self.client, "demo")
+            self.demo_minne.rapport = lambda m: self.memory.rapport and self.memory.rapport(m)
+            self.persona = (config.ROOT / "persona_demo.md").read_text(encoding="utf-8")  # inget om tekniken: den hämtas ur minnet
         # Kanal (t.ex. WhatsApp, twin/whatsapp/brygga.py): en rad om hur ni pratar, och vilka verktyg som får användas.
         # verktyg=None: alla som lyssnaren får; set(): inga (systern på WhatsApp ska inte styra hemmet eller skriva minnen).
         self.kanal: str | None = None
-        self.verktyg: set[str] | None = None
+        self.verktyg: set[str] | None = set() if self.listener == PUBLIK else None  # främlingar: aldrig några verktyg
         self.last_skill: dict | None = None  # skill (med humör) för senaste repliken; servern skickar humöret till rösten
         self.ssp: dict | None = None  # pågående sten-sax-påse: {"val": "sten", "t": tid}
         self.camera: dict = {"jpg": None, "t": 0.0}  # senaste kamerabilden (sätts av webbservern före varje replik)
@@ -583,6 +591,13 @@ class Twin:
                      + "Hjälp med ett litet steg i taget, säg inte svaret.\n")
 
     def _system_prompt(self) -> str:
+        p = self._system_prompt_alla()
+        if self.demo_minne:  # en presentation, inget småprat: utan reglerna om skratt och motfrågor
+            bort = ("- Låt som när du pratar", "- Skratta när", "- Intervjua inte")
+            p = "".join(r for r in p.splitlines(keepends=True) if not r.startswith(bort))
+        return p
+
+    def _system_prompt_alla(self) -> str:
         """Den fasta delen (persona, vem, regler). Den ändras inte mellan replikerna, så att LM Studio kan
         återanvända sin cache för den och historiken. Det som ändras (tid, minnen, intervjuläget) står i _context."""
         who = ("Du pratar med Robin själv, din ägare. Han får se och ändra allt. Frågar han om ni ska träna, vad ni "
@@ -702,8 +717,9 @@ class Twin:
         # Inga minnen alls offentligt (2026-12-06): namnfiltret släppte igenom minnen utan namn, och den tyska demon sa
         # "Dienstag und Mittwoch bin ich im Büro in Stockholm, wenn die Kinder schlafen". Även jobbminnena har kunder,
         # tvister, kollegor och schemat; den offentliga personan (persona_publik.md) räcker för en demo.
+        # Undantaget är demominnet, som är skrivet för att visas.
         if pub:
-            memories, examples, dagbok, eps = [], None, None, None
+            memories, examples, dagbok, eps = [m for m in memories if m.get("demo")], None, None, None
         mem = "\n".join(fmt(m) for m in memories)
         core = "" if pub else self._core()
         dag = "\n".join(f"- {d['datum']}: {d['text']}" for d in dagbok or [])
@@ -886,6 +902,8 @@ class Twin:
 
     def _sjalv_rad(self) -> str:
         """om_mig.md när frågan gäller tvillingen själv, med siffrorna just nu."""
+        if self.demo_minne:  # demon visar att svaren hämtas ur minnet: ingen färdig text om tvillingen
+            return ""
         if not SJALV_ORD.search(getattr(self, "_senaste_fraga", "") or ""):
             return ""
         try:
@@ -1258,16 +1276,19 @@ class Twin:
                 except Exception:  # noqa: BLE001
                     pass
         threading.Thread(target=las, daemon=True, name="hjarnstrom").start()
+
+        def slapp():  # motorn ser att vi har gått och slutar räkna
+            try:
+                stream.response.extensions["network_stream"].get_extra_info("socket").shutdown(socket.SHUT_RDWR)
+            except Exception:  # noqa: BLE001
+                pass
         while True:
             try:
                 c = ko.get(timeout=0.01)
             except queue.Empty:
                 c = ko
             if self.avbruten and self.avbruten():
-                try:  # motorn ser att vi har gått och slutar räkna
-                    stream.response.extensions["network_stream"].get_extra_info("socket").shutdown(socket.SHUT_RDWR)
-                except Exception:  # noqa: BLE001
-                    pass
+                slapp()
                 return
             if c is ko:
                 continue
@@ -1275,7 +1296,11 @@ class Twin:
                 return
             if isinstance(c, Exception):
                 raise c
-            yield c
+            try:
+                yield c
+            except GeneratorExit:  # svaret släpptes mellan två bitar
+                slapp()
+                raise
 
     def prefetch(self, partial: str):
         """Förhämtning medan någon pratar (twin/app, delresultat från taligenkänningen): inbäddningen hamnar i cachen,
@@ -1398,7 +1423,15 @@ class Twin:
                               "siffror (12:55). Frågar ett barn om sitt eget schema säger du 'du'.\n</bakgrund>")
         look = self._look(text) if not proactive else None
         if look:
-            ctx = ctx.replace("</bakgrund>", "Bilden nedan är vad din kamera ser just nu: personen på bilden är den du "
+            if self.memory.rapport:  # demopanelen: en bild går in i hjärnan
+                import base64
+                import io
+                from PIL import Image
+                b, h = Image.open(io.BytesIO(base64.b64decode(look))).size
+                self.memory.rapport({"t": _tid.perf_counter(), "bredd": b, "hojd": h})
+            ctx = ctx.replace("</bakgrund>", "Bilden nedan visas för dig just nu. Svara utifrån det du faktiskt ser i den, "
+                              "och gissa inte på detaljer som inte syns tydligt.\n</bakgrund>") if self.camera.get("visad") else (
+                  ctx.replace("</bakgrund>", "Bilden nedan är vad din kamera ser just nu: personen på bilden är den du "
                               "pratar med (inte du själv), och 'jag' i frågan betyder den personen. Svara "
                               "utifrån den när frågan gäller det som syns, kort och naturligt, som om du tittar. Säg "
                               "bara det du faktiskt ser, och gissa inte på detaljer som inte syns tydligt.\n"
@@ -1410,7 +1443,7 @@ class Twin:
                               "En skiss av din egen arkitektur: jämför med det du vet om dig själv och peka ut felen "
                               "konkret och med humor. Kod: läs varje rad och hitta de verkliga buggarna, värst först, "
                               "med radnummer. Kalla inte korrekt kod för fel. Läs aldrig upp kod tecken för tecken.\n"
-                              "</bakgrund>")
+                              "</bakgrund>"))
             user = [{"type": "text", "text": ctx + text},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + look}}]
             if self._sprak_nu in SPRAK_LEDTRAD:

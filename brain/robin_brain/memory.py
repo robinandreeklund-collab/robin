@@ -18,6 +18,7 @@ v2 (2026-11-30, research/minne-sota-2026.md):
   förhämtningen medan någon pratar (twin/app) gör hämtningen gratis när meningen är klar.
 """
 import math
+import time
 import queue
 import re
 import sqlite3
@@ -110,6 +111,7 @@ _MAT_LOCK = threading.Lock()
 
 
 _RERANK_NERE = {"t": 0.0}
+INB_MS: dict = {}  # textnyckel -> så lång tid inbäddningen tog (den görs ofta i förväg och ligger sedan i cachen)
 
 
 def rerank(query: str, texter: list[str], timeout: float = 0.4) -> list[float] | None:
@@ -161,8 +163,8 @@ def _rerank_nere():
 
 
 class Memory:
-    def __init__(self, con, client):
-        self.con = con
+    def __init__(self, con, client, namn: str = ""):
+        self.con, self.namn = con, namn  # namn: skiljer demominnet från det riktiga i cachen
         self.client = client
         if config.EMBED_URL != config.LMSTUDIO_URL:  # språkmodellen på en annan server än minnesmodellen
             from openai import OpenAI
@@ -174,7 +176,12 @@ class Memory:
         out = [EMBED_CACHE.get(k) for k in keys]
         todo = [i for i, v in enumerate(out) if v is None]
         if todo:
+            t0 = time.perf_counter()
             r = self.client.embeddings.create(model=config.EMBED_MODEL, input=[texts[i] for i in todo])
+            if len(todo) == 1:
+                if len(INB_MS) > 500:
+                    INB_MS.clear()
+                INB_MS[keys[todo[0]]] = (time.perf_counter() - t0) * 1000
             v = np.array([d.embedding for d in r.data], dtype=np.float32)
             v /= np.linalg.norm(v, axis=1, keepdims=True)
             for j, i in enumerate(todo):
@@ -184,6 +191,16 @@ class Memory:
 
     def embed_one(self, text: str) -> np.ndarray:
         return self._embed([text])[0]
+
+    # rapport(dict): demopanelen får veta när en sökning är klar och hur lång tid den tog (server.py)
+    rapport = None
+
+    def _rapportera(self, query: str, t0: float, t_rr: float | None, rr_ms: float | None, av: int, kand: int, valda: int):
+        if self.rapport:
+            nu = time.perf_counter()
+            sok = ((t_rr or nu) - t0) * 1000 + INB_MS.get(_key(query), 0)
+            self.rapport({"t": nu, "sok_ms": round(sok), "rr_ms": None if rr_ms is None else round(rr_ms),
+                          "av": av, "kand": kand, "valda": valda})
 
     # ---------------- skriva ----------------
     def add(self, text: str, lager: str, person: str, kategori: str = "kunskap", sakerhet: float = 0.7,
@@ -267,7 +284,7 @@ class Memory:
         räknas upp (atkomster/senast_hamtad) ändrar inte signaturen."""
         sig = tuple(self.con.execute("SELECT COUNT(*), MAX(id), MAX(COALESCE(uppdaterad, skapad)), "
                                      "SUM(giltig_till IS NULL) FROM minnen").fetchone())
-        key = (listener if not is_owner else "*", is_owner, kategori, include_old)
+        key = (self.namn, listener if not is_owner else "*", is_owner, kategori, include_old)
         hit = _MAT_CACHE.get(key)
         if hit and hit[0] == sig:
             return hit[1], hit[2]
@@ -296,6 +313,7 @@ class Memory:
         if not rows:
             return []
         q = self.embed_one(query) if vec is None else vec
+        t0, t_rr, rr_ms = time.perf_counter(), None, None
         cos = mat @ q
         n = len(rows)
         idx = {r["id"]: i for i, r in enumerate(rows)}
@@ -339,8 +357,10 @@ class Memory:
         ce: dict[int, float] = {}
         if sortera and len(ordning) > 1:  # cross-encodern sorterar om de bästa (mätt: R@1 0,65 -> 0,72, ~15-25 ms)
             topp = ordning[:config.RERANK_N]
+            t_rr = time.perf_counter()
             p = rerank(query, [rows[i]["text"] for i in topp])
             if p is not None:
+                rr_ms = (time.perf_counter() - t_rr) * 1000
                 ce = {topp[j]: float(p[j]) for j in range(len(topp))}
                 ordning = [topp[j] for j in np.argsort(-np.array(p))] + ordning[config.RERANK_N:]
         chosen, used = [], 0
@@ -357,6 +377,7 @@ class Memory:
         for m, i in zip(out, chosen):  # rerankerns poäng (logit), när den kördes
             if i in ce:
                 m["ce"] = ce[i]
+        self._rapportera(query, t0, t_rr, rr_ms, n, min(len(ordning), config.RERANK_N), len(out))
         if track and out:  # räknas i bakgrunden: en commit (diskskrivning) mitt i ett svar tog ~4 ms och låste tabellen
             ids = [m["id"] for m in out]
             if (uppskjutet := getattr(self, "uppskjutet", None)) is not None:  # svar i förväg: räknas om det används

@@ -1,0 +1,14 @@
+# Arkitekturvideon (2026-12-10, engelska, ca 2 min): tvillingen hälsar välkommen, berättar vad den är och till för och går igenom
+# tekniken. Sam (också AI, påhittad röst) ger ordet och ställer korta tekniska frågor. Svaren hämtas ur demominnet (demo_minnen.txt).
+# Ljudet läses in med twin/app/demo_sam.py. avbryt=s: Sam avbryter s sekunder in i svaret. visa=hjarna: en bild av hjärnan just då.
+# En mening per fråga: en paus mitt i en fråga med två meningar räknas som att Sam har pratat klart.
+en|Please welcome everyone to the demo, and tell us what you are and what you are for.
+en|What happens in your architecture between my last word and your first one?
+en|Which models are you running, and what engine runs your brain?
+en|How do your memory search and your reranker work?
+en|visa=hjarna|Take a look at this picture of your own brain right now and tell me what you see.
+en|What did you change to cut the waiting time in half?
+en|Explain step by step how your face is drawn while you speak.
+en|avbryt=5|Wait, what happens inside the system when I interrupt you like this?
+en|What are the known problems that you still have?
+en|Thank you for showing us this, and please say goodbye to everyone watching.

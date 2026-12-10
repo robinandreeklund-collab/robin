@@ -300,7 +300,7 @@ class Session:
             self._maybe_transcribe()
 
     def _sprak_klart(self) -> bool:
-        return self.ears is None or getattr(self, "sprak", "auto") == "sv" or self.sprak_koll_s > 0
+        return self.ears is None or getattr(self, "sprak", "auto") != "auto" or self.sprak_koll_s > 0  # låst språk: ingen koll att vänta på
 
     def _maybe_strom(self):
         n, end = len(self.a16), self._speech_end()

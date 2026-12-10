@@ -1,5 +1,10 @@
 # Robin: a digital twin that answers before the silence gets awkward
 
+https://github.com/user-attachments/assets/e23a889e-dd02-4e83-91fd-fed6d8318194
+
+*The twin explains how it works, live. Sam, the host, is an AI too, with questions recorded in advance. The brain on the right
+shows each part of the system with its measured time. [Watch it in 1080p](docs/twin-demo.mp4) or [see how it was made](docs/demo-script.md).*
+
 Open a browser, say something, and Robin answers: with Robin's face, Robin's voice and Robin's memories. Except that it is
 an AI, and the ears, the brain, the voice and the face all run on **one graphics card at home**.
 
@@ -169,7 +174,7 @@ directly comparable with the app.
 ## Privacy and safety
 
 - **The models run at home.** Photos, video, voice samples, memories and conversations are in folders that git ignores:
-  `twin/private/`, `twin/voice/ljud|samtal|prov/` and `brain/data/`.
+  `twin/private/`, `twin/voice/ljud|samtal|prov/` and `brain/data/`. The demo video above is the exception, and Robin approved it.
 - **Some things do leave the house.** A conversation in Google Meet or on WhatsApp passes through that service, and some home
   commands are sent to Google as text.
 - **Nothing is done in advance.** Drafts that try to save something or use a tool were tested on a copy of the database, and all

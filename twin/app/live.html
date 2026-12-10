@@ -186,17 +186,25 @@
   let subs = [], subVisad = '', subFn = null, subSlut = 0;
   const TECKEN_S = 14;
   function subVisa(t) { if (t !== subVisad) { subVisad = t; if (subFn) subFn(t); } }
+  function ordHittills(c, now, fore) {  // frasens ord som har börjat höras; fore: undertexten ligger en aning före
+    const len = c.text.length;
+    const andel = c.t1 !== null ? (now - c.t0) / Math.max(0.2, c.t1 - c.t0) : (now - c.t0) * TECKEN_S / Math.max(1, len);
+    const upp = Math.min(len, fore ? andel * len * 1.05 + 1 : andel * len);
+    const ord = c.text.split(' '); let pos = 0, n = 0;
+    for (const w of ord) { if (pos <= upp) n++; pos += w.length + 1; }
+    return ord.slice(0, n).join(' ');
+  }
+  // Avbrott: det som hann höras av just det här svaret (hjärnans historik ska inte få resten).
+  function sagt(svar) {
+    if (!actx) return '';
+    return subs.filter(x => x.svar === svar && x.t0 <= actx.currentTime).map(x => ordHittills(x, actx.currentTime, false)).join(' ');
+  }
   function subTick(now) {
     let c = null;
     for (const x of subs) if (x.t0 <= now) c = x;
     if (!c) { if (subVisad && now > subSlut + 2.5) subVisa(''); return; }
     if (c.t1 !== null && now > c.t1) { subSlut = c.t1; if (now > c.t1 + 2.5 && c === subs[subs.length - 1]) { subs = []; subVisa(''); return; } }
-    const len = c.text.length;
-    const andel = c.t1 !== null ? (now - c.t0) / Math.max(0.2, c.t1 - c.t0) : (now - c.t0) * TECKEN_S / Math.max(1, len);
-    const upp = Math.min(len, andel * len * 1.05 + 1);  // ordet visas när det börjar sägas
-    const ord = c.text.split(' '); let pos = 0, n = 0;
-    for (const w of ord) { if (pos <= upp) n++; pos += w.length + 1; }
-    subVisa(ord.slice(0, n).join(' '));
+    subVisa(ordHittills(c, now, true));  // ordet visas när det börjar sägas
   }
   // Talet väntar inte på köade lyssnarbilder: de som ligger kvar före talet spelas ihop på högst KORT_S sekunder. Huvudet
   // gör samma rörelse, bara fortare, så talet börjar där lyssnandet slutade.
@@ -219,6 +227,7 @@
     frames.splice(i).forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); });
     tNext = Math.max(t, now + 0.031);
   }
+  let horFn = null, hordSvar = null, ljudFn = null;  // demopanelen: när svarets första ljud spelas, och allt ljud med sin speltid
   function schedule(item) {
     const now = actx.currentTime;
     if (item.buf && started && item.kFran !== null) slappFran(item.kFran, now);
@@ -238,9 +247,11 @@
     item.blobs.forEach((blob, k) => frames.push({ t: start + k * step, blob, bmp: null, p: null, k: item.k === null ? null : item.k + k }));
     tNext = start + item.dur;
     if (item.buf) talTill = tNext;
+    if (item.buf && ljudFn) ljudFn(item.buf.getChannelData(0), item.buf.sampleRate, performance.now() + (start - now) * 1000);
+    if (item.buf && item.svar && item.svar !== hordSvar) { hordSvar = item.svar; if (horFn) horFn(item.svar, performance.now() + (start - now) * 1000); }
     if (item.text) {
       if (subs.length && subs[subs.length - 1].t1 === null) subs[subs.length - 1].t1 = start;
-      subs.push({ t0: start, t1: null, text: item.text });
+      subs.push({ t0: start, t1: null, text: item.text, svar: item.svar });
     }
   }
   // Startbild: en ny ström som börjar i tomgångsbild startVid tar över först när tomgångsvideon visar just den
@@ -319,7 +330,7 @@
       stat.avkodning_ms += performance.now() - td;
       // analys_lagg.py: när paketet kom (s från frågan), dess ljudlängd och hur mycket som låg köat före det
       stat.ankomst.push([+((td - stat.t0) / 1000).toFixed(3), +dur.toFixed(3), started ? Math.round((tNext - actx.currentTime) * 1000) : null]);
-      const item = { buf, dur, blobs, text: ev.text || null, k: ev.k ?? null, kFran: ev.k_fran ?? null };
+      const item = { buf, dur, blobs, text: ev.text || null, k: ev.k ?? null, kFran: ev.k_fran ?? null, svar: ev.svar ?? null };
       if (started) schedule(item);
       else { pend.push(item); pendDur += dur; if (pendDur >= BUFFER_S) flush(); }
     });
@@ -396,10 +407,10 @@
   })();
 
   window.__twin = { play, stop() { stop(); rtStop(); }, frame, freeze, react, reacting: () => !!reacting, ensureCtx() { idle.play().catch(() => {}); actx = actx || new AudioContext(); actx.resume(); },
-    rt: { push: rtPush, end: rtEnd, done: rtDone, active: () => active, mark: rtMark,
+    rt: { push: rtPush, sagt, end: rtEnd, done: rtDone, active: () => active, mark: rtMark,
       ahead: () => (active && actx ? Math.max(0, tNext - actx.currentTime) + pendDur : 0),
       kNu: () => (active && cur && cur.k !== null && cur.k !== undefined ? cur.k : null),
-      startVid(c) { startVid = c; }, onSub(fn) { subFn = fn; } } };
+      startVid(c) { startVid = c; }, onSub(fn) { subFn = fn; }, onHord(fn) { horFn = fn; }, onLjud(fn) { ljudFn = fn; } } };
   addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
 })();
 </script>

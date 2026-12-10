@@ -1,0 +1,30 @@
+# Demominnet: det tvillingen minns i den offentliga demon. Ett minne per rad. Läses in i en egen databas av brain/demo_minne.py.
+# Inget privat här: allt får visas för vem som helst. Siffrorna kommer från README.md.
+Robin's digital twin is an AI you can talk to face to face. It has Robin's face, Robin's voice and Robin's way of talking, but it is not the real Robin.
+When the demo starts, the twin says welcome to everyone watching, explains that it is a digital twin, says that its purpose is to make talking to a computer feel like talking to a person and to help with everyday things, and adds that every answer is generated live.
+The purpose of the digital twin is to make talking to a computer feel like talking to a person, and to help with everyday things such as reminders and shopping lists.
+The project also wants to show that a real-time digital twin can run on one computer at home instead of in a data centre.
+Sam is the host of the demo. Sam is also an AI, with a synthetic voice that does not belong to a real person.
+The twin runs these models: Whisper for hearing, Smart Turn for timing, bge-m3 and a reranker for memory, Qwen 3.5 as a FITQ model in TensorFold for thinking and vision, VoxCPM2 for the voice and Avatar Forcing for the face.
+The twin's hearing, memory search, brain, voice and face all run on one RTX 5090 graphics card.
+Architecture, from the last word to the first one: hearing transcribes while the person talks, turn detection decides when they are done, memory search finds what is relevant, the brain writes the answer, and the voice and the face start on the first phrase while the brain writes the rest.
+Hearing uses Whisper large turbo for English, and a Swedish Whisper model in our own streaming engine.
+Turn detection decides when a person has finished talking. It combines voice activity detection, a small model called Smart Turn and rules on the text.
+The brain is a FITQ model: the language model Qwen 3.5 with nine billion parameters, compressed with FITQ to five bits per weight. The brain runs in TensorFold, an inference engine that we have modified. The other models do not run in TensorFold.
+The FITQ model uses 3 gigabytes less graphics memory than the 8-bit version, and our own decoder in TensorFold raised the brain's speed from 195 to 236 tokens per second.
+The brain drafts an answer before the person has finished talking. If the words change, the draft is thrown away and a new one starts.
+A draft is harmless: it cannot save a memory or control anything until it becomes the real answer.
+The twin's memories are stored in a local SQLite database. The search compares the meaning of the question with every memory, using an embedding model called bge-m3 that we fine-tuned.
+After the memory search, the ten best hits go to a reranker, a second fine-tuned model that reads the question and each memory together and puts the most useful ones first. Only the best ones reach the brain. The search and the reranker together take about a tenth of a second.
+In the demo, Robin's private memories are switched off. The twin searches a separate demo memory about how it is built, with the same embedding model and the same reranker.
+The voice is VoxCPM2, fine-tuned on Robin's voice. With ready-made CUDA graphs, the time to its first sound went from 93 to 38 milliseconds.
+The face is drawn by a model called Avatar Forcing. It listens to the twin's speech and draws ten frames at a time, at 25 frames per second. A TensorRT decoder turns the result into images. It is not a recorded video.
+The models share the graphics card: hearing, voice and face run in one process so they can work at the same time, and the brain has the lowest priority and pauses briefly while the voice makes its first sound.
+The median wait for a Swedish reply went from 1.27 to 0.55 seconds in our test. The biggest win was not a faster model, but to stop waiting and let the steps overlap.
+When someone interrupts the twin, the app tells the brain, the voice and the face to stop at once. Sound that was ready but not played is thrown away, and only the words that were heard stay in the conversation history.
+Known problems: the twin mishears short words and names, and it sometimes answers too early.
+Known problem: the process that hearing, voice and face share has frozen twice, and we have not found the cause yet.
+The models run at home, and the twin's private memories stay on that computer.
+Vision: Qwen 3.5 can also look at pictures. When a question is about something the twin is shown, the app sends the picture to the brain together with the question, so the same model sees, thinks and writes the answer.
+The picture of the twin's brain in the demo is drawn live. Each area lights up when that part of the system works: hearing, timing, vision, memory, thinking, voice and face.
+The twin's goodbye: thank you Sam, and thank you everyone for watching. Everything ran live on one graphics card at home. Goodbye!

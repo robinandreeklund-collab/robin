@@ -236,6 +236,7 @@
   const vem = new URLSearchParams(location.search).get('vem') || 'robin';
   // ?test=1 (demo_matte.mjs): inget sparas, varken samtal, minnen eller röst. Mattedemon 2026-12-03 körde som den
   // riktiga Elton och skapade falska minnen ("Elton har svårt att förstå vad ett bråk är").
+  const PANEL = window.__panel || null, SPRAK = new URLSearchParams(location.search).get('sprak');  // demon (panel.html)
   const TESTLAGE = new URLSearchParams(location.search).get('test') === '1';
   const $ = id => document.getElementById(id);
   const statusEl = $('status'), sub = $('sub'), you = $('you'), txt = $('txt'), mic = $('mic'), hint = $('hint');
@@ -244,7 +245,8 @@
   // Tillståndet styr färgen på pricken och ringen runt mikrofonen (CSS: body[data-state]) och hjälptexten under.
   const HINTS = { '': 'Klicka på mikrofonen för att prata', 'listening-idle': 'Prata bara – jag lyssnar',
     listening: 'Jag hör dig …', thinking: '', speaking: 'Håll mellanslag för att avbryta' };
-  function setStatus(k, label) { document.body.dataset.state = k; statusEl.lastChild.textContent = label; hint.textContent = HINTS[k] ?? ''; }
+  function setStatus(k, label) { document.body.dataset.state = k; const o = PANEL ? PANEL.ord : x => x;
+    statusEl.lastChild.textContent = o(label); hint.textContent = o(HINTS[k] ?? ''); }
   // Hans undertext: varje fras i en egen markerad rad (läsbar mot videon).
   function setSub(t) { sub.replaceChildren(); if (t) { const s = document.createElement('span'); s.textContent = t; sub.append(s); } }
   let toastT = 0;
@@ -265,10 +267,23 @@
     playing = false; lastPlayEnd = Date.now();
     if (myGen === gen && !busy) { idleStatus(); setTimeout(() => { if (!playing) setSub(''); }, 2500); }
   }
+  // Svaret som räknas eller spelas just nu. Avbryts det får servern veta det direkt, med det som hann höras: förut
+  // räknade den klart röst och ansikte för ett svar ingen hörde, och historiken fick hela svaret.
+  let pagar = null;
+  function stoppaSvar() {
+    if (!pagar) return;
+    const { svar, ctl } = pagar, t = twin(); pagar = null;
+    if (PANEL) PANEL.avbrott(svar);
+    fetch('/api/avbruten', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ svar, sagt: t && t.rt && t.rt.sagt ? t.rt.sagt(svar) : '', ...(PANEL ? { panel: true } : {}) }) })
+      .then(r => PANEL && r.json().then(d => PANEL.stopp(svar, d.stopp_ms))).catch(() => {});
+    ctl.abort();
+  }
   function interrupt() {
+    stoppaSvar(); busy = false;  // före stop(), som glömmer vad som hörts
     // avbryter han medan han pratar i den levande strömmen är strömmen slut (nästa börjar om från tomgången)
     if (playing && typeof lsid !== 'undefined' && lsid) { lsid = null; narvaro = false; talPagar = false; }
-    gen++; queue.length = 0; twin() && twin().stop(); playing = false;
+    gen++; queue.length = 0; twin() && twin().stop(); playing = false; idleStatus();
   }
 
   function chip(label, args) {
@@ -291,13 +306,14 @@
     text = text.trim(); if (!text) return;
     // Levande ström (närvaron är igång): svaret fortsätter i samma ström, ansiktet lever medan han tänker
     const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
-    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else { gen++; queue.length = 0; }
+    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else { stoppaSvar(); gen++; queue.length = 0; }
     const myGen = gen; busy = true;
     you.textContent = text; you.classList.add('show'); setTimeout(() => you.classList.remove('show'), 4000);
     setSub(''); setStatus('thinking', 'Tänker');
     if (typeof proactiveStreak !== 'undefined') { proactiveStreak = 0; lastActivity = Date.now(); }  // Robin pratade
-    await ask({ text, vem: speaker || seen || vem, ...(sprak ? { sprak } : {}), ...(TESTLAGE ? { test: true } : {}) }, myGen);
-    busy = false; if (!playing && myGen === gen) idleStatus();
+    sprak = sprak || SPRAK;
+    await ask({ text, vem: vem === 'publik' ? vem : speaker || seen || vem, ...(sprak ? { sprak } : {}), ...(TESTLAGE ? { test: true } : {}) }, myGen);
+    if (myGen === gen) { busy = false; if (!playing) idleStatus(); }
     if (typeof refreshProgress === 'function') refreshProgress();
   }
 
@@ -312,7 +328,11 @@
       if (window.__camGrab && !body.proaktiv) body.bild = window.__camGrab();  // vad kameran ser just nu
       body.skarm = { w: innerWidth, h: innerHeight, dpr: devicePixelRatio };  // bildstorleken anpassas efter skärmen
       if (t.rt.onSub) t.rt.onSub(setSub);
-      const res = await fetch('/api/rt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const svar = body.svar = Math.random().toString(36).slice(2), ctl = new AbortController();
+      pagar = { svar, ctl };
+      if (PANEL) { body.panel = true; PANEL.start(svar); t.rt.onHord(PANEL.hord); t.rt.onLjud(PANEL.ljud); }
+      try {
+      const res = await fetch('/api/rt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal });
       const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', started = false;
       for (;;) {
         const { value, done } = await reader.read(); if (done) break;
@@ -322,8 +342,9 @@
           const ev = JSON.parse(line); if (myGen !== gen) continue;
           if (ev.type === 'av') {
             if (!started) { started = true; playing = true; if (lev) talPagar = true; setStatus('speaking', 'Pratar'); }
-            t.rt.push(ev);  // undertexten visas av live.html när ljudet spelas (onSub), inte när paketet kommer
+            ev.svar = svar; t.rt.push(ev);  // undertexten visas av live.html när ljudet spelas (onSub), inte när paketet kommer
           } else if (ev.type === 'end') { if (ev.lev) talPagar = false; else t.rt.end(ev.resume); }
+          else if (ev.type === 'steg') PANEL && PANEL.steg(svar, ev);
           else if (ev.type === 'tool') chip(ev.label, ev.args);
           else if (ev.type === 'tavla') visaTavla(ev);
           else if (ev.type === 'skill') chip('Skill: ' + ev.titel, { text: 'Humör: ' + ({ neutral: 'neutral', glad: 'glad', lugn: 'lugn', bestamd: 'bestämd', busig: 'busig', berattande: 'berättande' }[ev.humor] || ev.humor) });
@@ -334,6 +355,8 @@
       if (lev) talPagar = false;
       if (started && myGen === gen) { busy = false; await (lev ? t.rt.mark() : t.rt.done()); playing = false; lastPlayEnd = Date.now(); }
       if (!started) t.ensureCtx && t.ensureCtx();
+      } catch (e) { if (!ctl.signal.aborted) throw e; }  // avbrutet: nästa svar har redan tagit över
+      finally { if (pagar && pagar.svar === svar) pagar = null; }
       return;
     }
     body.frame = t.frame ? t.frame() : null;
@@ -389,7 +412,15 @@
     // Utan det missades början på talet i 65 % av Robins korta repliker (17 % förut): ett svagt block på 21 ms räckte.
     const ef = s / block.length, rms = Math.sqrt((ef + (efForra ?? ef)) / 2); efForra = ef;
     const listening = pushToTalk || (handsFree && !twinBusy());
+    if (PANEL) PANEL.mik(listening ? rms : 0, ms);
     document.documentElement.style.setProperty('--lvl', listening ? Math.min(1, Math.max(0, (rms - noise) * 14)).toFixed(3) : 0);
+    // Demon med Sam: hans ljud kommer på en egen kanal utan tvillingens röst, så börjar han prata mitt i svaret är det ett avbrott.
+    if (!listening && PANEL && PANEL.sam && (busy || playing)) {
+      preroll.push(block); while (preroll.length * ms > VAD.prerollMs) preroll.shift();
+      voiceMs = rms > 0.008 ? voiceMs + ms : 0;
+      if (voiceMs >= VAD.startMs) interrupt();
+      return;
+    }
     if (!listening) { if (recState === 'speech' && !pushToTalk && !ending) resetListen(); preroll = []; return; }
     if (recState === 'idle') { const a = 0.05 * ms / 42.7; noise = (1 - a) * noise + a * Math.min(rms, noise * 3 + 0.002); }  // brusgolvet följer rummet
     const speaking = pushToTalk || rms > Math.max(noise * 3.5, 0.008);
@@ -548,11 +579,12 @@
     if (body.byteLength) lyssnaSkicka(body, false);
     chain = chain.then(async () => {
       if (mySid !== sid) return;
-      let r;
+      let r; const tSkick = performance.now();
       try {
-        r = await (await fetch(`/api/listen?sid=${mySid}&sr=${sr}&final=${final ? 1 : 0}${TESTLAGE ? '&test=1' : ''}`, { method: 'POST', body })).json();
+        r = await (await fetch(`/api/listen?sid=${mySid}&sr=${sr}&final=${final ? 1 : 0}${TESTLAGE ? '&test=1' : ''}${vem === 'publik' ? '&vem=publik' : ''}${SPRAK ? '&sprak=' + SPRAK : ''}${PANEL ? '&panel=1' : ''}`, { method: 'POST', body })).json();
       } catch (e) { return; }
       if (mySid !== sid) return;
+      if (PANEL) PANEL.lyssna(r, tSkick, mySid);
       if (r.partial && r.state === 'listening') { you.textContent = r.partial; you.classList.add('show');
         if (/\b(haha|hehe|hihi|ha ha)\b/i.test(r.partial.slice(-30))) tryReact('lyssna_skratt', 1500); }
       if (r.state === 'done') {
@@ -822,10 +854,10 @@
   }
   async function halsaPa(name) {
     const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
-    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else gen++;
+    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else { stoppaSvar(); gen++; }
     const myGen = gen; busy = true; setStatus('thinking', 'Hälsar');
     await ask({ text: '', proaktiv: true, halsa: true, vem: name, ...(TESTLAGE ? { test: true } : {}) }, myGen);
-    busy = false; if (!playing && myGen === gen) idleStatus();
+    if (myGen === gen) { busy = false; if (!playing) idleStatus(); }
   }
 
   // ---- intervjuläge: tvillingen tar initiativet när Robin sitter tyst vid datorn ----
@@ -875,10 +907,10 @@
   }, 1000);
   async function sendProactive() {
     const lev = narvaro && lsid && twin().rt && twin().rt.mark && !playing;
-    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else gen++;
+    if (!lev) { if (narvaro) await narvaroSlut(); interrupt(); } else { stoppaSvar(); gen++; }
     const myGen = gen; busy = true; setStatus('thinking', 'Funderar på en fråga');
     await ask({ text: '', proaktiv: true, vem: 'robin' }, myGen);
-    busy = false; if (!playing && myGen === gen) idleStatus(); refreshProgress();
+    if (myGen === gen) { busy = false; if (!playing) idleStatus(); } refreshProgress();
   }
 
   // ---- knappar: din bild, dölj allt, skriv ----
@@ -893,7 +925,7 @@
   });
 
   // ---- start: ljud kräver en knapptryckning; tvillingen hälsar ----
-  if (vem !== 'robin') {  // barnen: "pappa"
+  if (vem !== 'robin' && vem !== 'publik') {  // barnen: "pappa"
     const Name = vem.charAt(0).toUpperCase() + vem.slice(1);
     $('startName').textContent = `Hej ${Name}!`; document.querySelector('#start .tagline').textContent = 'Prata med AI-pappa';
   }
@@ -906,13 +938,15 @@
       const r = await (await fetch('/api/redo' + (forsta ? '?vakna=1' : ''))).json();
       varm = r.redo;
       $('start').classList.toggle('varmer', !varm);
-      $('startText').textContent = varm ? 'Starta samtal' : `Värmer upp … (${r.steg})`;
+      $('startText').textContent = PANEL ? (varm ? 'Start talking' : 'Warming up …') : varm ? 'Starta samtal' : `Värmer upp … (${r.steg})`;
     } catch (e) { varm = true; $('start').classList.remove('varmer'); $('startText').textContent = 'Starta samtal'; return; }
     if (!varm) setTimeout(() => vantaVarm(false), 1000);
   })();
   $('start').onclick = async () => {
     if (!varm) return;
-    $('start').remove(); twin().ensureCtx(); startCamera(); setHandsFree(true); refreshProgress(); samtalIgang = true;
+    $('start').remove(); twin().ensureCtx(); if (!PANEL) startCamera(); if (!PANEL || !PANEL.sam) setHandsFree(true); refreshProgress(); samtalIgang = true;
+    if (PANEL && PANEL.sam) PANEL.samKor();
+    if (PANEL) return;  // demon: ingen kamera och ingen svensk hälsning
     halsade[vem] = Date.now();  // startfrasen hälsar redan på den som öppnade appen
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
     const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();

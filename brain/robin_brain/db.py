@@ -139,10 +139,10 @@ CREATE TABLE IF NOT EXISTS somn (id INTEGER PRIMARY KEY, tid TEXT NOT NULL, resu
 """
 
 
-def connect() -> sqlite3.Connection:
+def connect(fil=None) -> sqlite3.Connection:
     config.DATA.mkdir(parents=True, exist_ok=True)
     # Webbservern hanterar varje anrop i en egen tråd; anropen per tvilling serialiseras där med ett lås.
-    con = sqlite3.connect(config.DATA / "tvilling.db", check_same_thread=False, timeout=15)
+    con = sqlite3.connect(fil or config.DATA / "tvilling.db", check_same_thread=False, timeout=15)
     con.row_factory = sqlite3.Row
     # WAL (2026-12-03): läsare och skrivare stör inte varandra (appen, bakgrundsjobben och träffräknaren kör samtidigt)
     # och en commit skriver bara loggen: ~4 ms -> under 1 ms. Kopiera databasen med kopiera(), inte filkopiering.

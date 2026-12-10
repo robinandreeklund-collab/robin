@@ -111,7 +111,9 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
         t = lap("inbaddning", t)
         pub = twin.listener == "publik"  # främlingar: inga minnen, episoder eller livslogg (twin._context)
         if pub:
-            u.memories = []
+            demo = getattr(twin, "demo_minne", None)  # demons egen databas, aldrig den riktiga
+            u.memories = [{**m, "demo": True} for m in demo.search(sok, twin.listener, False, k=7, min_score=-1, vec=vec,
+                                                                   budget_chars=2000)] if demo else []
         elif u.gate == "om":
             u.memories = mem.search(sok, twin.listener, twin.is_owner, k=14, min_score=0.3, vec=vec, ents=u.ents,
                                     budget_chars=2400, track=not twin.skugga)
@@ -139,7 +141,8 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
                 u.dagbok = _dagbok(con, vec, k=1 if u.livslogg else 2)
                 t = lap("dagbok", t)
         try:
-            u.skill = skills.choose(mem, text, twin.listener, twin.is_owner)
+            if not getattr(twin, "demo_minne", None):  # demon: inga färdiga instruktioner, bara det minnet ger
+                u.skill = skills.choose(mem, text, twin.listener, twin.is_owner)
             u.examples = ordbok.examples_for(con, mem, vec)
         except Exception as e:  # stilen får aldrig stoppa ett svar
             print("stil:", e, flush=True)

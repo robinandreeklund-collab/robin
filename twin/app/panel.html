@@ -1,0 +1,341 @@
+<!-- Demopanelen (?panel=1, gärna med &sprak=en&vem=publik): stegen i svaret live bredvid ansiktet, på engelska.
+     Servern skickar "steg" när de händer (_rt i server.py), lyssnandet kommer från /api/listen och "Heard" från uppspelningen
+     (live.html). Nollan är sista ordet (tystnaden servern mätte), eller Enter när frågan skrivs. Inget här är påhittat. -->
+<style>
+  /* ansiktet till vänster, hjärnan på mörk botten till höger */
+  .medpanel video, .medpanel #rt, .medpanel #talk { transform: translateX(-24.5vw); height: 90.7vh; bottom: auto; } .medpanel #bg { display: none; } body.medpanel { background: #05080e; }
+  #morker { position: fixed; inset: 0; z-index: 5; pointer-events: none;
+    background: linear-gradient(90deg, #05080e 0, rgba(5,8,14,0) 9%, rgba(5,8,14,0) 36%, #05080e 50.5%), linear-gradient(0deg, #05080e 19%, rgba(5,8,14,0) 36%); }
+  #dp { position: fixed; z-index: 6; left: 51vw; right: 0; top: 0; bottom: 200px; color: #fff; font: 16px/1.35 system-ui, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums; pointer-events: none; }
+  #dp canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #dpTopp { position: absolute; right: 40px; top: 30px; text-align: right; }
+  #dp .tal { font-size: 92px; font-weight: 700; line-height: 1; letter-spacing: -.035em; }
+  #dp .tal small { font-size: 32px; font-weight: 600; margin-left: 6px; letter-spacing: 0; }
+  #dp .tal.tom { color: #5d6675; }
+  #dp .under { color: #fff; margin-top: 8px; font-size: 25px; font-weight: 500; }
+  #dp .omr { position: absolute; width: 226px; text-shadow: 0 0 10px #05080e, 0 0 4px #05080e; }
+  #dp .omr b { font-size: 31px; line-height: 1.15; font-weight: 700; display: block; } #dp .omr b::before { content: ""; display: inline-block; width: 15px; height: 15px; margin-right: 11px; border-radius: 50%;
+    box-sizing: border-box; border: 3px solid var(--f); vertical-align: 3px; } #dp .omr.pa b::before { background: var(--f); box-shadow: 0 0 14px var(--f); }
+  #dp .omr small { color: #c3cad5; font-size: 19px; display: block; }
+  #dp .omr .vad { color: #fff; font-size: 24px; line-height: 1.25; font-weight: 550; min-height: 2.5em; margin-top: 3px; white-space: pre-line; }
+  #dp .omr.namnd b { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 5px; text-decoration-color: var(--f); }
+  #dp .matt { position: absolute; right: 40px; bottom: 8px; display: flex; gap: 44px; text-align: left; }
+  #dp .matt b { font-size: 25px; font-weight: 700; margin-right: 9px; } #dp .matt span { color: #c3cad5; font-size: 20px; }
+  .medpanel #who b { font-size: 34px; } .medpanel #who small { font-size: 19px; color: #fff; } .medpanel #who, .medpanel #who * { text-shadow: 0 0 10px #000, 0 0 4px #000; } .medpanel #who #status, .medpanel #who #status * { font-size: 21px; }
+  .medpanel #you { font-size: 24px; color: #fff; text-shadow: 0 0 8px #000; } .medpanel #you::before { font-size: 18px; } .medpanel #sub { font-size: 33px; } .medpanel #sub span { background: rgba(0,0,0,.72); }
+  .medpanel #who, .medpanel #captions, .medpanel #dock { z-index: 31; } .medpanel #captions, .medpanel #dock { left: 25.5vw; max-width: 45vw; width: max-content; }
+  .medpanel #scrimBot { display: none; }
+  #remsa { position: fixed; z-index: 29; left: 20px; right: 20px; bottom: 6px; height: 204px; pointer-events: none; }
+  #remsa canvas { width: 100%; height: 100%; display: block; }
+  .medpanel #controls, .medpanel #hint { display: none; } .medpanel #dock { bottom: 226px; z-index: 31; }
+  .medpanel #captions { bottom: 228px; } .medpanel.typing #captions { bottom: 290px; }
+  .medsam #you::before { content: "Sam" !important; }
+  #visad { position: fixed; z-index: 30; left: 28px; top: 150px; width: 300px; opacity: 0; transform: translateY(14px) scale(.96); transition: opacity .35s, transform .35s; color: #fff;
+    font: 600 21px/1.5 system-ui, "Segoe UI", sans-serif; text-shadow: 0 0 8px #000; pointer-events: none; } #visad.show { opacity: 1; transform: none; }
+  #visad img { display: block; width: 100%; border-radius: 14px; box-shadow: 0 0 0 2px rgba(217,131,36,.9), 0 0 34px rgba(217,131,36,.35); margin-bottom: 8px; }
+  #slutkort { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; text-align: center; background: #0e1116; color: #fff;
+    font: 24px/1.5 system-ui, "Segoe UI", sans-serif; opacity: 0; pointer-events: none; transition: opacity .8s; }
+  #slutkort.show { opacity: 1; } #slutkort b { display: block; font-size: 52px; line-height: 1.2; letter-spacing: -.02em; margin-bottom: 18px; } #slutkort span { color: #b4bcc8; }
+  .medpanel #top, .medpanel #self { display: none; }
+  .medpanel #you::before { content: "You"; }
+  @media (max-width: 1100px) { #dp { zoom: .8; right: 10px; } }
+</style>
+<div id="morker"></div>
+<div id="dp" aria-live="off">
+  <canvas id="dpHj"></canvas><canvas id="dpLin"></canvas>
+  <div id="dpTopp"><div class="tal tom" id="dpTal">–</div><div class="under" id="dpUnder">Say something</div></div>
+  <div id="dpRader"></div>
+  <div class="matt">
+    <div><b id="dpFore">–</b><span>video ready ahead</span></div>
+    <div><b id="dpGpu">–</b><span>RTX 5090 load</span></div>
+    <div><b id="dpVram">–</b><span>GPU memory</span></div>
+  </div>
+</div>
+<div id="slutkort"><div><b>Generated live on one RTX 5090</b>The twin is an AI version of Robin.<br>Sam is an AI host. Sam's questions were recorded in advance with a synthetic voice.<br><span>Face: Avatar Forcing · Voice: VoxCPM2 · Brain: Qwen 3.5 9B in TensorFold · Memory: bge-m3</span></div></div>
+<div id="visad"><img alt=""><span>Sam shows this picture</span></div>
+<div id="remsa"><canvas id="remsaC"></canvas></div>
+<script src="/hjarna3d.js"></script>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id), nu = () => performance.now();
+  // id, namn, var i hjärnan, orden som tvillingen säger om den, etikettens plats (andel av ytan) och sidan linjen går från
+  const RADER = [['oron', 'Hearing', 'temporal lobe', /\b(ears?|hear(ing)?|listen(s|ing)?|transcri\w+|whisper)\b/i, .52, .735, 't'],
+    ['tur', 'Timing', 'cerebellum', /\b(turn|silence|finished|timing)\b/i, .77, .735, 't'],
+    ['syn', 'Vision', 'occipital lobe', /\b(vision|see(s|ing)?|look(s|ing)?|images?|pictures?)\b/i, .80, .235, 'v'],
+    ['minne', 'Memory', 'hippocampus', /\b(memor(y|ies)|remember\w*|rerank\w*|embedding\w*|search(es|ed)?)\b/i, .275, .735, 't'],
+    ['hjarna', 'Thinking', 'frontal lobe', /\b(brain|language model|qwen|draft(s|ed|ing)?|tensorfold)\b/i, .03, .03, 'b'],
+    ['rost', 'Voice', "Broca's area", /\b(voice|speaks?|vox\w*|sound)\b/i, .03, .735, 't'],
+    ['ansikte', 'Face', 'motor cortex', /\b(face|lips?|frames?|avatar|drawn?|draws)\b/i, .35, .03, 'b']];
+  const INNE = new Set(['oron', 'tur', 'syn']), el = {}, fargen = id => id === 'minne' ? '#d55181' : INNE.has(id) ? '#d98324' : '#3a9be8';
+  for (const [id, namn, del_, , lx, ly] of RADER) {
+    const r = document.createElement('div'); r.className = 'omr'; r.style.cssText = `left:${lx * 100}%;top:${ly * 100}%;--f:${fargen(id)}`;
+    r.innerHTML = `<b>${namn}</b><small>${del_}</small><div class="vad"></div>`;
+    $('dpRader').append(r); el[id] = { r, vad: r.querySelector('.vad'), pa: false };
+  }
+  const hj = window.Hjarna($('dpHj')), lin = $('dpLin'), lg = lin.getContext('2d');
+  const ORD = { Redo: 'Ready', Lyssnar: 'Listening', 'Hör dig': 'Listening', 'Tänker': 'Thinking', Pratar: 'Speaking', 'Lyssnar klart …': 'Finishing listening …',
+    'Klicka på mikrofonen för att prata': 'Click the microphone to talk', 'Prata bara – jag lyssnar': 'Just talk, I am listening',
+    'Jag hör dig …': 'I hear you …', 'Håll mellanslag för att avbryta': 'Press space to interrupt' };
+  const pa = (id, v) => { el[id].pa = v; el[id].r.classList.toggle('pa', v); };
+  const vad = (id, t) => { el[id].vad.textContent = t; };
+  const SAM = new URLSearchParams(location.search).get('sam') === '1', DIN = SAM ? "Sam's" : 'your';
+  const sek = ms => (ms / 1000).toFixed(2);
+
+  let s = null, horT = null;   // svaret som visas; talets sista ord (väntar på frågan)
+  let nivaDu = 0;
+  // hjärnan: hörseln följer ljudet in, rösten ljudet som spelas just nu, resten lyser medan delen arbetar
+  function bild(t) {
+    const n = nu(); let spelar = 0; for (let i = ai.length - 1; i >= 0; i--) if (ai[i].t <= n) { if (n - ai[i].t < 60) spelar = ai[i].n; break; }
+    hj.niva('oron', el.oron.pa ? .25 + .95 * nivaDu : 0); hj.niva('tur', el.tur.pa ? .9 : 0); hj.niva('hjarna', el.hjarna.pa ? 1 : 0);
+    hj.niva('rost', Math.max(el.rost.pa ? .45 : 0, spelar * 1.15)); hj.niva('ansikte', el.ansikte.pa ? .75 : 0);
+    hj.niva('minne', el.minne.pa ? .9 : 0); hj.niva('syn', el.syn.pa ? 1 : 0);
+    hj.rita(t);
+    const d = devicePixelRatio || 1, W = lin.clientWidth, H = lin.clientHeight;
+    if (lin.width !== Math.round(W * d) || lin.height !== Math.round(H * d)) { lin.width = Math.round(W * d); lin.height = Math.round(H * d); }
+    lg.setTransform(d, 0, 0, d, 0, 0); lg.clearRect(0, 0, W, H);
+    for (const [id, , , , lx, ly, sida] of RADER) {
+      const [x, y] = hj.plats(id), x0 = lx * W, y0 = sida === 'b' ? ly * H + el[id].r.offsetHeight + 8 : sida === 'v' ? ly * H + 84 : ly * H - 6, st = Math.min(1, .3 + hj.styrka(id));
+      lg.strokeStyle = lg.fillStyle = fargen(id); lg.globalAlpha = st; lg.lineWidth = 1.5;
+      lg.beginPath(); if (sida === 'v') { lg.moveTo(x0 - 8, y0 - 60); lg.lineTo(x0 - 8, y0); } else { lg.moveTo(x0, y0); lg.lineTo(x0 + 56, y0); } lg.lineTo(x, y); lg.stroke();
+      lg.beginPath(); lg.arc(x, y, 4, 0, 7); lg.fill(); lg.beginPath(); lg.arc(x, y, 9, 0, 7); lg.stroke();
+    }
+    lg.globalAlpha = 1;
+  }
+  function nolla() { for (const [id] of RADER) { pa(id, false); vad(id, ''); } $('dpTal').className = 'tal tom'; $('dpTal').textContent = '–'; }
+
+  // ---- ljudremsan: ditt tal, tvillingens röst och hjärnans utkast på samma tidslinje. Till höger om "now" ligger ljud som är
+  // klart men inte har spelats. Allt sparas med sin egen tid och rullar med, så en markör sitter kvar där det hände.
+  const DU = '#d98324', AI = '#3a9be8', FORR = 6000, SEN = 1100, VANSTER = 160, BAK = 9000;
+  let du = [], ai = [], utk = [], mark = [], sidNu = null, utkN = 0;   // utk: {t, slut, kast, anv, nr}; mark: {t, text, h, gap}
+  const niva = r => r > 0 ? Math.max(0, Math.min(1, (20 * Math.log10(r) + 52) / 40)) : 0;
+  const c = $('remsaC'), g = c.getContext('2d'); let varannan = false;
+  // samma ljuspunkter som i hjärnan: varje ljudbit är en liten svärm kring sin linje, tätare och högre ju starkare ljudet är
+  const svarm = n => Array.from({ length: Math.round(3 + 15 * n) }, () => { const v = (Math.random() + Math.random() - 1) * 1.25; return [Math.random(), v, .9 + 1.5 * Math.random() * (1 - Math.abs(v) * .5), .35 + .65 * Math.random()]; });
+  const sken = f => { const k = document.createElement('canvas'); k.width = k.height = 64; const q = k.getContext('2d'), r = q.createRadialGradient(32, 32, 0, 32, 32, 32);
+    r.addColorStop(0, f); r.addColorStop(1, 'rgba(0,0,0,0)'); q.fillStyle = r; q.fillRect(0, 0, 64, 64); return k; };
+  const SKEN = { [DU]: sken(DU), [AI]: sken(AI), '#d55181': sken('#d55181'), '#fff': sken('#fff') }, GRA = '#8d97a5';
+  const glod = (f, x, y, r, l) => { g.globalAlpha = l; g.drawImage(SKEN[f], x - r, y - r, 2 * r, 2 * r); };
+  function ljud(lista, farg, y, hojd, X, px, t1) {
+    for (const p of lista) if (p.n > .02) {
+      const x = X(p.t), w = Math.max(2, p.ms * px), fram = p.t > t1, ny = fram ? 0 : Math.exp(-(t1 - p.t) / 260); p.d ||= svarm(p.n);
+      if (!fram) glod(farg, x + w / 2, y, hojd * (.45 + .75 * p.n), .10 * p.n + .16 * ny * p.n);
+      for (const [dx, dy, r, l] of p.d) { g.globalAlpha = fram ? .30 * l : Math.min(1, l * (.80 + ny)); g.fillStyle = ny > .55 && l > .75 ? '#fff' : farg; g.fillRect(x + dx * w, y + dy * hojd * p.n - r / 2, r, r); }
+    }
+  }
+  function trad(x0, x1, y, farg, tj, l) { g.globalAlpha = l; g.strokeStyle = farg; g.lineWidth = tj; g.lineCap = 'round'; g.beginPath(); g.moveTo(x0, y); g.lineTo(Math.max(x0 + .1, x1), y); g.stroke(); }
+  function remsa() {
+    requestAnimationFrame(remsa); if ((varannan = !varannan)) return bild(nu());   // varannan bild var: hjärnan och remsan
+    const d = devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight, t1 = nu();
+    if (c.width !== Math.round(W * d) || c.height !== Math.round(H * d)) { c.width = Math.round(W * d); c.height = Math.round(H * d); }
+    const px = (W - VANSTER - 16) / (FORR + SEN), X = t => VANSTER + (t - t1 + FORR) * px, gammal = t1 - BAK, n1 = X(t1);
+    while (du.length && du[0].t < gammal) du.shift(); while (ai.length && ai[0].t < gammal) ai.shift();
+    utk = utk.filter(u => (u.slut ?? t1) > gammal); mark = mark.filter(m => m.t > gammal);
+    g.setTransform(d, 0, 0, d, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, W, H); g.textBaseline = 'middle';
+    const Y = { hj: 58, du: 108, ai: 166 };
+    g.save(); g.beginPath(); g.rect(VANSTER, 0, W - VANSTER, H); g.clip(); g.globalCompositeOperation = 'lighter';
+    for (const y of [Y.du, Y.ai]) trad(VANSTER, W, y, '#5b7aa8', 1, .28);
+    for (const m of mark) if (m.gap != null) {   // väntan: en tunn båge av ljus från sista ordet till första ljudet
+      const x0 = X(m.gap), x1 = X(m.t), r = g.createLinearGradient(x0, 0, x1, 0); r.addColorStop(0, 'rgba(255,255,255,.02)'); r.addColorStop(1, 'rgba(120,180,255,.17)');
+      g.globalAlpha = 1; g.fillStyle = r; g.fillRect(x0, 36, x1 - x0, H - 44);
+    }
+    ljud(du, DU, Y.du, 27, X, px, t1); ljud(ai, AI, Y.ai, 31, X, px, t1);
+    g.font = '600 20px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'left'; let skrivet = -1e9;
+    utk.forEach((u, i) => {   // utkasten: en lysande tråd med en startpunkt; det som kastas slocknar och faller isär i grått
+      const x0 = X(u.t), x1 = X(u.slut ?? t1), lever = u.slut == null;
+      if (u.kast) {
+        const al = Math.min(1, (t1 - u.slut) / 700); u.d ||= Array.from({ length: 26 }, () => [Math.random(), (Math.random() - .5) * 10, 4 + 14 * Math.random(), .3 + .7 * Math.random()]);
+        trad(x0, x1 - 3, Y.hj, GRA, 3, .75 - .45 * al); g.fillStyle = GRA;
+        for (const [k, dx, dy, l] of u.d) { g.globalAlpha = l * (.95 - .45 * al); g.fillRect(x0 + k * (x1 - x0) + dx * al, Y.hj + dy * al, 2, 2); }
+        glod('#fff', x0, Y.hj, 6, .45);
+      } else {
+        trad(x0, x1, Y.hj, AI, 13, .13); trad(x0, x1, Y.hj, AI, 4, 1); glod('#fff', x0, Y.hj, 9, .9);
+        if (lever) { glod(AI, x1, Y.hj, 26, .8); glod('#fff', x1, Y.hj, 9, 1); }
+      }
+      if (u.minneT) { glod('#d55181', X(u.minneT), Y.hj, u.kast ? 10 : 17, u.kast ? .6 : 1); glod('#fff', X(u.minneT), Y.hj, 4, u.kast ? .4 : 1); }
+    });
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+    utk.forEach((u, i) => {   // texten under tråden: bara när den får plats
+      const n = utk[i + 1], forst = u.kast && !(utk[i - 1] && utk[i - 1].kast && utk[i - 1].sid === u.sid);
+      const text = u.kast ? (forst ? 'drafts thrown away' : '') : u.anv === 'utkast' ? (u.nr > 1 ? `draft ${u.nr} becomes the answer` : 'this draft becomes the answer') : u.anv ? 'writing the answer' : 'drafting';
+      if (!text) return; let gr = u.slut ?? t1; if (u.kast) for (let j = i; utk[j] && utk[j].kast; j++) gr = utk[j].slut;
+      const w = g.measureText(text).width, x = Math.max(X(u.t), skrivet + 18);
+      if (u.kast && X(gr) - X(u.t) < w) return;
+      g.fillStyle = u.kast ? '#c3cad5' : '#fff'; g.fillText(text, x, Y.hj + 24); skrivet = x + w;
+    });
+    for (const m of mark) {
+      const a = X(m.t), r = g.createLinearGradient(0, 30, 0, H); r.addColorStop(0, 'rgba(255,255,255,.95)'); r.addColorStop(1, 'rgba(255,255,255,.06)');
+      g.fillStyle = r; g.fillRect(a - .75, 32, 1.5, H - 34); g.fillStyle = '#fff'; g.beginPath(); g.arc(a, 32, 3.5, 0, 7); g.fill();
+      g.font = m.gap != null ? '700 24px system-ui, "Segoe UI", sans-serif' : '600 20px system-ui, "Segoe UI", sans-serif';
+      g.textAlign = m.h ? 'left' : 'right'; g.fillText(m.text, m.h ? a - 3 : a + 3, 14);
+    }
+    const r = g.createLinearGradient(0, 40, 0, H); r.addColorStop(0, 'rgba(120,180,255,0)'); r.addColorStop(.5, 'rgba(160,205,255,.75)'); r.addColorStop(1, 'rgba(120,180,255,0)');
+    g.fillStyle = r; g.fillRect(n1 - .75, 40, 1.5, H - 40);
+    g.globalCompositeOperation = 'destination-out'; const v = g.createLinearGradient(VANSTER, 0, VANSTER + 150, 0); v.addColorStop(0, '#000'); v.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = v; g.fillRect(VANSTER, 0, 150, H);
+    g.restore();
+    g.font = '700 25px system-ui, "Segoe UI", sans-serif'; g.textAlign = 'left';
+    for (const [namn, y, f, p] of [['Thinking', Y.hj, AI, utk.some(u => u.slut == null)], [SAM ? 'Sam' : 'You', Y.du, DU, nivaDu > .1], ['Twin', Y.ai, AI, ai.some(q => q.t <= t1 && t1 - q.t < 150)]]) {
+      if (p) glod(f, 17, y, 20, .9); g.globalAlpha = 1; g.strokeStyle = g.fillStyle = f; g.lineWidth = 3; g.beginPath(); g.arc(17, y, 6, 0, 7); g.stroke(); if (p) g.fill();
+      g.fillStyle = '#fff'; g.fillText(namn, 36, y);
+    }
+  }
+  function slutaSkriva(t) { for (const u of utk) if (u.slut == null) u.slut = t; }
+
+  // ---- Sam ställer frågorna: ljudet spelas upp och går samtidigt in i sidans vanliga mikrofonväg, block för block i realtid ----
+  let hordT = 0;
+  const vila = ms => new Promise(r => setTimeout(r, ms));
+  async function samKor() {
+    const rader = await (await fetch('/demo/sam.json')).json(), A = new AudioContext({ sampleRate: 48000 });
+    for (const r of rader) r.buf = await A.decodeAudioData(Uint8Array.from(atob(r.wav), z => z.charCodeAt(0)).buffer);
+    const buss = A.createGain(), proc = A.createScriptProcessor(1024, 1, 1);
+    buss.connect(A.destination); buss.connect(proc); proc.connect(A.destination);
+    proc.onaudioprocess = e => window.__mic.feed(new Float32Array(e.inputBuffer.getChannelData(0)), 48000);
+    const upptagen = () => window.__mic.state().twinBusy; let forra = 0;
+    await vila(2500);
+    for (const r of rader) {
+      if (r.avbryt) while (!(hordT > forra && nu() > hordT + r.avbryt * 1000) && (upptagen() || hordT <= forra)) await vila(20);
+      else { while (upptagen()) await vila(50); await vila(900); }
+      gomBilden(); if (r.visa) await visaHjarnan();
+      forra = nu();
+      const k = A.createBufferSource(); k.buffer = r.buf; k.connect(buss); k.start(); await new Promise(z => { k.onended = z; });
+      for (let i = 0; i < 200 && hordT <= forra; i++) await vila(50);   // svaret ska ha börjat höras innan nästa fråga
+      if (hordT <= forra) console.warn('inget svar på', r.text);
+    }
+    while (upptagen()) await vila(50);
+    await vila(1200); $('slutkort').classList.add('show'); window.__samKlar = true;
+  }
+
+  let synT = 0;
+  function synen(b) {   // en bild har gått in i hjärnan tillsammans med frågan
+    pa('syn', true); hj.slag('syn', 1.3); hj.signal('bild', 'syn', .5); setTimeout(() => hj.signal('syn', 'hjarna', .4), 260);
+    vad('syn', `1 image\n${b.bredd} × ${b.hojd}`); clearTimeout(synT); synT = setTimeout(() => pa('syn', false), 1400);
+  }
+  // Sam visar en bild av hjärnan just nu: ytan ritas om, sparas som JPEG och skickas till den offentliga demons "kamera"
+  async function visaHjarnan() {
+    const h = $('dpHj'), k = document.createElement('canvas'), W = 960, H = Math.round(W * h.clientHeight / h.clientWidth); k.width = W; k.height = H;
+    const q = k.getContext('2d'), z = W / h.clientWidth; q.fillStyle = '#05080e'; q.fillRect(0, 0, W, H); bild(nu()); q.globalCompositeOperation = 'lighter'; for (let i = 0; i < 3; i++) q.drawImage(h, 0, 0, W, H); q.globalCompositeOperation = 'source-over'; q.drawImage(lin, 0, 0, W, H);
+    q.fillStyle = '#fff'; q.textBaseline = 'top'; q.font = `700 ${31 * z}px system-ui, "Segoe UI", sans-serif`;
+    for (const [, namn, , , lx, ly] of RADER) q.fillText(namn, lx * W, ly * H);
+    const jpg = await new Promise(r => k.toBlob(r, 'image/jpeg', .9));
+    await fetch('/api/kamera?vem=publik', { method: 'POST', body: jpg });
+    $('visad').querySelector('img').src = URL.createObjectURL(jpg); $('visad').classList.add('show');
+  }
+  const gomBilden = () => { if ($('visad').classList.contains('show')) { $('visad').classList.remove('show'); fetch('/api/kamera?vem=publik', { method: 'POST', body: '' }); } };
+  let minneT = 0;
+  function minnet(m) {   // en sökning är klar: frågan in i minnet, de valda raderna vidare till tänkandet (tänds i 0,5 s så att det hinner synas)
+    pa('minne', true); hj.slag('minne', 1.2); hj.signal('oron', 'minne', .22); setTimeout(() => hj.signal('minne', 'hjarna', .3), 120);
+    vad('minne', `search ${m.sok_ms} ms\n` + (m.rr_ms == null ? '' : `rerank ${m.rr_ms} ms\n`) + `top ${m.valda} of ${m.av}`);
+    clearTimeout(minneT); minneT = setTimeout(() => pa('minne', false), 500);
+  }
+
+  window.__panel = {
+    sam: SAM, samKor,
+    mik(rms, ms) { nivaDu = niva(rms); du.push({ t: nu() - ms, ms, n: niva(rms) }); },
+    ljud(x, sr, t) {
+      const n = Math.round(sr * .02);
+      for (let i = 0; i < x.length; i += n) { let e = 0; const k = Math.min(n, x.length - i); for (let j = 0; j < k; j++) e += x[i + j] * x[i + j];
+        ai.push({ t: t + i / sr * 1000, ms: k / sr * 1000, n: niva(Math.sqrt(e / k)) }); }
+    },
+    avbrott(svar) {   // ljudet som låg klart spelas aldrig
+      const t = nu(); ai = ai.filter(p => p.t <= t); for (const id of ['hjarna', 'rost', 'ansikte']) pa(id, false); hj.stopp();
+      if (s && s.svar === svar) s.bryt = t; mark.push({ t, text: SAM ? 'Sam interrupts' : 'interrupted', h: false });
+    },
+    utkast(lista, sid) {   // serverns utkast för den här repliken: [ms sedan start, ms sedan det kastades]
+      const t = nu(); if (sid !== sidNu) { sidNu = sid; utkN = 0; }
+      lista.forEach(([start, kast, m, b], i) => {
+        let u = utk.find(v => v.sid === sid && v.nr === i + 1);
+        if (!u && i >= utkN) { u = { sid, nr: i + 1, t: t - start, slut: null }; utk.push(u); utkN = i + 1; hj.signal('oron', 'hjarna'); hj.slag('hjarna', 1); }
+        if (u && m && !u.minne) { u.minne = true; u.minneT = t - m.sedan; minnet(m); }
+        if (u && b && !u.syn) { u.syn = true; synen(b); }
+        if (u && kast != null && !u.kast) { u.kast = true; u.slut = t - kast; hj.gnista('hjarna', true); }
+      });
+    },
+    ord: t => ORD[t] ?? t,
+    lyssna(r, tSkick, sid) {   // varje bit ljud: vad öronen har hört, och tystnaden när turen är slut
+      if (r.utkast) this.utkast(r.utkast, sid);
+      if (r.state === 'noise') slutaSkriva(nu());
+      if (r.state === 'noise') { pa('oron', false); pa('tur', false); horT = null; return; }
+      if (r.state === 'listening') {
+        if (s && s.stoppad && nu() - s.stoppad < 2500) return;  // avbrottets tid får stå kvar en stund
+        if (!horT || !horT.lyssnar) { s = null; nolla(); $('dpUnder').textContent = SAM ? 'Listening while Sam talks' : 'Listening while you talk'; }
+        horT = { lyssnar: true, sist: r.tystnad_ms > 0 ? tSkick - r.tystnad_ms : horT && horT.sist }; if ($('sub').textContent) $('sub').textContent = ''; pa('oron', true); if (!el.tur.pa && r.tystnad_ms > 0) hj.signal('oron', 'tur', .24); pa('tur', (r.tystnad_ms || 0) > 0);
+        const n = (r.partial || '').split(/\s+/).filter(Boolean).length;
+        vad('oron', n ? `${n} word${n > 1 ? 's' : ''} so far` : 'sound coming in'); vad('tur', r.tystnad_ms > 0 ? `${r.tystnad_ms} ms of silence` : 'still talking');
+      } else if (r.state === 'done') {
+        pa('oron', false); pa('tur', false);
+        const sist = r.tystnad_ms != null ? tSkick - r.tystnad_ms : horT && horT.sist;   // avslutad av sidan: servern mätte tystnaden biten före
+        horT = !sist ? null : { noll: sist, klar: nu(), tyst: r.tystnad_ms, asr: r.asr_ms, n: (r.text || '').split(/\s+/).filter(Boolean).length };
+      }
+    },
+    start(svar) {   // frågan skickas till hjärnan
+      const t = nu(), h = horT && horT.noll && t - horT.klar < 1000 ? horT : null; horT = null;
+      nolla(); s = { svar, t0: t, noll: h ? h.noll : t, skriven: !h, staplar: {}, hord: null, ljud: 0, ljudS: 0, bl: [] };
+      if (h) {
+        s.staplar.tur = [0, h.klar - h.noll]; vad('tur', `sure ${SAM ? 'Sam is' : 'you are'} done
+after ${sek(h.klar - h.noll)} s`);
+        vad('oron', `${h.n} words` + (h.asr != null ? `
+last pass ${h.asr} ms` : ''));
+      } else { vad('oron', 'typed question'); vad('tur', 'not needed'); }
+      mark.push({ t: s.noll, text: s.skriven ? 'Enter' : 'last word', h: false });
+      $('dpUnder').textContent = 'Working on it';
+    },
+    steg(svar, e) {
+      if (!s || s.svar !== svar) return;
+      const t = s.t0 + e.t - s.noll, b = s.staplar;
+      if (e.n === 'hjarna') {
+        const ta = s.t0 + e.t, u = e.fore && utk.filter(v => !v.kast && v.sid === sidNu).pop();   // utkastet som används, eller en ny start
+        for (const v of utk) if (v !== u && v.slut == null) { v.slut = ta; v.kast = !v.anv; }
+        hj.signal('tur', 'hjarna'); hj.slag('hjarna', 1.3);
+        if (u) { u.anv = 'utkast'; s.u = u; } else { s.u = { t: ta, slut: null, anv: 'nytt' }; utk.push(s.u); }
+        s.hj = t; pa('hjarna', true); vad('hjarna', e.fore ? (t < 0 ? `started before ${DIN} last word` : 'started before the turn ended') : 'thinking'); }
+      else if (e.n === 'minne') { if (s.u && s.u.minne) vad('minne', `search ${e.sok_ms} ms\n` + (e.rr_ms == null ? '' : `rerank ${e.rr_ms} ms\n`) + `top ${e.valda} of ${e.av}`); else { minnet(e); if (s.u) { s.u.minne = true; s.u.minneT = s.t0 + e.t; } } }
+      else if (e.n === 'syn') { if (!(s.u && s.u.syn)) synen(e); }
+      else if (e.n === 'ord') { b.hjarna = [s.hj ?? t, t]; vad('hjarna', `first word ${Math.round(t - (s.hj ?? t))} ms`); }
+      else if (e.n === 'hjarna_klar') { if (s.u) s.u.slut = s.t0 + e.t; pa('hjarna', false);
+        vad('hjarna', `first word ${Math.round(b.hjarna[1] - b.hjarna[0])} ms` + (e.s > 0.05 ? `
+${Math.round(e.ord / e.s)} words/s` : '')); }
+      else if (e.n === 'rost') { pa('rost', true); hj.signal('hjarna', 'rost', .26); hj.slag('rost'); if (!b.rost) { b.rost = [t, t + e.forsta]; s.rf = e.forsta; vad('rost', `first sound ${e.forsta} ms`); } }
+      else if (e.n === 'rost_klar') { pa('rost', false); s.ljud += e.ljud_s; s.ljudS += e.s;
+        vad('rost', `first sound ${s.rf} ms
+${(s.ljud / s.ljudS).toFixed(0)}× real time`); }
+      else if (e.n === 'ansikte') { hj.signal('rost', 'ansikte', .26); s.an = t; pa('ansikte', true); }
+      else if (e.n === 'block') {
+        if (!b.ansikte) { b.ansikte = [s.an ?? t, t]; s.af = Math.round(t - (s.an ?? t)); }
+        hj.signal('rost', 'ansikte', .3); hj.signal('ansikte', 'ansiktet', .55); hj.slag('ansikte', .95);
+        s.bl.push(e); const bl = s.bl.slice(-8), ms = bl.reduce((a, v) => a + v.ms, 0), n = bl.reduce((a, v) => a + v.bilder, 0);
+        vad('ansikte', `first frames ${s.af} ms
+${Math.round(n / ms * 1000)} fps`);
+        pa('ansikte', true); clearTimeout(s.anT); s.anT = setTimeout(() => pa('ansikte', false), 600);
+        if (e.gpu != null) { $('dpGpu').textContent = e.gpu + '%'; $('dpVram').textContent = (e.vram / 1024).toFixed(1) + ' GB'; }
+      }
+    },
+    hord(svar, t) {   // svarets första ljud spelas: den stora siffran
+      if (!s || s.svar !== svar) return;
+      const mitt = s; hordT = t;
+      setTimeout(() => { if (s !== mitt || mitt.stoppad) return; s.hord = t - s.noll; mark.push({ t, text: `${sek(s.hord)} s`, h: true, gap: s.noll }); $('dpTal').className = 'tal'; $('dpTal').innerHTML = `${sek(s.hord)}<small>s</small>`;
+        $('dpUnder').textContent = s.skriven ? 'after Enter' : `after ${DIN} last word`; }, Math.max(0, t - nu()));
+    },
+    stopp(svar, ms) {   // servern svarar när hjärna, röst och ansikte står still
+      if (!s || s.svar !== svar) return;
+      s.stoppad = nu(); slutaSkriva(s.bryt + (ms ?? 0)); if (ms != null && s.bryt) mark.push({ t: s.bryt + ms, text: `all stopped in ${sek(ms)} s`, h: true }); for (const id of ['hjarna', 'rost', 'ansikte']) { pa(id, false); vad(id, 'stopped'); }
+      if (ms != null) { $('dpTal').className = 'tal'; $('dpTal').innerHTML = `${sek(ms)}<small>s</small>`; $('dpUnder').textContent = 'from interruption to everything stopped'; }
+      else $('dpUnder').textContent = 'Interrupted';
+    },
+  };
+  addEventListener('DOMContentLoaded', () => {
+    document.body.classList.add('medpanel'); if (SAM) { document.body.classList.add('medsam'); $('dpUnder').textContent = 'Waiting for Sam'; } document.documentElement.lang = 'en';
+    document.querySelector('#who small').textContent = 'AI version · runs on one computer at home';
+    document.querySelector('#start .tagline').textContent = 'AI version of Robin';
+    document.querySelector('#start .fine').textContent = 'The microphone is used to hear you.';
+    $('txt').placeholder = 'Write to Robin …';
+    const st = $('status').lastChild; st.textContent = ORD[st.textContent] ?? st.textContent;
+    const h = $('hint'); h.textContent = ORD[h.textContent] ?? h.textContent;
+    // raden som tvillingen pratar om lyses upp
+    new MutationObserver(() => { const t = $('sub').textContent.slice(-45); for (const [id, , , re] of RADER) el[id].r.classList.toggle('namnd', re.test(t)); })
+      .observe($('sub'), { childList: true, subtree: true, characterData: true });
+    setInterval(() => { const r = window.__twin && window.__twin.rt; $('dpFore').textContent = r && r.active() ? r.ahead().toFixed(1) + ' s' : '–'; }, 250);
+    remsa();
+  });
+})();
+</script>

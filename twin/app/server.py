@@ -433,6 +433,35 @@ RT_AKTIVA_LAS = threading.Lock()
 # paket skulle skrivas, och ansiktstråden väntade upp till FORE_MAX_S på uppspelningen. Under tiden höll det
 # avbrutna svaret ansiktets ström, och mötet såg en stillbild i 1,7-2,4 s (repetition 10, 2026-12-06).
 RT_PAGAR: dict = {}
+# De senaste svaren, per svarsnummer från webbappen ("svar") eller kanal: vad /api/avbruten behöver för att stoppa just
+# det svaret och klippa just dess rad i historiken. Ligger kvar efter att svaret räknats klart (uppspelningen pågår då än).
+RT_SVAR: dict = {}
+
+
+def klipp_svar(post: dict, sagt: str) -> str:
+    """Historiken får bara det som hann höras. Kallas med tvillingens lås. Svarets rader är de första efter rad_fore:
+    förut klipptes den senaste raden, och avbröts svaret innan det sparats blev det förra svaret klippt i stället."""
+    tw = post["twin"]
+    ny = (sagt + " ... [blev avbruten här]").strip() if sagt else "[blev avbruten innan något hann sägas]"
+    rader = tw.con.execute("SELECT id, roll, text, tid, meddelanden FROM samtal WHERE person = ? AND id > ? ORDER BY id LIMIT 3",
+                           (tw.listener, post["rad_fore"])).fetchall()
+    if not rader or rader[0]["roll"] != "user":
+        return "inget sparat"
+    if len(rader) == 1:  # hjärnan stoppades innan svaret sparades
+        tw.con.execute("INSERT INTO samtal (person, roll, text, tid) VALUES (?, 'assistant', ?, ?)",
+                       (tw.listener, ny, rader[0]["tid"]))
+    elif rader[1]["roll"] == "assistant":
+        medd = json.loads(rader[1]["meddelanden"]) if rader[1]["meddelanden"] else None
+        if medd:  # verktygsanrop: hjärnan läser de här raderna, inte texten
+            medd[-1]["content"] = ny
+        tw.con.execute("UPDATE samtal SET text = ?, meddelanden = ? WHERE id = ?",
+                       (ny, json.dumps(medd, ensure_ascii=False) if medd else None, rader[1]["id"]))
+    else:  # nästa fråga hann sparas
+        return "nästa fråga hann före"
+    tw.con.commit()
+    if len(rader) < 3:
+        tw._senast = {**getattr(tw, "_senast", {}), "assistant": ny}
+    return f"svaret klippt till {len(sagt)} tecken"
 
 
 def hittills_senare(twin, lock, vanta_s: float = 0.5):
@@ -1053,6 +1082,10 @@ class RostFore:
             yield b
 
 
+def minne_steg(m: dict | None) -> dict | None:
+    return {**{k: v for k, v in m.items() if k != "t"}, "sedan": round((time.perf_counter() - m["t"]) * 1000)} if m else None
+
+
 class SpekKastad(Exception):
     pass
 
@@ -1118,9 +1151,12 @@ class Spek:
         self.events: list[tuple] = []
         self.cond = threading.Condition()
         self.klar = self.stopp = self.tagen = False
+        self.brutet = False  # taget av /api/rt men sedan avbrutet av personen
+        self.rad_fore = None  # sista raden i samtalet före det här svaret (bara när raderna sparas direkt)
         self.fel: Exception | None = None
         self.t0 = time.perf_counter()
         self.t_stopp = None
+        self.minne = self.syn = None  # minnessökningen och bilden för det här svaret (Memory.rapport)
         self.tider: dict = {}
         threading.Thread(target=self._kor, daemon=True, name="spek").start()
 
@@ -1147,6 +1183,8 @@ class Spek:
             if not self.tagen:
                 self.stopp = True
                 raise SpekKastad()
+            if self.brutet:  # avbrutet innan något gjorts ("släck" ... "nej, vänta"): gör det inte
+                raise SpekKastad()
         self._slapp(twin)
 
     @staticmethod
@@ -1165,18 +1203,19 @@ class Spek:
         with lock:
             if self.stopp:
                 return
-            twin.camera, twin.ssp_hander = dict(kamera(None)), ssp_hander()
+            twin.camera, twin.ssp_hander = dict(kamera(None, twin.listener)), ssp_hander()
             minns = {k: v for k, v in twin.__dict__.items() if k not in FORE_ORORT}
             twin.uppskjutet = twin.memory.uppskjutet = []
             twin.vakta = lambda: self._vakta(twin)
-            twin.avbruten = lambda: self.stopp and not self.tagen
+            twin.avbruten = lambda: self.brutet or (self.stopp and not self.tagen)
+            twin.memory.rapport = lambda m: setattr(self, "syn" if "bredd" in m else "minne", m)
             self.tider["las"] = time.perf_counter() - self.t0
             gen = twin.reply(self.text, sprak=self.sprak, on_tool=lambda n, a, r: self._put(("tool", n, a, r)))
             fraser = Fraser()
             try:
                 for part in gen:
                     self.tider.setdefault("forsta", time.perf_counter() - self.t0)
-                    if self.stopp and not self.tagen:
+                    if (self.brutet and twin.avbruten) or (self.stopp and not self.tagen):  # (ett verktyg som körts: låt svaret sparas)
                         break
                     for f in fraser.feed(part):
                         self._rosta(f, twin)
@@ -1189,6 +1228,7 @@ class Spek:
                 self.fel = e
             finally:
                 gen.close()
+                twin.memory.rapport = None
                 self.tider["klar"] = time.perf_counter() - self.t0
                 if SPEK_LOGG and self.stopp and not self.tagen:
                     print(f"KASTAT: levde {time.perf_counter() - self.t0:.3f} s, stopp vid {(self.t_stopp or 0) - self.t0:.3f}, "
@@ -1266,6 +1306,7 @@ class Spek:
             with lock:
                 twin.camera = dict(kamera(self.kanal))  # mötets färska bild (roboten skickar en var 1,5:e s)
                 fore = twin.con.execute("SELECT COALESCE(MAX(id), 0) FROM samtal").fetchone()[0]
+                self.rad_fore = fore
                 senast = dict(getattr(twin, "_senast", {}) or {})
                 kv = valj_kvitto(self.text, self.sprak)  # samma reaktion som /api/rt kommer att spela
                 gen = twin.reply(self.text, sprak=self.sprak, on_tool=lambda n, a, r: self._put(("tool", n, a, r)),
@@ -1274,7 +1315,7 @@ class Spek:
                     for part in gen:
                         self.tider.setdefault("forsta", time.perf_counter() - self.t0)
                         self._put(("part", part))
-                        if self.stopp and not self.tagen:
+                        if self.brutet or (self.stopp and not self.tagen):
                             break
                 except Exception as e:  # noqa: BLE001
                     self.fel = e
@@ -1306,6 +1347,18 @@ class Spek:
                 for r in self.roster:
                     r.avbryt()
                 self.cond.notify_all()
+
+    def bryt(self):
+        """Personen avbröt ett svar som redan används: hjärnan slutar skriva och nästa fråga slipper vänta på låset."""
+        with self.cond:
+            self.brutet = self.rost_slut = True
+            for r in self.roster:
+                r.avbryt()
+            self.cond.notify_all()
+
+    def vanta_klar(self, s: float) -> bool:
+        with self.cond:
+            return self.cond.wait_for(lambda: self.klar, timeout=s)
 
     def ta(self) -> bool:
         with self.cond:
@@ -1354,6 +1407,7 @@ def fore_lyssna(sid: str, sess, part: str, nu, who: str, sprak: str | None, test
     if (hel and len(part.split()) >= minst_ord(part)) or (tyst_ms >= FORE_MS and part.split() and not lyssna.looks_unfinished(part)):
         if not SEE.search(text):
             SPEK_SID[sid] = Spek(text, who, None, sprak, test, tyst=tyst_ms > 0)
+            sess.utkast = getattr(sess, "utkast", []) + [SPEK_SID[sid]]  # demopanelen
 
 
 def spek_lyssna(sid: str, sess, st: dict, who: str, kanal: str | None, test: bool = False):
@@ -1419,7 +1473,10 @@ CAMERAS: dict = {}
 CAMERA = CAMERAS.setdefault("app", {"jpg": None, "t": 0.0})  # appens (äldre namn)
 
 
-def kamera(kanal: str | None) -> dict:
+def kamera(kanal: str | None, vem: str | None = None) -> dict:
+    """"visad": den offentliga demon i appen ser bara bilden som demosidan visar, aldrig hemmets kamera."""
+    if kanal not in KANALER and vem == "publik":
+        return CAMERAS.setdefault("visad", {"jpg": None, "t": 0.0, "visad": True})
     return CAMERAS.setdefault(kanal if kanal in KANALER else "app", {"jpg": None, "t": 0.0})
 
 
@@ -1522,6 +1579,8 @@ class Handler(BaseHTTPRequestHandler):
         if p in ("/", "/index.html") and (info := face_info()):  # riktig video av Robin
             html = (HERE / "live.html").read_text(encoding="utf-8").replace("__FRAMES__", str(info["frames"]))
             overlay = (HERE / "app.html").read_text(encoding="utf-8")
+            if parse_qs(url.query).get("panel") == ["1"]:  # demon: stegen och tiderna live bredvid ansiktet
+                overlay = (HERE / "panel.html").read_text(encoding="utf-8") + overlay
             return self._send(200, html.replace("</body>", overlay + "\n</body>").encode("utf-8"), "text/html; charset=utf-8")
         if p in ("/", "/index.html"):
             if not (PRIVATE / "model.json").exists():
@@ -1530,6 +1589,11 @@ class Handler(BaseHTTPRequestHandler):
             overlay = (HERE / "app.html").read_text(encoding="utf-8")
             html = html.replace("</body>", overlay + "\n</body>")
             return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if p == "/hjarna3d.js":  # demopanelens hjärna
+            return self._send(200, (HERE / "hjarna3d.js").read_bytes(), "text/javascript; charset=utf-8")
+        if p == "/demo/sam.json":  # demovideon: Sams inlästa repliker (demo_sam.py)
+            f = PRIVATE / "demo" / "sam_arkitektur.json"
+            return self._send(200, f.read_bytes(), "application/json") if f.exists() else self._send(404, b"", "text/plain")
         if p == "/_ui":  # samtalslagret utan ansikte (för test), med en enkel nivåmätare i stället
             stub = (HERE / "ui_test.html").read_text(encoding="utf-8")
             overlay = (HERE / "app.html").read_text(encoding="utf-8")
@@ -1644,33 +1708,33 @@ class Handler(BaseHTTPRequestHandler):
                                    if r.getheader(k)})
             except Exception:
                 return self._send(503, b"", "text/plain")
-        if url.path == "/api/avbruten":  # avbrott i mötet: historiken får bara det som faktiskt hann sägas
+        if url.path == "/api/avbruten":  # avbrott (mötet: kanal, webbappen: svar): historiken får bara det som hann sägas
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
-            kan = req.get("kanal")
-            tw, lk = twin_for(vem_i_kanal(req.get("vem"), kan), False, kan)
-            sagt = (req.get("sagt") or "").strip()
-            with RT_AKTIVA_LAS:  # svaret som pågår i kanalen slutar räkna röst, ansikte och hjärna nu
-                for nk in RT_PAGAR.get(kan, []):
+            kan, sagt = req.get("kanal"), (req.get("sagt") or "").strip()
+            with RT_AKTIVA_LAS:  # svaret slutar räkna röst, ansikte och hjärna nu
+                for nk in RT_PAGAR.get(kan, []) if kan else []:
                     nk["v"] = True
+                post = RT_SVAR.get(kan or f"svar:{req.get('svar')}")
+                if post:
+                    post["nerkopplad"]["v"] = True
+            if not post:
+                return self._send(200, b'{"ok": false}', "application/json")
+            t_bryt = time.perf_counter()
+            if post["spek"]:
+                post["spek"].bryt()
 
-            def klipp():  # när hjärnan har skrivit klart (den håller låset) och sparat hela svaret
-                with lk:
-                    rad = tw.con.execute("SELECT id, text, tid FROM samtal WHERE person = ? AND roll = 'assistant' "
-                                         "ORDER BY id DESC LIMIT 1", (tw.listener,)).fetchone()
-                    if not rad:
-                        return
-                    from datetime import datetime as _dt
-                    if (_dt.now() - _dt.fromisoformat(rad["tid"][:19])).total_seconds() > 120:
-                        return
-                    ny = (sagt + " ... [blev avbruten här]").strip() if sagt else "[blev avbruten innan något hann sägas]"
-                    tw.con.execute("UPDATE samtal SET text = ? WHERE id = ?", (ny, rad["id"]))
-                    tw.con.commit()
-                    tw._senast = {**getattr(tw, "_senast", {}), "assistant": ny}
-                    print(f"avbruten: svaret klippt till {len(sagt)} av {len(rad['text'])} tecken", flush=True)
+            def klipp():  # när hjärnan har släppt låset (svaret är då sparat, eller stoppat)
+                with post["lock"]:
+                    print("avbruten:", klipp_svar(post, sagt), flush=True)
             threading.Thread(target=klipp, daemon=True).start()
+            if req.get("panel"):  # hur lång tid det tog innan hjärna, röst och ansikte verkligen stod still
+                stod = post["klar"].wait(3) and (not post["spek"] or post["spek"].vanta_klar(1))
+                return self._send(200, json.dumps({"ok": True, "stopp_ms": round((time.perf_counter() - t_bryt) * 1000)
+                                                   if stod else None}).encode(), "application/json")
             return self._send(200, b'{"ok": true}', "application/json")
         if url.path == "/api/kamera":  # mötesroboten: en färsk bild av den man pratar med (för synen), per kanal
-            kamera(parse_qs(url.query).get("kanal", [""])[0] or None).update(jpg=body, t=time.time())
+            q_ = parse_qs(url.query)
+            kamera(q_.get("kanal", [""])[0] or None, q_.get("vem", [None])[0]).update(jpg=body or None, t=time.time())
             return self._send(200, b"{}", "application/json")
         if url.path == "/api/ny_session":  # ett nytt möte: tvillingen i kanalen börjar om (historik, senaste replik)
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
@@ -1735,6 +1799,8 @@ class Handler(BaseHTTPRequestHandler):
                     test_ = q.get("test", ["0"])[0] == "1"
                     who_ = PRESENCE.get("name") if not test_ and time.time() - PRESENCE.get("t", 0) < 30 else None
                     who_ = who_ or q.get("vem", [""])[0] or SENAST_VEM["v"]
+                    if q.get("vem", [""])[0] == "publik":  # demon: aldrig de privata minnena, även om kameran känner igen Robin
+                        who_ = "publik"
                     test_ = test_ and TORRPROV
 
                     def ny_text(part, w=who_, t_=test_):
@@ -1778,6 +1844,10 @@ class Handler(BaseHTTPRequestHandler):
                 st.update(vem_klar(sid, sess, st["text"]))
                 print(f"lyssna: {st['text']!r} ({st.get('speech_s')} s tal, text klar efter "
                       f"{sess.marks.get('first_text', 0):.2f} s)", flush=True)
+            if q.get("panel", ["0"])[0] == "1":  # demopanelen: varje utkast, hur länge sedan det började och när det kastades
+                nu_ = time.perf_counter()
+                st["utkast"] = [[round((nu_ - s_.t0) * 1000), round((nu_ - s_.t_stopp) * 1000) if s_.t_stopp else None, minne_steg(s_.minne), minne_steg(s_.syn)]
+                                for s_ in getattr(sess, "utkast", [])]
             if st["state"] in ("done", "noise"):
                 LISTEN.drop(sid)
                 PREFETCHED.pop(sid, None)
@@ -1809,7 +1879,8 @@ class Handler(BaseHTTPRequestHandler):
                 vem, kan = "publik", "okand"
             return self._rt(req.get("text", ""), vem, req.get("frame"), bool(req.get("proaktiv")),
                             test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"), k_nu=req.get("k_nu"),
-                            kanal=kan, sprak=req.get("sprak"), halsa=bool(req.get("halsa")))
+                            kanal=kan, sprak=req.get("sprak"), halsa=bool(req.get("halsa")), svar=req.get("svar"),
+                            panel=bool(req.get("panel")))
         if url.path == "/api/chat":
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
             return self._chat(req.get("text", ""), (req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0])
@@ -1834,7 +1905,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"", "text/plain")
 
     def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None,
-            lsid: str | None = None, k_nu: float | None = None, kanal: str | None = None, sprak: str | None = None, halsa: bool = False):
+            lsid: str | None = None, k_nu: float | None = None, kanal: str | None = None, sprak: str | None = None, halsa: bool = False,
+            svar: str | None = None, panel: bool = False):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -1843,6 +1915,17 @@ class Handler(BaseHTTPRequestHandler):
         import queue
         import struct
         import urllib.parse
+        nerkopplad = {"v": False}  # avbrutet, eller mottagaren har kopplat ner: sluta räkna röst och ansikte
+        twin, lock = twin_for(who, test, kanal)
+        # Före allt annat: ett avbrott kan komma så fort webbläsaren har skickat frågan
+        post = {"nerkopplad": nerkopplad, "twin": twin, "lock": lock, "spek": None, "klar": threading.Event(),
+                "rad_fore": twin.con.execute("SELECT COALESCE(MAX(id), 0) FROM samtal").fetchone()[0]}
+        if kanal or svar:
+            with RT_AKTIVA_LAS:
+                RT_SVAR.pop(kanal or f"svar:{svar}", None)
+                RT_SVAR[kanal or f"svar:{svar}"] = post
+                while len(RT_SVAR) > 20:
+                    RT_SVAR.pop(next(iter(RT_SVAR)))
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -1855,7 +1938,6 @@ class Handler(BaseHTTPRequestHandler):
         tidslinje = []  # röstens fraser (start, tid till första ljud, tecken) och fyllnaderna, i tur och ordning
         paket = []  # per av-paket: när ljudet kom från rösten, ansiktets tid, när det skickades och hur länge det tog
 
-        nerkopplad = {"v": False}  # mottagaren har kopplat ner (avbrott i mötet): sluta räkna röst och ansikte
         if kanal:
             with RT_AKTIVA_LAS:
                 RT_PAGAR.setdefault(kanal, []).append(nerkopplad)
@@ -1870,6 +1952,13 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     nerkopplad["v"] = True
                     raise
+
+        def steg(namn, t=None, **x):  # demopanelen: ett steg just när det händer, i ms från frågan (minus: i förväg)
+            if panel:
+                try:
+                    emit({"type": "steg", "n": namn, "t": round(((t or time.perf_counter()) - t0) * 1000), **x})
+                except OSError:
+                    pass
 
         # lsid: webbläsarens levande ström (närvaro/lyssnande i ansiktsservern). Svaret fortsätter då i samma ström,
         # utan att ansiktet fryser medan hjärnan tänker och utan klippbyte före och efter.
@@ -2006,7 +2095,7 @@ class Handler(BaseHTTPRequestHandler):
                         rost_conn[0] = None
                         if forsok:
                             raise
-                first, hel = True, True
+                first, hel, n_rost = True, True, 0
 
                 def bitar(r=None if fore else r):
                     while (hdr := recv_exact(r, 4)) is not None:
@@ -2015,6 +2104,7 @@ class Handler(BaseHTTPRequestHandler):
                     if pcm is None or nerkopplad["v"]:
                         hel = False
                         break
+                    n_rost += len(pcm)
                     pcm = kapa_tystnad(pcm, tyst)
                     if not pcm:
                         continue
@@ -2023,6 +2113,8 @@ class Handler(BaseHTTPRequestHandler):
                         mellan_fraser["v"] = False
                         marks.setdefault("rost_forsta", time.perf_counter() - t0)
                         tidslinje.append(("röst", round(t_fras - t0, 3), round(time.perf_counter() - t_fras, 3), len(piece)))
+                        t_r = fore.t0 if fore else t_fras
+                        steg("rost", t_r, forsta=round(((fore.forsta or 0) if fore else time.perf_counter() - t_fras) * 1000), fore=bool(fore))
                     pcm_q.put((pcm, piece if first else None))
                     first = False
                 if not hel and fore:
@@ -2030,6 +2122,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif not hel:  # avbruten mitt i frasen: resten av ljudet ligger kvar i anslutningen, den kastas
                     rost_conn[0].close()
                     rost_conn[0] = None
+                elif not fore and n_rost:  # (ljudet i förväg är redan räknat: dess fart syns inte härifrån)
+                    steg("rost_klar", ljud_s=round(n_rost / 48000, 2), s=round(time.perf_counter() - t_fras, 3))
                 mellan_fraser["v"] = True
             pcm_q.put(None)
 
@@ -2156,6 +2250,8 @@ class Handler(BaseHTTPRequestHandler):
                     elif g and not gestures and time.perf_counter() - senast_gest > AUTO_GEST_PAUS:
                         gestures.append(g)
                         senast_gest = time.perf_counter()
+                if "first_face_call" not in marks:
+                    steg("ansikte")
                 marks.setdefault("first_face_call", round(time.perf_counter() - t0, 2))
                 sent_audio[0] += len(pcm)
                 t_in = time.perf_counter() - t0
@@ -2181,10 +2277,16 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 spelat["t0"] = spelat["t0"] or time.perf_counter()
                 spelat["s"] += len(audio) / 48000
+                steg("block", t0 + t_face, ms=round((t_face - t_in) * 1000), bilder=len(frames),
+                     **({"gpu": last.gpu[-1], "vram": last.vram[-1]} if last.vram else {}))
                 paket.append({"in": round(t_in, 3), "face_ms": round((t_face - t_in) * 1000), "ut": round(t_ut, 3),
                               "skick_ms": round((time.perf_counter() - t0 - t_ut) * 1000), "ljud_s": round(len(audio) / 48000, 3),
                               "bilder": len(frames), "kB": len(rad) // 1024})
                 text_pend = None
+            if nerkopplad["v"]:  # avbrutet: strömmen tillbaka till lyssnande, men bara om talet hann börja i den
+                if sent_audio[0]:
+                    face_call(b"", True)
+                return
             gestures[:0] = ["!" + g for g in after]  # direkt efter sista ordet, utan att vänta på en startpunkt
             frames, resume = face_call(b"", True)  # sista bildrutorna och eventuell gest som ska bli klar
             if frames or pend:
@@ -2200,13 +2302,19 @@ class Handler(BaseHTTPRequestHandler):
 
         # Hjärnan: dela svaret i fraser. Första frasen så tidigt som möjligt (efter 2-3 ord eller ett skiljetecken),
         # sedan hela meningar, så att rösten kommer igång direkt men inte låter hackig.
-        twin, lock = twin_for(who, test, kanal)
-        twin.camera = dict(kamera(kanal))
+        twin.camera = dict(kamera(kanal, twin.listener))
         twin.ssp_hander = ssp_hander()
         jpeg = jpeg_for(screen, self.client_address[0])
         # omedelbar reaktion i Robins röst ("Hmm.", "Yeah,") med en gest, medan hjärnan formulerar sig (efter jpeg:
         # ansiktstråden ritar direkt och behöver bildstorleken)
         spek = None if (proactive or halsa or (test and not TORRPROV)) else spek_ta(text, who, kanal, sprak, test)
+        if spek:
+            with RT_AKTIVA_LAS:
+                post["spek"] = spek
+                if spek.rad_fore is not None:
+                    post["rad_fore"] = spek.rad_fore
+            if nerkopplad["v"]:  # avbrutet innan svaret i förväg hann tas
+                spek.bryt()
         if not (kanal or test or proactive or halsa):
             SENAST_VEM["v"] = who
         # svaret i förväg har redan sitt eget ljud: ingen reaktion först
@@ -2253,19 +2361,34 @@ class Handler(BaseHTTPRequestHandler):
                     marks["spek_rost_s"] = round(spek.roster[0].t0 + spek.roster[0].forsta - t0, 3)  # så långt före fanns ljudet
                 marks.update({"spek_" + k: round(v, 3) for k, v in dict(spek.tider).items()})
                 marks["spek_fore_s"] = round(spek.t0 - t0, 3)  # negativ: så långt före /api/rt började hjärnan
+                steg("hjarna", spek.t0, fore=True)
+                visat = False
                 for ev in spek.strom():
+                    if spek.minne and not visat:
+                        visat = True
+                        steg("minne", spek.minne["t"], **minne_steg(spek.minne))
+                        if spek.syn:
+                            steg("syn", spek.syn["t"], **minne_steg(spek.syn))
                     if ev[0] == "tool":
                         on_tool(*ev[1:])
                     else:
                         yield ev[1]
                 marks.update({"spek_" + k: round(v, 3) for k, v in spek.tider.items()})
                 return
-            yield from twin.reply(text, sprak=sprak, on_tool=on_tool, proactive=proactive or halsa, halsa=halsa,
-                                  redan_sagt=kvitto["text"] if kvitto else None)
+            steg("hjarna")
+            twin.memory.rapport = (lambda m: steg("syn" if "bredd" in m else "minne", m["t"], **minne_steg(m))) if panel else None
+            twin.avbruten = lambda: nerkopplad["v"]  # (med låset) avbryts svaret släpps hjärnans ström direkt
+            try:
+                yield from twin.reply(text, sprak=sprak, on_tool=on_tool, proactive=proactive or halsa, halsa=halsa,
+                                      redan_sagt=kvitto["text"] if kvitto else None)
+            finally:
+                twin.avbruten = twin.memory.rapport = None
             marks.update({"hj_" + k: round(v, 3) for k, v in (getattr(twin, "tider", {}) or {}).items()})
         import contextlib
         try:
             with (contextlib.nullcontext() if spek else lock):
+                if nerkopplad["v"]:  # avbrutet medan det väntade på sin tur: frågan ska inte ens börja besvaras
+                    raise ConnectionResetError("avbrutet")
                 for part in kalla():
                     if "first_token" not in marks and getattr(twin, "tavla_exempel", None):  # begrepp: ett exempel
                         emit({"type": "tavla", **twin.tavla_exempel})
@@ -2284,6 +2407,9 @@ class Handler(BaseHTTPRequestHandler):
                     if "first_token" not in marks and (sk := twin.last_skill):
                         style["humor"] = sk["humor"]
                         emit({"type": "skill", "slug": sk["slug"], "titel": sk["title"], "humor": sk["humor"]})
+                    if "first_token" not in marks:
+                        t_ord = spek.t0 + spek.tider["forsta"] if spek and "forsta" in spek.tider else time.perf_counter()
+                        steg("ord", t_ord)
                     marks.setdefault("first_token", time.perf_counter() - t0)
                     full.append(part)
                     emit({"type": "text", "delta": part})
@@ -2293,6 +2419,9 @@ class Handler(BaseHTTPRequestHandler):
                 if rest:
                     say(rest)
             marks.setdefault("llm_klar", time.perf_counter() - t0)
+            if full:
+                t_k = spek.t0 + spek.tider["klar"] if spek and "klar" in spek.tider else time.perf_counter()
+                steg("hjarna_klar", t_k, ord=len("".join(full).split()), s=round(t_k - t_ord, 3))
             llm_done.set()
             text_q.put(None)
             for w in workers:
@@ -2322,6 +2451,10 @@ class Handler(BaseHTTPRequestHandler):
             emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
         finally:
             last.klar.set()  # avbrutet svar: mättråden ska inte gå kvar
+            if panel:
+                for w in workers:
+                    w.join(3)
+            post["klar"].set()
             with RT_AKTIVA_LAS:
                 RT_AKTIVA[0] -= 1
                 if kanal and nerkopplad in RT_PAGAR.get(kanal, []):
@@ -2429,7 +2562,7 @@ class Handler(BaseHTTPRequestHandler):
 
         tools = []
         twin, lock = twin_for(who)
-        twin.camera = dict(CAMERA)
+        twin.camera = dict(kamera(None, twin.listener))
         twin.ssp_hander = ssp_hander()
         t0 = time.perf_counter()
         buf = ""
