@@ -30,12 +30,17 @@ HERE = Path(__file__).resolve().parent
 # Referensen som modellen fortsätter från. Den måste sluta i en paus efter ett helt ord: det gamla klippet klipptes
 # mitt i "hemmakväll" (15,00 s), och modellen gjorde färdigt ordet först, så varje svar började med "mhheh"
 # (2026-12-02: 17,64 s, slutar efter "...för mig och barnen." i pausen; det gamla ligger kvar som *_15s_gammal).
-REF = HERE / "ljud" / "referens_video.wav"
-REF_TEXT = (HERE / "ljud" / "referens_video.txt").read_text(encoding="utf-8").strip()
-HUMOR_DIR = HERE / "ljud" / "humor"
+LJUD = Path(__import__("os").environ.get("VOX_LJUD", str(HERE / "ljud")))
+REF = LJUD / "referens_video.wav"
+REF_TEXT = (LJUD / "referens_video.txt").read_text(encoding="utf-8").strip()
+HUMOR_DIR = LJUD / "humor"
 SR_UT = 24000
 LOCK = threading.Lock()
 M = None
+# Sparad röstprompt och färdiga CUDA-grafer (vox_snabb.py) i stället för paketets egen slinga: första ljud 93 -> 38 ms med
+# hela tvillingen igång (2026-12-10, research/rost-tensorgrafer-2026-12-10.md). VOX_SNABB=0 ger den gamla vägen.
+SNABB_PA = __import__("os").environ.get("VOX_SNABB", "1") == "1"
+SNABB = None
 
 
 def ref_for(humor: str) -> str:
@@ -99,6 +104,24 @@ def satt_lora(pa: bool):
             w.data.copy_(ny if pa else orig, non_blocking=True)
     torch.cuda.synchronize()
     LORA_PA = pa
+    if SNABB is not None:
+        SNABB.glom()
+
+
+def ladda():
+    """Laddar modellen, röst-LoRA:n och graferna (om inte VOX_SNABB=0)."""
+    global M, SNABB
+    from voxcpm import VoxCPM
+    M = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=not SNABB_PA, device="cuda")
+    kort_cache(M)
+    las_lora(M)
+    if SNABB_PA:
+        import vox_snabb
+        t = time.time()
+        SNABB = vox_snabb.Snabb(M.tts_model)
+        SNABB.spela_in(STEG)
+        torch.cuda.empty_cache()  # inspelningens arbetsminne
+        print(f"röst: snabba vägen, grafer inspelade på {time.time() - t:.0f} s", flush=True)
 
 
 _PROMPT: dict = {}  # (referens, utskrift, humörklipp) -> VoxCPM:s promptcache
@@ -111,28 +134,42 @@ CFG = float(__import__('os').environ.get('VOX_CFG', '2.0'))
 
 
 def _strom(text: str, kw: dict, steg: int | None = None, cfg: float | None = None):
-    """VoxCPM:s strömning med promptcachen byggd en gång per röst och humör. generate_streaming byggde om den vid
+    """Ljudbitar i 24 kHz. VoxCPM:s strömning med promptcachen byggd en gång per röst och humör. generate_streaming byggde om den vid
     varje fras: läste och kodade om referensklippet (17,6 s) och humörklippet genom ljudkodaren innan första ljudet."""
     import re as _re
     text = _re.sub(r"\s+", " ", text.replace("\n", " "))
+    skickat = False
     try:
         nyckel = tuple(sorted(kw.items()))
         if kw and nyckel not in _PROMPT:
             _PROMPT[nyckel] = M.tts_model.build_prompt_cache(prompt_text=kw.get("prompt_text"),
                                                              prompt_wav_path=kw.get("prompt_wav_path"),
                                                              reference_wav_path=kw.get("reference_wav_path"))
+        if SNABB is not None:
+            for w in SNABB.tala(text, nyckel, _PROMPT.get(nyckel) if kw else None, steg or STEG, cfg or CFG):
+                skickat = True
+                yield w
+            return
         gen = M.tts_model._generate_with_prompt_cache(target_text=text, prompt_cache=_PROMPT.get(nyckel) if kw else None,
                                                       min_len=2, max_len=4096, inference_timesteps=steg or STEG, cfg_value=cfg or CFG,
                                                       retry_badcase=False, streaming=True)
     except Exception as e:  # noqa: BLE001 - som förut om något i den interna vägen har ändrats
+        if skickat:  # mitt i frasen: hellre ett avbrott än att den läses om från början
+            raise
         print("röst: promptcachen gick inte, kör utan:", e, flush=True)
-        yield from M.generate_streaming(text=text, cfg_value=cfg or CFG, inference_timesteps=steg or STEG, **kw)
+        for c in M.generate_streaming(text=text, cfg_value=cfg or CFG, inference_timesteps=steg or STEG, **kw):
+            yield _till_24k(c)
         return
     try:
         for wav, _, _ in gen:
-            yield wav.squeeze(0).cpu().numpy()
+            yield _till_24k(wav.squeeze(0).cpu().numpy())
     finally:
         gen.close()
+
+
+def _till_24k(c):
+    w, sr = np.asarray(c, np.float32).squeeze(), M.tts_model.sample_rate
+    return resample_poly(w, SR_UT, sr).astype(np.float32) if sr != SR_UT else w
 
 
 def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | None = None, cfg: float | None = None):
@@ -141,17 +178,14 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | Non
     text = text.strip()
     if text.endswith((",", ";")):
         text = text[:-1] + "."
-    sr = M.tts_model.sample_rate
     if roll == "robin":
         kw = dict(prompt_wav_path=str(REF), prompt_text=REF_TEXT, reference_wav_path=ref_for(humor))
     else:
-        rf = HERE / "ljud" / "roller" / f"{roll}.wav"
+        rf = LJUD / "roller" / f"{roll}.wav"
         kw = dict(reference_wav_path=str(rf)) if rf.exists() else {}
     with LOCK, torch.no_grad():
         borjat, vant = False, np.zeros(0, np.float32)
-        for c in _strom(text, kw, steg, cfg):
-            w = np.asarray(c, np.float32).squeeze()
-            w = resample_poly(w, SR_UT, sr).astype(np.float32) if sr != SR_UT else w
+        for w in _strom(text, kw, steg, cfg):
             if not borjat:  # tyst eller brusigt ljud före talet hoppas över (60 ms kvar)
                 t = _tal_index(w)
                 if not len(t):
@@ -182,7 +216,8 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | Non
             if f:
                 slut[-f:] *= np.linspace(1.0, 0.0, f, dtype=np.float32)
             yield slut
-        torch.cuda.empty_cache()  # kortet delas med hjärnan, ansiktet och hörseln
+        if SNABB is None:  # graferna har fast minne, inget att släppa
+            torch.cuda.empty_cache()  # kortet delas med hjärnan, ansiktet och hörseln
 
 
 SLUT_VANT, SLUT_KVAR = 0.4, 0.12
@@ -286,16 +321,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global M
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8797)
     args = ap.parse_args()
-    from voxcpm import VoxCPM
     t = time.time()
-    M = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=True, device="cuda")
-    kort_cache(M)
-    las_lora(M)
+    ladda()
     for h in ["neutral", "glad"]:  # uppvärmning och kompilering
         for _ in tala("Hej, nu är jag igång och redo att prata.", h):
             pass

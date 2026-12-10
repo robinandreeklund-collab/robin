@@ -88,11 +88,8 @@ def main():
         af._gpu_worker = worker_strom
 
     t0 = time.time()
-    from voxcpm import VoxCPM
     with torch.cuda.stream(torch.cuda.current_stream() if a.utan_strommar else s_rost):
-        vs.M = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=True, device="cuda")
-        vs.kort_cache(vs.M)
-        vs.las_lora(vs.M)
+        vs.ladda()
     for h in ["neutral", "glad"]:
         for _ in vs.tala("Hej, nu är jag igång och redo att prata.", h):
             pass
