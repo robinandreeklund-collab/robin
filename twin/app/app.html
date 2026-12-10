@@ -949,7 +949,14 @@
     if (PANEL) return;  // demon: ingen kamera och ingen svensk hälsning
     halsade[vem] = Date.now();  // startfrasen hälsar redan på den som öppnade appen
     const name = vem.charAt(0).toUpperCase() + vem.slice(1);
-    const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?` }) })).json();
+    const hej = vem === 'robin' ? 'Hej! Där är du ju. Vad vill du prata om?' : `Hej ${name}! Vad kul att du kom. Hur har du haft det idag?`;
+    if (twin().rt) {  // samma väg som svaren, så att läpparna rör sig: /api/say ber om ett klipp som ansiktsservern inte gör längre
+      const myGen = gen; busy = true;
+      await ask({ text: '', fast: hej, proaktiv: true, vem }, myGen);
+      if (myGen === gen) { busy = false; if (!playing) idleStatus(); }
+      return;
+    }
+    const r = await (await fetch('/api/say', { method: 'POST', body: JSON.stringify({ frame: twin().frame ? twin().frame() : null, text: hej }) })).json();
     queue.push(r); pump(gen);
   };
 })();

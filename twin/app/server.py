@@ -1880,7 +1880,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._rt(req.get("text", ""), vem, req.get("frame"), bool(req.get("proaktiv")),
                             test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"), k_nu=req.get("k_nu"),
                             kanal=kan, sprak=req.get("sprak"), halsa=bool(req.get("halsa")), svar=req.get("svar"),
-                            panel=bool(req.get("panel")))
+                            panel=bool(req.get("panel")), fast=str(req.get("fast") or "")[:200])
         if url.path == "/api/chat":
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
             return self._chat(req.get("text", ""), (req.get("vem") or parse_qs(url.query).get("vem", ["robin"])[0])
@@ -1906,8 +1906,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None,
             lsid: str | None = None, k_nu: float | None = None, kanal: str | None = None, sprak: str | None = None, halsa: bool = False,
-            svar: str | None = None, panel: bool = False):
-        """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
+            svar: str | None = None, panel: bool = False, fast: str = ""):
+        """fast: en färdig fras (starthälsningen) som sägs som den är, utan hjärnan.
+        Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
         import base64
@@ -2307,7 +2308,7 @@ class Handler(BaseHTTPRequestHandler):
         jpeg = jpeg_for(screen, self.client_address[0])
         # omedelbar reaktion i Robins röst ("Hmm.", "Yeah,") med en gest, medan hjärnan formulerar sig (efter jpeg:
         # ansiktstråden ritar direkt och behöver bildstorleken)
-        spek = None if (proactive or halsa or (test and not TORRPROV)) else spek_ta(text, who, kanal, sprak, test)
+        spek = None if (fast or proactive or halsa or (test and not TORRPROV)) else spek_ta(text, who, kanal, sprak, test)
         if spek:
             with RT_AKTIVA_LAS:
                 post["spek"] = spek
@@ -2315,10 +2316,10 @@ class Handler(BaseHTTPRequestHandler):
                     post["rad_fore"] = spek.rad_fore
             if nerkopplad["v"]:  # avbrutet innan svaret i förväg hann tas
                 spek.bryt()
-        if not (kanal or test or proactive or halsa):
+        if not (kanal or test or proactive or halsa or fast):
             SENAST_VEM["v"] = who
         # svaret i förväg har redan sitt eget ljud: ingen reaktion först
-        kvitto = None if (proactive or halsa or test or (spek and spek.fore)) else valj_kvitto(text, sprak)
+        kvitto = None if (fast or proactive or halsa or test or (spek and spek.fore)) else valj_kvitto(text, sprak)
         if kvitto:
             KVITTO_SENASTE[:] = (KVITTO_SENASTE + [kvitto["text"]])[-4:]
             gestures.append(kvitto["gest"])
@@ -2356,6 +2357,9 @@ class Handler(BaseHTTPRequestHandler):
             emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})
 
         def kalla():  # textbitarna: från den spekulativa starten om den räknade på samma text, annars nu
+            if fast:
+                yield fast
+                return
             if spek:
                 if spek.roster and spek.roster[0].forsta:
                     marks["spek_rost_s"] = round(spek.roster[0].t0 + spek.roster[0].forsta - t0, 3)  # så långt före fanns ljudet
@@ -2385,8 +2389,10 @@ class Handler(BaseHTTPRequestHandler):
                 twin.avbruten = twin.memory.rapport = None
             marks.update({"hj_" + k: round(v, 3) for k, v in (getattr(twin, "tider", {}) or {}).items()})
         import contextlib
+        if fast:  # inget från hjärnans förra svar (skill, tavla, humör) ska följa med
+            marks["first_token"], t_ord = 0.0, t0
         try:
-            with (contextlib.nullcontext() if spek else lock):
+            with (contextlib.nullcontext() if spek or fast else lock):
                 if nerkopplad["v"]:  # avbrutet medan det väntade på sin tur: frågan ska inte ens börja besvaras
                     raise ConnectionResetError("avbrutet")
                 for part in kalla():
@@ -2439,7 +2445,7 @@ class Handler(BaseHTTPRequestHandler):
                    "turslut": TURSLUT.get(spek_nyckel(text, "", None, None).split("|", 3)[-1]),
                    "klart": round(time.perf_counter() - t0, 3), "jpeg": jpeg, "paket": paket, "tidslinje": tidslinje}
             last.stoppa(lambda r, rad=rad: rt_logg({**rad, "last": r}))
-            if not test:
+            if not (test or fast):
                 hittills_senare(twin, lock)
                 observera_senare(twin, lock, kanal)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):  # mobilen kopplade ner (avbröt, laddade om)
