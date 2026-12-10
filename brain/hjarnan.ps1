@@ -72,6 +72,8 @@ if ($Motor -eq 'fitq') {
     # Verktygsrundor räknar i gengäld om frågan (hjarnbank med MTP: 0,26 -> 0,18 s till första token).
     # --drafter: modellens eget MTP-lager gissar ett token i förväg och huvudmodellen kontrollerar det (samma svar, ca 20 %
     # snabbare); djup 1 är bäst på svenska (drygt hälften av gissningarna håller, djup 2-3 kostar mer än de ger).
+    # --spill-gib 0: inga promptlägen på disk. Utan den sparade TensorFold upp till 32 GB (delar av samtal) i
+    # %USERPROFILE%\.cache\tensorfold\spilled, utan att svaren blev snabbare.
     # --embedding-residency host: ordtabellen (2,0 GB, uppackad till bf16) ligger i vanligt RAM: 11,2 -> 9,3 GiB på kortet,
     # samma svar och samma ordtakt.
     $miljo = @{ TENSORFOLD_MEMORY_RESERVE_GIB = '1'; CUDA_CACHE_PATH = "$FITQ\cache\nv"; XDG_CACHE_HOME = "$FITQ\cache"
@@ -88,7 +90,7 @@ if ($Motor -eq 'fitq') {
     if ((Test-Path $cudaBin) -and ($env:PATH -notlike "*$cudaBin*")) { $env:PATH = "$cudaBin;$env:PATH" }
     $arg = @('serve', "$FITQ\modeller\qwen3_5_9b", '--name', 'robin-hjarna', '--host', '127.0.0.1', '--port', '1234',
              '--context', '12288', '--parallel', '2', '--max-tokens', '4096', '--no-thinking',
-             '--temperature', '0.7', '--top-p', '0.95', '--top-k', '20', '--prompt-cache-gib', '6', '--vision',
+             '--temperature', '0.7', '--top-p', '0.95', '--top-k', '20', '--prompt-cache-gib', '6', '--spill-gib', '0', '--vision',
              '--drafter', "$FITQ\modeller\qwen3_5_9b\mtp", '--embedding-residency', 'host')
     Write-Host 'Startar hjärnan (FITQ, TensorFold) ...'
     Start-Process $TF -ArgumentList $arg -WindowStyle Hidden -RedirectStandardOutput "$LOGG\hjarnan_fitq.log" `

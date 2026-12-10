@@ -21,7 +21,7 @@ CUDA_BIN = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5\bin\x64"
 ARG = ["tensorfold-native", "serve", os.path.join(B, "modeller", "qwen3_5_9b"), "--name", "robin-hjarna",
        "--host", "127.0.0.1", "--port", str(PORT), "--context", "12288", "--parallel", os.environ.get("TWIN_FITQ_PLATSER", "1"), "--max-tokens", "4096",
        "--no-thinking", "--temperature", "0.7", "--top-p", "0.95", "--top-k", "20",
-       "--prompt-cache-gib", "6", "--drafter", os.path.join(B, "modeller", "qwen3_5_9b", "mtp"),
+       "--prompt-cache-gib", "6", "--spill-gib", "0", "--drafter", os.path.join(B, "modeller", "qwen3_5_9b", "mtp"),
        "--embedding-residency", "host"] + (["--vision"] if os.environ.get("TWIN_FITQ_SYN", "1") != "0" else [])
 MILJO = {"TENSORFOLD_MEMORY_RESERVE_GIB": "1",
          # cachen sparar vid varje meddelandes början: hela systemprompten återanvänds (se brain/hjarnan.ps1)
