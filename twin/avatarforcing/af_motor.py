@@ -1129,6 +1129,16 @@ class Session:
         self.avatar = np.concatenate([self.avatar[:n], np.zeros(max(0, n - len(self.avatar)), np.float32)])
         self.lage = "tal"
         self._forsta_tal = True
+        self.k_fran = None
+        v = getattr(self, "k_visas", None)  # bilden som visas när talet kommer fram (räknad av appen)
+        h = getattr(self, "_hist", None)
+        if v is not None and h and h[0][0] < v < self.k:
+            # Färdiga lyssnarbilder från och med v visas aldrig: skarven räknas från det som syns i stället
+            rad = dict(h)
+            if v - 1 in rad and v - 2 in rad:
+                self._visad = torch.stack([rad[v - 2], rad[v - 1]], 1)
+                self.k_fran = v
+        self.k_visas = None
 
     def vanta_tal(self, pcm24: bytes, final: bool, gester: list[str]) -> bool:
         """Levande session: talets ljud samlas tills första talblocket kan ritas (0,5 s ljud). Under tiden fortsätter
@@ -1173,6 +1183,10 @@ class Session:
                              [0.0] * (v.shape[1] - SKARV), device=v.device)
             v = v - w[None, :, None] * hopp[:, None, :]
         self._visad = v[:, -2:].detach()
+        if self.lage == "lyssna":  # de senaste visade bilderna, för talet som börjar mitt i kön (till_tal)
+            h = self.__dict__.setdefault("_hist", [])
+            h += [(self.k + j, v[:, j].detach()) for j in range(v.shape[1])]
+            del h[:-40]
         return v.to(vis.dtype)
 
     def _mot_drift(self, blk: torch.Tensor) -> torch.Tensor:
@@ -1206,9 +1220,11 @@ class Session:
     def lagg_repris(self, namn: str, start_k: int | None = None) -> bool:
         """Robins riktiga rörelse (ett skratt ur hans video) från bild start_k: där det riktiga ljudet börjar i
         talets ljud, så att mun, ögon och huvud följer ljudet som i videon."""
+        namn, _, hopp = namn.partition("@")  # "namn@5": de fem första bilderna (tystnaden före skrattet) hoppas över
         r = self.m.repriser.get(namn)
         if r is None:
             return False
+        r = r[int(hopp or 0):]
         self.repris.append((max(self.k, self.k if start_k is None else start_k), r))
         return True
 

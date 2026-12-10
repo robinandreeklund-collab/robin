@@ -19,7 +19,7 @@ from typing import Iterator
 from openai import OpenAI
 
 from . import llm
-from . import config, db, entiteter, episoder, intervju, ordbok, profil, samtal_hittills, skills, stamning, tid
+from . import config, db, entiteter, episoder, forlas, intervju, ordbok, profil, samtal_hittills, skills, stamning, tid
 from . import vakt as integritet  # integritetsvakten (vakt.py); 'vakt' är språkvaktens flagga i reply
 from .memory import Memory
 from .tools import ToolRunner, tools_for
@@ -495,6 +495,9 @@ PERSONA_KOMMENTAR = re.compile(r"<!--.*?-->\s*", re.S)  # personans kommentarer 
 
 
 class Twin:
+    skugga = False    # True: förinläsningens kopia (forlas.py), som bara läser
+    forlasare = None  # forlas.Forlasare när TWIN_FORLAS=1
+
     def __init__(self, listener: str, client: OpenAI | None = None, interview: bool = True, save: bool = True):
         self.listener = listener.lower()
         self._skapad = datetime.now()  # offentligt läge: historiken börjar här (_history)
@@ -520,6 +523,7 @@ class Twin:
         self.camera: dict = {"jpg": None, "t": 0.0}  # senaste kamerabilden (sätts av webbservern före varje replik)
         self.last_prep_ms: float | None = None  # hur lång tid minnet tog före senaste svaret (hamtning.py)
         self.last_underlag = None
+        self.forlasare = forlas.Forlasare(self) if forlas.PA else None
 
     def _slakt_barn(self) -> str:
         """Släktorden sett från barnet (data/slakt_barn.md, privat): 'mammas mamma' blev annars gammelmormor."""
@@ -719,15 +723,15 @@ class Twin:
             # Intervjun bara när tvillingen själv tar initiativet: annars tog den över varje svar ("vill gärna veta mer").
             (6, intervju.prompt_section(self.con) + "\n" if self.is_owner and self.interview and proactive and not getattr(self, "_halsa", False) else ""),
             (9, skills.prompt_block(skill) if skill else ""),
-            (9, self._matte_rad()),  # facit för mattehjälpen (matte.py): 9B räknade ibland fel
+            (9, "" if self.skugga else self._matte_rad()),  # facit för mattehjälpen (matte.py): 9B räknade ibland fel
             (2, "Så här låter du när du pratar (riktiga exempel; härma tonen och ordvalen, inte innehållet):\n"
                 + "\n".join(f'- "{e}"' for e in examples) + "\n" if examples else ""),
             (7, FAKTA_PAMINNELSE if "?" in (getattr(self, "_senaste_fraga", "") or "") else ""),
             (5, self._sjalv_rad()),
             (8, self._slakt_rad()),
             (4, self._profil_rad()),
-            (7, self._stamning_rad()),
-            (8, self._krock_fraga()),
+            (7, "" if self.skugga else self._stamning_rad()),
+            (8, "" if self.skugga else self._krock_fraga()),
             (10, self._demo_scen() if pub else ""),
         ]
         return "<bakgrund>\n" + self._budget(delar, mem_head) + "</bakgrund>\n\n"
@@ -804,16 +808,38 @@ class Twin:
                 m["content"] = HEHE.sub("", c) or m["content"]
         return out
 
+    # Svar i förväg (twin/app/server.py, Spek): svaret räknas innan turen är slut och kastas om personen pratar vidare.
+    # vakta() väntar tills svaret används (eller avbryter det) och anropas före allt som gör något på riktigt; det som
+    # annars skrivs i databasen läggs i uppskjutet och körs när svaret används.
+    vakta, uppskjutet = None, None
+    avbruten = None  # avbruten() -> True: svaret kastas, sluta läsa från hjärnan direkt (inte först vid nästa färdiga ord)
+
+    def _skriv(self, f):
+        if self.uppskjutet is not None:
+            self.uppskjutet.append(f)
+        else:
+            f()
+
+    def _genvag_mojlig(self, text: str) -> bool:
+        """Kan någon av kodens genvägar (övning, minnesändring, hemmet, sten-sax-påse) ta den här repliken?"""
+        import time as _t
+        return bool(self.tools.pagaende_ovning or self.tools.vantande or _t.time() - (getattr(self, "ovning_senast", None) or {"t": 0})["t"] < 300
+                    or getattr(self, "_andra_vantar", None) or self.ssp or _t.time() - getattr(self, "ssp_senast", 0) < 180
+                    or HEM_KOMMANDO.search(text.lower().strip()) or ANDRA_PEK.search(text) or SSP_START.search(text)
+                    or (OVNING_START.search(text.lower()) and any(p.search(text.lower()) for p, _ in OVNING_NAMN)))
+
     def _log(self, role: str, text: str, messages: list[dict] | None = None):
         self._senast = {**getattr(self, "_senast", {}), role: text}  # förra repliken (för "ändra det", följdfrågor)
         import time as _t
         self._senast_t = _t.time()
         if not self.save:
             return
-        self.con.execute("INSERT INTO samtal (person, roll, text, tid, meddelanden) VALUES (?, ?, ?, ?, ?)",
-                         (self.listener, role, text, db.now(),
-                          json.dumps(messages, ensure_ascii=False) if messages else None))
-        self.con.commit()
+        rad = (self.listener, role, text, db.now(), json.dumps(messages, ensure_ascii=False) if messages else None)
+
+        def spara():
+            self.con.execute("INSERT INTO samtal (person, roll, text, tid, meddelanden) VALUES (?, ?, ?, ?, ?)", rad)
+            self.con.commit()
+        self._skriv(spara)
 
     # Kameran känner igen någon som just kom fram (appen, /api/rt halsa=1): tvillingen hälsar själv med namn, utifrån
     # det den vet om just den personen. Förut stod det "Elton" i appen men tvillingen pratade vidare som med Robin.
@@ -909,8 +935,11 @@ class Twin:
             return ""
         if not r:
             return ""
-        self.con.execute("UPDATE att_fraga SET fragad = ? WHERE id = ?", (db.now(), r["id"]))
-        self.con.commit()
+
+        def fragad():
+            self.con.execute("UPDATE att_fraga SET fragad = ? WHERE id = ?", (db.now(), r["id"]))
+            self.con.commit()
+        self._skriv(fragad)
         self._krock_rad = (f"Du har märkt en ändring och vill vara säker: förut '{r['gammalt']}', nu '{r['nytt']}'. I det "
                            "här svaret: svara först kort på det Robin sa, och fråga sedan vad som gäller nu, till exempel "
                            "'En sak förresten: förut sa du att ..., men nu att ... Vad gäller?'. Säger han att det gamla "
@@ -964,7 +993,8 @@ class Twin:
             u.memories = self.memory.search(fraga, self.listener, self.is_owner, k=4, min_score=0.4)
         self.last_skill = u.skill
         try:
-            stamning.uppdatera(self.con, text, (u.skill or {}).get("humor"))
+            if not self.skugga:
+                self._skriv(lambda: stamning.uppdatera(self.con, text, (u.skill or {}).get("humor")))
         except Exception as e:
             print("stämning:", e, flush=True)
         self.last_prep_ms = u.ms.get("totalt")
@@ -1205,6 +1235,48 @@ class Twin:
             return random.choice(["Ja! Sten, sax, påse!", "Kör! Sten... sax... påse!", "Okej, nu kör vi! Sten, sax, påse!"])
         return ""
 
+    def _brytbar(self, stream):
+        """Hjärnans ström. Ett svar i förväg (avbruten satt) läses i en egen tråd: kastas det släpps tvillingen genast och
+        anslutningen stängs bredvid. Förut väntade nästa svar på låset tills hjärnan skickade nästa bit, 0,1-0,4 s."""
+        if not self.avbruten:
+            yield from stream
+            return
+        import queue
+        import socket
+        ko: queue.Queue = queue.Queue()
+
+        def las():
+            try:
+                for c in stream:
+                    ko.put(c)
+                ko.put(None)
+            except Exception as e:  # noqa: BLE001 - skickas vidare till svaret
+                ko.put(e)
+            finally:
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        threading.Thread(target=las, daemon=True, name="hjarnstrom").start()
+        while True:
+            try:
+                c = ko.get(timeout=0.01)
+            except queue.Empty:
+                c = ko
+            if self.avbruten and self.avbruten():
+                try:  # motorn ser att vi har gått och slutar räkna
+                    stream.response.extensions["network_stream"].get_extra_info("socket").shutdown(socket.SHUT_RDWR)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            if c is ko:
+                continue
+            if c is None:
+                return
+            if isinstance(c, Exception):
+                raise c
+            yield c
+
     def prefetch(self, partial: str):
         """Förhämtning medan någon pratar (twin/app, delresultat från taligenkänningen): inbäddningen hamnar i cachen,
         så att hämtningen är gratis när meningen är klar."""
@@ -1289,6 +1361,8 @@ class Twin:
             text = self.HALSA.format(namn=self.listener.capitalize()) if self._halsa else self.PROACTIVE
         else:
             text = entiteter.correct(self.con, text)  # kända hörfel ("Cruel" -> "Crewlo")
+        if self.vakta and not proactive and self.verktyg is None and self._genvag_mojlig(text):
+            self.vakta()
         # En begränsad kanal (WhatsApp) har inga genvägar: hemmet, minnesändringar, övningar och leken med handen i videon
         game = "" if proactive or self.verktyg is not None else (self._ovning(text, on_tool) or self._bekrafta(text, on_tool)
                                      or self._andra_pek(text, on_tool)
@@ -1306,6 +1380,8 @@ class Twin:
             yield game
             return
         u = self._gather(text, proactive)
+        if self.avbruten and self.avbruten():
+            return
         self.tider["hamtning"] = _tid.perf_counter() - _t0
         self.tider.update({"h_" + k: v / 1000 for k, v in (getattr(u, "ms", None) or {}).items() if k != "totalt"})
         ctx = self._context(u.memories, u.skill, u.examples, proactive, u.eps, u.dagbok)
@@ -1350,6 +1426,9 @@ class Twin:
                                   "är Robins digitala tvilling, en AI med hans röst och ansikte, inte Robin själv.\n</bakgrund>")
             if self._sprak_nu in SPRAK_LEDTRAD:
                 ctx = ctx.replace("</bakgrund>", SPRAK_LEDTRAD[self._sprak_nu][0] + "\n</bakgrund>")
+            if self.forlasare and not proactive:  # det som lästes in medan personen pratade, plus det som saknas
+                ctx, info = self.forlasare.bygg_pa(ctx, text, behall=self.vakta is not None)
+                self.tider.update(info)
             user = ctx + text + ("\n\n" + SPRAK_LEDTRAD[self._sprak_nu][1] if self._sprak_nu in SPRAK_LEDTRAD else "")
         if redan_sagt:  # den förinspelade reaktionen (server.py, valj_kvitto) har redan hörts
             rad = (f"\n\n(Du har redan sagt \"{redan_sagt}\" högt som början på svaret. Börja med en hel ny mening "
@@ -1416,7 +1495,7 @@ class Twin:
                 extra_body={"reasoning_effort": effort if forsta else config.REASONING_TALK, **SAMPLING})
             calls: dict[int, dict] = {}
             round_text, held, omstart = "", "", False
-            for chunk in stream:
+            for chunk in self._brytbar(stream):
                 if not chunk.choices:
                     continue
                 self.tider.setdefault("llm_forsta_bit", _tid.perf_counter() - _t0)
@@ -1464,6 +1543,8 @@ class Twin:
                     if tc.function:
                         c["name"] += tc.function.name or ""
                         c["arguments"] += tc.function.arguments or ""
+            if self.avbruten and self.avbruten():
+                return
             if omstart:
                 try:
                     stream.close()
@@ -1502,6 +1583,8 @@ class Twin:
                 {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
                 for c in calls.values()]})
             forced = None  # andra_minne: koden har repliken (frågan om lov), modellen formulerade om och hittade på
+            if self.vakta:
+                self.vakta()  # verktyg körs aldrig för ett svar som kan kastas
             for c in calls.values():
                 result = self.tools.run(c["name"], c["arguments"])
                 if c["name"] == "rorelse":

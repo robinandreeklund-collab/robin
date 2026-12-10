@@ -3,27 +3,42 @@
 #   .\start_tvillingen.ps1 -Status    bara visa läget
 #   .\start_tvillingen.ps1 -Stoppa    stoppa tvillingens egna tjänster och hjärnan (inte Home Assistant)
 # Loggarna hamnar i %LOCALAPPDATA%\Tvillingen\loggar (utanför repot). Läget syns också på http://127.0.0.1:8790/halsa
-#   .\start_tvillingen.ps1 -Hjarna fitq   Qwen4-35B-A3B FITQ i TensorFold som hjärna (standard: $env:TWIN_HJARNA, annars fitqdll)
+#   .\start_tvillingen.ps1 -Hjarna fitq   Qwen 3.5 9B FITQ 5.0 bpw i TensorFold som hjärna (standard; -Hjarna llama eller $env:TWIN_HJARNA = 'llama' ger Q8_0 i llama.cpp)
 #   .\start_tvillingen.ps1 -Hjarna fitqdll   samma FITQ-hjärna, men som tensorfold.dll i röstens och ansiktets process
 #                                            (twin/gpu/fitq_hjarna.py): en CUDA-kontext, ingen tidsdelning
 param([switch]$Status, [switch]$Stoppa,
-      [ValidateSet('llama', 'fitq', 'fitqdll')][string]$Hjarna = $(if ($env:TWIN_HJARNA) { $env:TWIN_HJARNA } else { 'fitqdll' }))
+      [ValidateSet('llama', 'fitq', 'fitqdll')][string]$Hjarna = $(if ($env:TWIN_HJARNA) { $env:TWIN_HJARNA } else { 'fitq' }))
 
 $ErrorActionPreference = 'Stop'
 $ROT = $PSScriptRoot
 $LOGG = Join-Path $env:LOCALAPPDATA 'Tvillingen\loggar'
 New-Item -ItemType Directory -Force $LOGG | Out-Null
 
+# Snabba svar (2026-12-10, README.md): från sista ordet till ljud 1,27 -> cirka 0,6 s i median. Varje del har en egen växel;
+# det som redan är satt i miljön gäller, och TWIN_SNABBA_SVAR=0 stänger av alla på en gång.
+$SNABBA = @{ TWIN_STROM = '1'; TWIN_STROM_STEG = '0.1'         # taltolken skriver medan du pratar (twin/asr)
+             TWIN_FORE = '1'; TWIN_FORE_STABIL = '0'           # svar och röst börjar innan du pratat klart
+             TWIN_SNABB = '1'                                  # hela frågor avslutas efter 96 ms tystnad
+             AF_FORSTA_ALLA = '1'                              # ansiktet börjar på 0,44 s ljud
+             TWIN_FORLAS = '1'; TWIN_HALL_MS = '400' }         # hjärnan läser i förväg och vilar när rösten börjar (bara FITQ)
+foreach ($k in $SNABBA.Keys) {
+    if ($env:TWIN_SNABBA_SVAR -eq '0' -or ($Hjarna -eq 'llama' -and $k -in 'TWIN_FORLAS', 'TWIN_HALL_MS')) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+    elseif (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item "Env:$k" $SNABBA[$k] }
+}
+# Namn och ord som taltolken ska känna igen (privat, gitignorerad)
+$tolkOrd = Join-Path $ROT 'brain\data	olk_ord.txt'
+if (-not $env:TWIN_TOLK_ORD -and (Test-Path $tolkOrd)) { $env:TWIN_TOLK_ORD = (Get-Content $tolkOrd -Raw -Encoding UTF8).Trim() }
+
 # namn, port, mapp, python, argument, miljö, matchning för -Stoppa
 $TJANSTER = @(
     @{ Namn = 'Reranker (minnet)';      Port = 8799; Mapp = $ROT;                          Py = 'twin\voice\.venv\Scripts\python.exe';
-       Arg = @('-u', 'brain\reranker_server.py');  Env = @{ HF_HUB_OFFLINE = '1'; RERANKER_ENHET = 'cuda' };  Match = 'reranker_server.py' },
+       Arg = @('-u', 'brain\reranker_server.py');  Env = @{ HF_HUB_OFFLINE = '1'; RERANKER_ENHET = $(if ($env:TWIN_RERANKER_ENHET) { $env:TWIN_RERANKER_ENHET } elseif ($Hjarna -ne 'fitqdll') { 'cuda' } else { 'cpu' }) };  Match = 'reranker_server.py' },
     @{ Namn = 'Igenkänning (ansikte/röst)'; Port = 8792; Mapp = "$ROT\twin\voice";        Py = '.venv\Scripts\python.exe';
        Arg = @('-u', 'voice_server.py', '--bara-igenkanning'); Env = @{ HF_HUB_DISABLE_SYMLINKS_WARNING = '1' }; Match = 'voice_server.py' },
     # Röst och ansikte i en och samma process (twin/gpu/tvilling_gpu.py, research/stacken-under-huven-2026-12-06.md):
     # Windows tidsdelar grafikkortet mellan processer, i en process körs de samtidigt. Samma portar som förut (8797, 8794).
     @{ Namn = 'Röst och ansikte (en process)'; Port = 8794; Mapp = "$ROT\twin\gpu";    Py = '.venv\Scripts\python.exe';
-       Arg = @('-u', 'tvilling_gpu.py', '--minne', '12') + $(if ($Hjarna -eq 'fitqdll') { @('--hjarna-fitq') } else { @() });
+       Arg = @('-u', 'tvilling_gpu.py', '--minne', $(if ($env:TWIN_STROM -eq '1') { '16' } else { '12' })) + $(if ($env:TWIN_STROM -eq '1') { @('--taltolk') } else { @() }) + $(if ($Hjarna -eq 'fitqdll') { @('--hjarna-fitq') } else { @() });
        Env = @{ HF_HUB_OFFLINE = '1'; HF_HUB_DISABLE_SYMLINKS_WARNING = '1'; PYTORCH_CUDA_ALLOC_CONF = 'expandable_segments:True' };
        Match = 'tvilling_gpu.py|voice_server_vox.py|af_server.py' },
     @{ Namn = 'Appen';                  Port = 8790; Mapp = "$ROT\twin\app";               Py = '..\..\brain\.venv\Scripts\python.exe';
@@ -102,7 +117,7 @@ foreach ($t in $TJANSTER) {
 
 # Hjärnan på idle först nu, när allt har startat (rösten och ansiktet före hjärnan på grafikkortet), och ett kort
 # anrop så att allt den behöver ligger i grafikkortets minne före första frågan
-if ($Hjarna -ne 'fitqdll') { & (Join-Path $ROT 'brain\hjarnan.ps1') -GpuKlass idle -Motor $Hjarna }
+if ($Hjarna -ne 'fitqdll') { & (Join-Path $ROT 'brain\hjarnan.ps1') -GpuKlass $(if ($env:TWIN_HJARNA_KLASS) { $env:TWIN_HJARNA_KLASS } else { 'idle' }) -Motor $Hjarna }
 try {
     Invoke-RestMethod -TimeoutSec 60 -Method Post -ContentType 'application/json' http://127.0.0.1:1234/v1/chat/completions `
         -Body '{"model":"robin-hjarna","messages":[{"role":"user","content":"Hej"}],"max_tokens":4}' | Out-Null

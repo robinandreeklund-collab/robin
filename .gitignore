@@ -1,3 +1,5 @@
 
 twin/eval/modeller/
 twin/voice/prov_modeller/
+__pycache__/
+.venv/

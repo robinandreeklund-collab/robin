@@ -1,4 +1,4 @@
-"""FITQ-hjärnan (Qwen4-35B-A3B FITQ 3.20 bpw, TensorFold) i röstens och ansiktets process (research/fitq-test-2026-12-08.md).
+"""FITQ-hjärnan (Qwen 3.5 9B FITQ 5.0 bpw, TensorFold) i röstens och ansiktets process (egen konvertering 2026-12-09).
 
 TensorFold byggt som DLL (tensorfold.dll, tf_main = samma server som tensorfold-native.exe) laddas med ctypes och kör
 OpenAI-servern på 127.0.0.1:1234 (robin-hjarna) i en tråd här. Då delar hjärnan CUDA-kontext med röst och ansikte:
@@ -16,14 +16,21 @@ BIN = os.path.join(B, "inst", "native", "bin")
 PORT = 1234
 CUDA_BIN = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5\bin\x64"
 
-# Samma inställningar som brain/hjarnan.ps1 -Motor fitq (svepet 2026-12-08)
-ARG = ["tensorfold-native", "serve", os.path.join(B, "modeller", "qwen4"), "--name", "robin-hjarna",
-       "--host", "127.0.0.1", "--port", str(PORT), "--context", "12288", "--parallel", "2", "--max-tokens", "4096",
-       "--kv-cache", "int8", "--no-thinking", "--temperature", "0.7", "--top-p", "0.95", "--top-k", "20",
-       "--prompt-cache-gib", "2", "--no-drafts"] + (["--vision"] if os.environ.get("TWIN_FITQ_SYN", "1") != "0" else [])
-MILJO = {"TENSORFOLD_MEMORY_RESERVE_GIB": "1", "TF_QWEN4_PREFILL_STEP": os.environ.get("TWIN_FITQ_STEG", "1024"),
+# Samma inställningar som brain/hjarnan.ps1 -Motor fitq (Qwen 3.5-familjen har bf16/fp8-cache, inte int8)
+ARG = ["tensorfold-native", "serve", os.path.join(B, "modeller", "qwen3_5_9b"), "--name", "robin-hjarna",
+       "--host", "127.0.0.1", "--port", str(PORT), "--context", "12288", "--parallel", os.environ.get("TWIN_FITQ_PLATSER", "1"), "--max-tokens", "4096",
+       "--no-thinking", "--temperature", "0.7", "--top-p", "0.95", "--top-k", "20",
+       "--prompt-cache-gib", "6", "--drafter", os.path.join(B, "modeller", "qwen3_5_9b", "mtp"),
+       "--embedding-residency", "host"] + (["--vision"] if os.environ.get("TWIN_FITQ_SYN", "1") != "0" else [])
+MILJO = {"TENSORFOLD_MEMORY_RESERVE_GIB": "1",
+         # cachen sparar vid varje meddelandes början: hela systemprompten återanvänds (se brain/hjarnan.ps1)
+         "TF_QWEN_REQUEST_STARTS": "1", "TF_CUT_REPLY": "0", "TF_CUT_MIN": "256", "TF_MTP_DRAFTS": "1",
+         # kamerans JPEG avkodas med libjpeg-turbo (installerat i %LOCALAPPDATA%\Tvillingen\libjpeg-turbo)
+         "TENSORFOLD_LIBTURBOJPEG": os.path.join(os.environ["LOCALAPPDATA"], "Tvillingen", "libjpeg-turbo", "bin", "turbojpeg.dll"),
          "CUDA_CACHE_PATH": os.path.join(B, "cache", "nv"), "XDG_CACHE_HOME": os.path.join(B, "cache"),
          "TENSORFOLD_ROOT": os.path.join(B, "inst", "native")}
+if os.environ.get("TWIN_FORLAS") == "1":  # läget före </bakgrund sparas (brain/robin_brain/forlas.py), som i hjarnan.ps1
+    MILJO["TF_CUT_TEXT"] = "</bakgrund"
 # Bara under starten: med XDG_CACHE_HOME kvar hittar rösten inte VoxCPM2 i HF-cachen
 BARA_START = ("XDG_CACHE_HOME",)
 

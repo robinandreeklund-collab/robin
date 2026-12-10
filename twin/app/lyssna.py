@@ -15,6 +15,7 @@ som tänkte efter mitt i en mening fick den delad ("Men i grund och botten är j
   Crewlos refine.ts.
 """
 import io
+import os
 import re
 import threading
 import time
@@ -210,9 +211,36 @@ def _vad():
     return lambda a: get_speech_timestamps(a, opts)
 
 
+# TWIN_SNABB=1: kortare turslut på svenska efter hela frågor (hel_fraga). Röstdetektorns tystnad börjar ~95 ms efter att ljudet
+# tystnat, så 96 ms är ~190 ms riktig tystnad. Robins turer (2026-12-10, 177 frågor och 334 pauser mitt i turer från dagar
+# som inte användes när regeln valdes): frågorna klara efter 192 ms i median i st f 320, 9 avbrutna pauser båda sätten.
+SNABB = os.environ.get("TWIN_SNABB", "0") == "1"
+SNABB_FRAGA = (64, 96)  # hel fråga eller uppmaning: tystnad när Smart Turn hör ett avslut, och annars
+SNABB_HALSNING = 600     # bara "Hej!", "Ja.", "Robin?": det kommer nästan alltid mer
+HALSNING = re.compile(r"^\W*((hej|hallå|tja|tjena|hejsan|okej|ok|ja|jo|nej|du|robin|hello|hi)\b\W*)+$", re.I)
+UPPMANING = re.compile(r"^(kan du|förklara|berätta|visa|läs|spela|släck|tänd|sätt på|stäng av|ge mig|hjälp mig)\b", re.I)
+
+
+def hel_fraga(text: str) -> bool:
+    """Sista meningen är en hel fråga (minst fyra ord) eller en uppmaning (minst tre). I Robins inspelningar kom nästan
+    aldrig fler ord efter en sådan; pauserna mitt i en tur kommer efter "Hej!", påståenden och korta frågor."""
+    sista = re.split(r"(?<=[.!?])\s+", text.strip())[-1]
+    n = len(re.findall(r"\w+", sista))
+    return (sista.endswith("?") and n >= 4) or (sista.endswith((".", "!")) and n >= 3 and bool(UPPMANING.match(sista)))
+
+
+STROM_STEG_S = float(os.environ.get("TWIN_STROM_STEG", "0.2"))     # strömmande taltolk: nytt tal innan ett nytt pass (ett pass tar ~35 ms)
+STROM_SPRAK_S = (0.7, 1.5, 2.5)  # så mycket tal innan språket kontrolleras (igen); efter det sista gäller det
+
+
 class Session:
-    def __init__(self, sid: str, sr: int, transcribe, transcribe_segs=None):
+    def __init__(self, sid: str, sr: int, transcribe, transcribe_segs=None, ears=None):
         self.sid, self.sr, self.transcribe = sid, sr, transcribe
+        # Strömmande taltolk (twin/asr/kb_strom.py): hela yttrandet tolkas om var 0,2 s medan man pratar och direkt när
+        # en paus börjar. Den kan bara svenska: språket avgörs i en egen tråd (_kolla_sprak), och hör den engelska eller
+        # tyska går resten av yttrandet den gamla vägen.
+        self.ears = ears if ears is not None and ears.strom_finns() else None
+        self.sprak_steg, self.sprak_busy, self.sprak_koll_s = 0, False, 0.0
         # Låst text: i långa turer tolkades hela yttrandet om vid varje pass (svenska: 350-680 ms för sluttolkningen av
         # 8-12 s tal). Medan talet pågår tolkas ljudet fram till den senaste pausen i ett eget pass och låses
         # (_run_las); sedan tolkas bara det som sagts efter den (LAS_MIN_S, LAS_KVAR_S).
@@ -245,7 +273,7 @@ class Session:
             self._maybe_transcribe()
             # Pausens tolkning pågår redan: vänta en kort stund på den (högst 0,25 s) i stället för att svara "lyssnar"
             # och låta turen bli klar först med nästa ljudbit 0,2 s senare.
-            vanta = (self.busy and self.speech and len(self.a16) - self._speech_end() >= int(PAUS_START_S * SR_ASR))
+            vanta = ((self.busy or self.sprak_busy) and self.speech and len(self.a16) - self._speech_end() >= int(PAUS_START_S * SR_ASR))
             klar = self._klar = threading.Event() if vanta else None
         if klar is not None:
             klar.wait(0.25)
@@ -255,7 +283,67 @@ class Session:
     def _speech_end(self) -> int:
         return self.speech[-1]["end"] if self.speech else 0
 
+    def _kolla_sprak(self, audio, sista: bool):
+        try:
+            lang = self.ears.sprak_for_last(audio)
+        except Exception as e:  # noqa: BLE001
+            print("lyssna: språkvalet misslyckades:", e, flush=True)
+            lang = "sv"
+        with self.lock:
+            self.lang, self.sprak_busy, self.sprak_koll_s = lang, False, len(audio) / SR_ASR
+            if sista:
+                self.lang_lock = lang
+            if lang != "sv":  # engelska eller tyska: den flerspråkiga modellen tar över yttrandet
+                self.ears, self.text, self.text_upto, self.lang_lock = None, "", 0, lang
+            if getattr(self, "_klar", None) and not self.busy:
+                self._klar.set()
+            self._maybe_transcribe()
+
+    def _sprak_klart(self) -> bool:
+        return self.ears is None or getattr(self, "sprak", "auto") == "sv" or self.sprak_koll_s > 0
+
+    def _maybe_strom(self):
+        n, end = len(self.a16), self._speech_end()
+        start = max(0, self.speech[0]["start"] - int(0.3 * SR_ASR))
+        tal_s = (end - self.speech[0]["start"]) / SR_ASR
+        paus = n - end > 0
+        if getattr(self, "sprak", "auto") == "auto" and not self.sprak_busy and not getattr(self, "lang_lock", None):
+            grans = STROM_SPRAK_S[min(self.sprak_steg, len(STROM_SPRAK_S) - 1)]
+            if tal_s >= grans or ((paus or self.final) and self.sprak_koll_s == 0):
+                self.sprak_busy = True
+                if tal_s >= grans:
+                    self.sprak_steg += 1
+                threading.Thread(target=self._kolla_sprak, args=(self.a16[start:n].copy(), tal_s >= STROM_SPRAK_S[-1]),
+                                 daemon=True).start()
+        if not self.busy and (end - self.text_upto >= STROM_STEG_S * SR_ASR or (paus and self.text_upto < end)
+                              or (self.final and self.text_upto < n)):
+            self.busy = True
+            threading.Thread(target=self._run_strom, args=(self.a16[start:n].copy(), n), daemon=True).start()
+
+    def _run_strom(self, audio, upto):
+        t = time.perf_counter()
+        text = self.ears.strom(audio, self.sid) if self.ears else None
+        with self.lock:
+            self.busy = False
+            if self.ears is None:  # ett annat språk hördes under tiden
+                pass
+            elif text is None:  # taltolken svarar inte: den gamla vägen
+                self.ears = None
+            else:
+                self.text, self.text_upto = rensa(text), upto
+                self.lang = getattr(self, "lang", None) or "sv"
+                self.asr_ms, self.asr_ljud_s = int((time.perf_counter() - t) * 1000), round(len(audio) / SR_ASR, 1)
+                self.marks.setdefault("first_text", time.time() - self.t0)
+            if getattr(self, "_klar", None) and not self.sprak_busy:
+                self._klar.set()
+            self._maybe_transcribe()
+            ny, deltext = getattr(self, "ny_text", None), "" if is_hallucination(self.text) else self.text
+        if ny and deltext and not self.closed:  # svar i förväg (server.py): direkt, inte med nästa ljudbit
+            ny(deltext)
+
     def _maybe_transcribe(self):
+        if self.ears is not None and self.speech and getattr(self, "sprak", "auto") in ("auto", "sv"):
+            return self._maybe_strom()
         if self.busy or not self.speech:
             return
         n, end = len(self.a16), self._speech_end()
@@ -344,7 +432,7 @@ class Session:
             return {**base, "state": "listening"}
         end = self._speech_end()
         trailing_ms = (n - end) / SR_ASR * 1000
-        covered = self.text_upto >= end and not self.busy
+        covered = self.text_upto >= end and (self.ears is not None or not self.busy) and self._sprak_klart()
         if dur >= MAX_S + 5:  # hänger aldrig: kom ljudet hela tiden (tolkningen kom aldrig ikapp) blev det minuter
             return self._done(partial)
         if self.final or dur >= MAX_S:
@@ -355,7 +443,8 @@ class Session:
         # Turslut från ljudet (turslut.py): Smart Turn v3.2 för engelska och tyska, egen svensk modell för svenska,
         # när texten redan ser färdig ut. Hör modellen ett avslut räcker 200 ms tystnad; annars gäller gränserna ovan.
         sprak = getattr(self, "lang", None) or "sv"
-        if (need < LONG_MS and trailing_ms >= SMART_MS and covered and partial.rstrip()[-1:] in ("?", ".", "!")
+        snabb = SNABB and sprak == "sv"
+        if (need < LONG_MS and trailing_ms >= (SNABB_FRAGA[0] if snabb else SMART_MS) and covered and partial.rstrip()[-1:] in ("?", ".", "!")
                 and turslut.finns(sprak)):
             if getattr(self, "_smart_n", None) != n:  # en gång per ljudbit
                 self._smart_n = n
@@ -365,7 +454,11 @@ class Session:
                 except Exception as e:  # noqa: BLE001 - utan modellen gäller tystnadsgränserna
                     print("turslut:", e, flush=True)
                     self._smart_p = 0.0
-            if self._smart_p >= (SMART_P_SV if sprak == "sv" else SMART_P):
+            if snabb and HALSNING.match(partial):
+                need = SNABB_HALSNING
+            elif snabb and hel_fraga(partial):
+                need = SNABB_FRAGA[0] if self._smart_p >= SMART_P_SV else SNABB_FRAGA[1]
+            elif self._smart_p >= (SMART_P_SV if sprak == "sv" else SMART_P):
                 need = SMART_MS if partial.rstrip().endswith("?") else (SMART_PUNKT_SV_MS if sprak == "sv" else SMART_PUNKT_MS)
         if trailing_ms >= need and covered:
             return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
@@ -401,8 +494,8 @@ class Session:
 
 
 class Sessions:
-    def __init__(self, transcribe, transcribe_segs=None):
-        self.transcribe, self.transcribe_segs = transcribe, transcribe_segs
+    def __init__(self, transcribe, transcribe_segs=None, ears=None):
+        self.transcribe, self.transcribe_segs, self.ears = transcribe, transcribe_segs, ears
         self.items: dict[str, Session] = {}
         self.lock = threading.Lock()
 
@@ -413,7 +506,7 @@ class Sessions:
                 if k != sid:
                     del self.items[k]
             if sid not in self.items:
-                self.items[sid] = Session(sid, sr, self.transcribe, self.transcribe_segs)
+                self.items[sid] = Session(sid, sr, self.transcribe, self.transcribe_segs, self.ears)
             return self.items[sid]
 
     def drop(self, sid: str):

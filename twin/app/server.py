@@ -31,7 +31,8 @@ REPO = TWIN.parent
 PRIVATE = TWIN / "private"
 sys.path.insert(0, str(REPO / "brain"))
 
-from robin_brain import Twin  # noqa: E402
+from robin_brain import Twin, forlas
+from robin_brain.twin import SEE  # noqa: E402
 
 PORT = int(os.environ.get("TWIN_PORT", "8790"))
 VOICE_URL = os.environ.get("TWIN_VOICE_URL", "http://127.0.0.1:8792")  # igenkänning (ansikte, röst)
@@ -86,12 +87,18 @@ class Voice:
         return buf.getvalue()
 
 # ---------------- tal till text (KB-Whisper) ----------------
+# TWIN_STROM=1: svenskan tolkas av den strömmande KB-Whisper i röstens process (twin/asr), se lyssna.Session._run_strom
+STROM = os.environ.get("TWIN_STROM", "0") == "1"
+
+
 class Ears:
     def __init__(self):
         self.model = None
         self.lock = threading.Lock()
+        self._trad, self._strom_koll = threading.local(), (0.0, False)
 
-    def _load(self):
+    @staticmethod
+    def _dll():
         # cuBLAS/cuDNN från pip-paketen nvidia-* måste hittas av CTranslate2 på Windows.
         import site
         for sp in site.getsitepackages():
@@ -100,6 +107,9 @@ class Ears:
                 if p.exists():
                     os.add_dll_directory(str(p))
                     os.environ["PATH"] = str(p) + os.pathsep + os.environ["PATH"]
+
+    def _load(self):
+        self._dll()
         from faster_whisper import WhisperModel
         from huggingface_hub import snapshot_download
         path = snapshot_download("KBLab/kb-whisper-large", allow_patterns=[
@@ -107,14 +117,52 @@ class Ears:
         self.model = WhisperModel(path, device="cuda", compute_type="int8_float16")  # halva minnet; kortet delas med Qwen
 
     def warm(self):
+        if STROM and self.strom_finns():  # den strömmande taltolken sköter svenskan: ingen andra KB-Whisper på kortet
+            return
         with self.lock:
             if self.model is None:
                 self._load()
+
+    def _strom_conn(self):
+        import http.client
+        c = getattr(self._trad, "c", None)
+        if c is None:
+            c = self._trad.c = http.client.HTTPConnection("127.0.0.1", 8796, timeout=10)
+        return c
+
+    def strom_finns(self) -> bool:
+        if time.time() - self._strom_koll[0] > (60 if self._strom_koll[1] else 5):
+            try:
+                c = self._strom_conn()
+                c.request("GET", "/")
+                ok = bool(json.loads(c.getresponse().read()).get("redo"))
+            except (OSError, ValueError):
+                self._trad.c, ok = None, False
+            self._strom_koll = (time.time(), ok)
+        return self._strom_koll[1]
+
+    def strom(self, samples, sid: str = "") -> str | None:
+        """Svenska genom den strömmande taltolken (twin/asr, ca 35 ms per pass). None: den svarar inte."""
+        import http.client
+        import numpy as np
+        pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+        for _ in (0, 1):
+            try:
+                c = self._strom_conn()
+                c.request("POST", "/tolka?sid=" + sid, pcm, {"Content-Type": "application/octet-stream"})
+                r = c.getresponse()
+                d = json.loads(r.read())
+                return _ren_text(d["text"]) if r.status == 200 else None
+            except (http.client.HTTPException, OSError, ValueError):
+                self._trad.c = None
+        self._strom_koll = (time.time(), False)
+        return None
 
     def _flersprakig(self):
         """Whisper large-v3-turbo (redan i HF-cachen) för engelska och "auto": KB-Whisper är tränad bara på svenska och
         översätter allt till svenska, även med language="en" (Meet-demot 2026-12-03). Laddas först när den behövs."""
         if getattr(self, "turbo", None) is None:
+            self._dll()
             from faster_whisper import WhisperModel
             from huggingface_hub import snapshot_download
             path = snapshot_download("mobiuslabsgmbh/faster-whisper-large-v3-turbo", local_files_only=True, allow_patterns=[
@@ -158,6 +206,10 @@ class Ears:
                 basta, bast = l, lp
         return basta
 
+    def sprak_for_last(self, samples) -> str:
+        with self.lock:
+            return self.sprak_for(samples)
+
     def transcribe_sprak(self, samples, sprak: str = "auto", vad: bool = False) -> tuple[str, str]:
         """(text, språk). sprak: "sv", "en", "de" eller "auto" (avgörs per yttrande). Svenska går genom KB-Whisper
         (bäst på svenska, men den översätter allt annat till svenska, även med language="en"); engelska och tyska genom
@@ -171,6 +223,10 @@ class Ears:
                                                          condition_on_previous_text=False, **ETT_FORSOK)
             else:
                 sprak = "sv"
+                if STROM and (t_ := self.strom(samples)) is not None:
+                    return t_, sprak
+                if self.model is None:
+                    self._load()
                 # Namn och ord som Whisper annars hör fel ("Crewlo" blev "Cruel").
                 segs, _ = self.model.transcribe(samples, language="sv", beam_size=5, vad_filter=vad,
                                                 initial_prompt=VOCAB, condition_on_previous_text=False, **ETT_FORSOK)
@@ -192,6 +248,8 @@ class Ears:
                                                          initial_prompt=fore or None, condition_on_previous_text=False, **ETT_FORSOK)
             else:
                 sprak = "sv"
+                if self.model is None:
+                    self._load()
                 segs, _ = self.model.transcribe(samples, language="sv", beam_size=5,
                                                 initial_prompt=(VOCAB + " " + fore).strip(),
                                                 condition_on_previous_text=False, **ETT_FORSOK)
@@ -219,7 +277,7 @@ def _ren_text(t: str) -> str:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lyssna  # noqa: E402
 import talord  # noqa: E402
-LISTEN = lyssna.Sessions(EARS.transcribe_sprak, EARS.transcribe_segs)
+LISTEN = lyssna.Sessions(EARS.transcribe_sprak, EARS.transcribe_segs, EARS if STROM else None)
 FACE_URL = os.environ.get("TWIN_FACE_URL", "http://127.0.0.1:8794")  # Avatar Forcing (af_server.py)
 
 
@@ -545,6 +603,46 @@ def identity_call(path: str, data: bytes) -> dict | None:
         return None
 
 
+VEM_FORE: dict[str, dict] = {}  # lyssningssession -> röstens igenkänning, räknad medan personen pratar (TWIN_FORE)
+
+
+def vem_fore(sid: str, sess):
+    """Räknar rösten i förväg, en gång per ny halvsekund ljud och aldrig två samtidigt för samma session."""
+    n = sum(len(r) for r in list(sess.raw)) / max(1, sess.sr)
+    f = VEM_FORE.get(sid)
+    if n < 1.0 or (f and (f["kor"] or n < f["s"] + 0.5)):
+        return
+    for k in [k for k, v in list(VEM_FORE.items()) if time.time() - v["t"] > 60]:
+        VEM_FORE.pop(k, None)
+    ny = VEM_FORE[sid] = {"kor": True, "s": n, "t": time.time(), "v": f["v"] if f else None, "v_s": f["v_s"] if f else 0}
+
+    def kor(wav=sess.wav()):
+        try:
+            v = identity_call("/identify_voice", wav)
+            if v:
+                ny["v"], ny["v_s"] = v, n
+        finally:
+            ny["kor"] = False
+    threading.Thread(target=kor, daemon=True, name="vem").start()
+
+
+def vem_klar(sid: str, sess, text: str) -> dict:
+    """Vem som pratade. Finns rösten räknad på minst 60 % av ljudet används den direkt, och yttrandet sparas bredvid (med en
+    egen igenkänning på hela ljudet, som förut). Annars räknas allt nu."""
+    f = VEM_FORE.pop(sid, None)
+    n = sum(len(r) for r in list(sess.raw)) / max(1, sess.sr)
+    if not FORE or not f or not f["v"] or f["v_s"] < 0.6 * n:
+        return identify_speaker(sess.wav(), text)
+    threading.Thread(target=identify_speaker, args=(sess.wav(), text), daemon=True, name="spara-rost").start()
+    return vem_av(f["v"])
+
+
+def vem_av(v: dict) -> dict:
+    seen = PRESENCE["name"] if time.time() - PRESENCE["t"] < 8 else None
+    is_robin = (bool(v.get("is_robin")) and seen in (None, "robin")) or seen == "robin"
+    return {"who": "robin" if is_robin else seen, "voice_score": v.get("robin"), "seen": seen}
+
+
 def identify_speaker(audio: bytes, text: str) -> dict:
     """Röst + ansikte -> är det Robin? Är det Robin sparas yttrandet (48 kHz wav + text) för röstträning,
     och rösten läggs till som prov så att igenkänningen lär sig laptopens mikrofon. Andra sparas aldrig."""
@@ -608,6 +706,20 @@ KANALER = {  # begränsade kanaler (twin/meet/motesrobot.mjs): en rad i systempr
 }
 
 
+# Torrprov (TWIN_TORRPROV=1): testtvillingen (test=1) kör aldrig verktyg eller kodens genvägar och kan inte skriva i
+# databasen, så att Robins inspelade repliker ("släck kontoret", "ta bort minnet") kan spelas genom hela kedjan.
+TORRPROV = os.environ.get("TWIN_TORRPROV", "0") == "1"
+
+
+def torrlagg(t: Twin):
+    from robin_brain import memory as _m, stamning as _s
+    _m._track_async = _s.uppdatera = lambda *a, **k: None
+    t.tools.run = lambda *a, **k: json.dumps({"svar": "ok"})
+    for namn in ("_ovning", "_bekrafta", "_andra_pek", "_hem", "_ssp", "_krock_fraga"):
+        setattr(t, namn, lambda *a, **k: "")
+    t.con.execute("PRAGMA query_only=ON")
+
+
 def twin_for(who: str, test: bool = False, kanal: str | None = None) -> tuple[Twin, threading.Lock]:
     """test=True (twin/app/test_rt.py): samma person och historik, men repliken sparas inte i samtalshistoriken.
     kanal: en egen tvilling för kanalen (KANALER), utan verktyg och utan kodens genvägar."""
@@ -619,6 +731,8 @@ def twin_for(who: str, test: bool = False, kanal: str | None = None) -> tuple[Tw
             t = Twin(who, save=not test, interview=not kanal)
             if kanal:
                 t.kanal, t.verktyg = KANALER[kanal], set()
+            if test and TORRPROV:
+                torrlagg(t)
             TWINS[key] = (t, threading.Lock())
         return TWINS[key]
 
@@ -752,6 +866,7 @@ def valj_kvitto(text: str, sprak: str | None) -> dict | None:
 
 KVITTO_SENASTE: list = []  # de fyra senast spelade reaktionerna (två före 2026-12-07)
 
+VISAS_MARGINAL_S = 0.10  # ansiktets första block, vägen till webbläsaren och schemaläggningen
 TYST_MAX_S = 0.4  # längsta tystnad i röstens ljud (mellan meningar och vid komman)
 
 
@@ -778,6 +893,181 @@ def kapa_tystnad(pcm: bytes, tyst: dict) -> bytes:
     behall.append(a[n * hop:])
     return np.concatenate(behall).astype("<i2").tobytes() if behall else b""
 
+# ---------------- frasdelningen ----------------
+class Fraser:
+    """Delar hjärnans text i fraser för rösten. Samma för svaret och för rösten i förväg, så att de får samma första fras."""
+
+    def __init__(self):
+        self.buf, self.short, self.sent_first = "", "", False
+
+    def feed(self, part: str) -> list[str]:
+        self.buf += part
+        ut = []
+        if "<" in self.buf and ">" not in self.buf.rsplit("<", 1)[1]:  # en tagg har börjat men inte slutat
+            return ut
+        # Varje fras blir en egen röstgenerering, och tonfallet börjar om. Delades första frasen efter fyra
+        # ord ("Det verkar som att" | "det inte går ...") lät det hackigt och robotaktigt. Nu: vänta in första
+        # skiljetecknet (ord-gränsen bara efter 14 ord), och slå ihop väldigt korta meningar ("Elton.").
+        if not self.sent_first:
+            # VoxCPM2 (fortsätter Robins referens) låter naturligt även med en kort första bit: dela vid
+            # första skiljetecknet eller efter 7 ord (Chatterbox lät hackigt under 14 ord)
+            m = re.search(r"^(.{6,}?[,.!?…:])\s", self.buf) or re.search(r"^((?:\S+\s+){6}\S+)\s", self.buf)
+            if m:
+                # det som väntar i short ("Hej!", för kort för att vara första fras) kommer FÖRST: förut
+                # skickades nästa mening före och det blev "Vad kul att du kom fram! Hej!"
+                ut.append((self.short + " " + m.group(1)).strip())
+                self.buf, self.sent_first, self.short = self.buf[m.end():], True, ""
+        while (m := SENTENCE_END.match(self.buf)) and len(m.group(1)) > 3:
+            self.short = (self.short + " " + m.group(1)).strip()
+            self.buf = self.buf[m.end():]
+            if len(self.short) >= 28:
+                ut.append(self.short)
+                self.short = ""
+        return ut
+
+    def rest(self) -> str:
+        return (self.short + " " + self.buf).strip()
+
+
+def upplast_text(piece: str, sprak: str | None) -> str:
+    # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
+    # tankstreck: VoxCPM gjorde 1-1,6 s paus vid "—" (mat_hack.py 2026-12-06); läses som ett kommatecken
+    return talord.skriv(re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", piece), sprak)
+
+
+# TWIN_HALL_MS: hjärnan vilar medan rösten räknar fram första ljudet (högst så länge), så att rösten får kortet för sig
+# själv. Motorns POST /v1/hold; en motor utan den svarar 404 och då är det som förut.
+HALL_MS = int(os.environ.get("TWIN_HALL_MS", "0"))
+HALL_TRAD = threading.local()
+
+
+def hall(ms: int):
+    if not HALL_MS:
+        return
+    import http.client
+    for _ in range(2):  # en stängd anslutning öppnas om en gång
+        c = getattr(HALL_TRAD, "c", None)
+        try:
+            if c is None:
+                c = HALL_TRAD.c = http.client.HTTPConnection("127.0.0.1", 1234, timeout=1)
+            c.request("POST", f"/v1/hold?ms={ms}", b"")
+            c.getresponse().read()
+            return
+        except (http.client.HTTPException, OSError):
+            HALL_TRAD.c = None
+
+
+FORSTA_BYTE = 22080  # 0,46 s ljud (24 kHz, 16 bitar): ansiktets första block behöver 0,44 (AF_FORSTA_ALLA)
+
+
+def utan_tyst_start(pcm: bytes, kvar_ms: int = 20) -> bytes:
+    """Ljudet utan tystnaden i början (10 ms-rutor under -50 dB; andetag är starkare och blir kvar). Bara tystnad: tomt."""
+    import numpy as np
+    x = np.frombuffer(pcm[:len(pcm) // 2 * 2], np.int16).astype(np.float32)
+    n = len(x) // 240
+    if not n:
+        return pcm
+    hors = np.flatnonzero(np.sqrt((x[:n * 240].reshape(n, 240) ** 2).mean(1)) > 100)
+    return pcm[max(0, int(hors[0]) * 240 - kvar_ms * 24) * 2:] if len(hors) else b""
+
+
+# Medan rösten räknar fram svarets första ljud väntar lyssnarbilderna: webbläsaren har ~0,5 s bilder i kön, och de som
+# ritas nu släpps ändå när talet börjar (k_fran). TWIN_LYSSNA_VANTA: högst så många sekunder, 0 = av.
+LYSSNA_VANTA_S = float(os.environ.get("TWIN_LYSSNA_VANTA", "0"))
+ROST_FORST: set = set()
+
+
+def lyssna_vanta(h):
+    """h: anslutningens handler. Väntar högst en gång per sekund, så att kön aldrig töms av flera kastade svar i rad."""
+    if not (LYSSNA_VANTA_S and ROST_FORST) or time.perf_counter() - getattr(h, "_vantade", 0) < 1.0:
+        return
+    slut = time.perf_counter() + LYSSNA_VANTA_S
+    while ROST_FORST and time.perf_counter() < slut:
+        time.sleep(0.005)
+    h._vantade = time.perf_counter()
+
+
+class RostFore:
+    """Första frasens ljud, räknat innan turen är slut. Används bara om svaret ber om exakt samma text och humör."""
+
+    def __init__(self, text: str, humor: str, efter: "RostFore | None" = None, far=None):
+        self.far = far  # väntar tills rösten får börja; False: svaret kastades
+        self.n, self.racker = 0, None
+        self.efter = efter  # frasen före: rösten tar en i taget
+        self.nyckel, self.bitar_, self.klar, self.stopp = (humor, text), [], False, False
+        self.cond, self.t0, self.forsta = threading.Condition(), time.perf_counter(), None
+        threading.Thread(target=self._kor, daemon=True, name="rostfore").start()
+
+    def _kor(self):
+        import http.client
+        import struct
+        import urllib.parse
+        vu = urllib.parse.urlparse(TTS_URL)
+        c = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
+        if self.efter:
+            with self.efter.cond:
+                self.efter.cond.wait_for(lambda: self.efter.klar)
+        try:
+            if self.stopp or (self.far and not self.far()):
+                return
+            if self.efter is None:  # bara första frasen: sedan behövs hjärnans nästa ord
+                ROST_FORST.add(self)
+                hall(HALL_MS)
+            c.request("POST", "/say_stream?humor=" + self.nyckel[0], self.nyckel[1].encode("utf-8"))
+            r = c.getresponse()
+            while not self.stopp and len(h := r.read(4)) == 4:
+                pcm = r.read(struct.unpack("<I", h)[0])
+                if self.efter is None and self.n < FORSTA_BYTE <= self.n + len(pcm):  # ansiktets första block räcker nu
+                    ROST_FORST.discard(self)
+                    hall(0)
+                with self.cond:
+                    self.forsta = self.forsta or time.perf_counter() - self.t0
+                    self.bitar_.append(pcm)
+                    self.cond.notify_all()
+                    self.n += len(pcm)
+                    if self.n >= 28800 and not self.racker:  # 0,6 s: ansiktets första block
+                        self.racker = time.perf_counter() - self.t0
+        except (http.client.HTTPException, OSError) as e:
+            print("rösten i förväg:", type(e).__name__, e, flush=True)
+        finally:
+            ROST_FORST.discard(self)
+            if self.efter is None and self.n < FORSTA_BYTE:  # en kort fras, eller avbruten: hjärnan får fortsätta
+                hall(0)
+            c.close()
+            with self.cond:
+                self.klar = True
+                self.cond.notify_all()
+
+    def avbryt(self):
+        self.stopp = True
+
+    def bitar(self):
+        i = 0
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: i < len(self.bitar_) or self.klar)
+                if i >= len(self.bitar_):
+                    return
+                b = self.bitar_[i]
+            i += 1
+            yield b
+
+
+class SpekKastad(Exception):
+    pass
+
+
+# TWIN_FORE=1: svar i förväg även i appen: hjärnan och rösten börjar efter FORE_MS tystnad. Inget sparas och inga verktyg
+# körs förrän turen är slut och /api/rt tar svaret (twin.vakta, twin.uppskjutet).
+FORE = os.environ.get("TWIN_FORE", "0") == "1"
+FORE_MS = int(os.environ.get("TWIN_FORE_MS", "60"))
+FORE_TECKEN = 25
+FORE_ROST_TYST = os.environ.get("TWIN_FORE_ROST_TYST", "0") == "1"  # rösten i förväg väntar tills personen tystnat
+FORE_STABIL = os.environ.get("TWIN_FORE_STABIL", "1") == "1"
+FORE_GRUND = os.environ.get("TWIN_FORE_GRUND", "1") == "1"  # förinläsningen läser bara grunden: svaren i förväg läser resten
+FORE_ORORT = {"con", "client", "memory", "tools", "forlasare", "camera", "kanal", "verktyg", "vakta", "uppskjutet", "avbruten", "_varm"}
+SENAST_VEM = {"v": "robin"}  # den appen senast svarade: gissningen för nästa svar i förväg (fel gissning: det kastas)
+
 # ---------------- spekulativ start ----------------
 # Hjärnan börjar svara när talet tystnat SPEK_MS och tolkningen hunnit ikapp, alltså innan pausen räknas som slut
 # (PAUSE_MS). Blir turen klar med samma text tar /api/rt över det som redan är räknat; pratar personen vidare, eller
@@ -785,17 +1075,44 @@ def kapa_tystnad(pcm: bytes, tyst: dict) -> bytes:
 # annat svar hinner emellan). Bara när lyssnaren ber om det (?spek=1, mötesroboten).
 SPEK_MS = int(os.environ.get("TWIN_SPEK_MS", "250"))
 SPEK_VANTA_S = 6.0  # så länge ett färdigt men inte övertaget svar väntar på /api/rt innan det kastas
+SPEK_LOGG = os.environ.get("TWIN_SPEK_LOGG", "0") == "1"  # felsökning: varje kastat svar i loggen
 SPEK_SID: dict = {}  # lyssningssession -> Spek
 SPEK_LAS = threading.Lock()
 
 
+# Artighetsord sist ändrar inte frågan: svaret på "Kan du förklara bråk?" gäller när det blir "... bråk för mig?". Bara i
+# appens svar i förväg, och bara när minst tre ord är kvar.
+ARTIGT = re.compile(r"(?:[\s,]+(?:tack|snälla|då|för mig|åt mig|är du snäll|please|for me))+[\s.?!]*$", re.I)
+
+
+BER = re.compile(r"^(?:hej\W+|okej\W+)?(?:(?:kan|kunde|skulle|vill) du|can you|could you)\b", re.I)
+
+
+def minst_ord(text: str) -> int:
+    """En uppmaning är hel på två ord ("Förklara tallinjen", "Släck kontoret"), annars krävs tre."""
+    return 2 if lyssna.UPPMANING.match(text or "") and not BER.match(text or "") else 3
+
+
+def utan_artigt(text: str) -> str:
+    if not (BER.match(text or "") or lyssna.UPPMANING.match(text or "")):  # "Vad har du för mig?" är en annan fråga
+        return text
+    kort = ARTIGT.sub("", text or "")
+    return kort if len(kort.split()) >= minst_ord(kort) else text
+
+
 def spek_nyckel(text: str, who: str, kanal: str | None, sprak: str | None) -> str:
-    t = re.sub(r"[^\w]+", " ", (text or "").lower()).strip()
+    if FORE and not kanal:
+        text = utan_artigt(text)
+    t = re.sub(r"[^\w]+", "", (text or "").lower())  # utan mellanslag: "i morgon" och "imorgon" är samma fråga
     return f"{(who or 'robin').lower()}|{kanal or ''}|{sprak or 'sv'}|{t}"
 
 
 class Spek:
-    def __init__(self, text: str, who: str, kanal: str | None, sprak: str | None):
+    def __init__(self, text: str, who: str, kanal: str | None, sprak: str | None, test: bool = False, tyst: bool = False):
+        self.tyst = tyst or not FORE_ROST_TYST  # personen har tystnat: först då börjar rösten (hälften av svaren mitt i talet kastas)
+        self.test, self.fore = test, FORE and not kanal
+        self.roster: list[RostFore] = []  # de första frasernas ljud
+        self.rost_slut = False  # inga fler fraser i förväg (de som finns räcker, eller /api/rt läser själv)
         self.text, self.who, self.kanal, self.sprak = text, who, kanal, sprak
         self.nyckel = spek_nyckel(text, who, kanal, sprak)
         self.events: list[tuple] = []
@@ -803,16 +1120,140 @@ class Spek:
         self.klar = self.stopp = self.tagen = False
         self.fel: Exception | None = None
         self.t0 = time.perf_counter()
+        self.t_stopp = None
         self.tider: dict = {}
         threading.Thread(target=self._kor, daemon=True, name="spek").start()
+
+    def ar_tyst(self):
+        with self.cond:
+            if not self.tyst:
+                self.tyst = True
+                self.cond.notify_all()
+
+    def rosten_far(self) -> bool:
+        with self.cond:
+            self.cond.wait_for(lambda: self.tyst or self.tagen or self.stopp, timeout=SPEK_VANTA_S)
+            return not self.stopp
 
     def _put(self, ev):
         with self.cond:
             self.events.append(ev)
             self.cond.notify_all()
 
+    def _vakta(self, twin):
+        """Väntar tills svaret används. Kastas det avbryts det här, innan något har gjorts."""
+        with self.cond:
+            self.cond.wait_for(lambda: self.tagen or self.stopp, timeout=SPEK_VANTA_S)
+            if not self.tagen:
+                self.stopp = True
+                raise SpekKastad()
+        self._slapp(twin)
+
+    @staticmethod
+    def _slapp(twin):
+        """Svaret används: skriv det som väntat, och kör resten som vanligt."""
+        vantat = twin.uppskjutet or []
+        twin.uppskjutet = twin.memory.uppskjutet = twin.vakta = twin.avbruten = None
+        for f in vantat:
+            try:
+                f()
+            except Exception as e:  # noqa: BLE001
+                print("spek: uppskjuten skrivning:", type(e).__name__, e, flush=True)
+
+    def _kor_fore(self, twin, lock):
+        """I appen: hela tvillingen, men utan att något görs eller sparas förrän /api/rt har tagit svaret."""
+        with lock:
+            if self.stopp:
+                return
+            twin.camera, twin.ssp_hander = dict(kamera(None)), ssp_hander()
+            minns = {k: v for k, v in twin.__dict__.items() if k not in FORE_ORORT}
+            twin.uppskjutet = twin.memory.uppskjutet = []
+            twin.vakta = lambda: self._vakta(twin)
+            twin.avbruten = lambda: self.stopp and not self.tagen
+            self.tider["las"] = time.perf_counter() - self.t0
+            gen = twin.reply(self.text, sprak=self.sprak, on_tool=lambda n, a, r: self._put(("tool", n, a, r)))
+            fraser = Fraser()
+            try:
+                for part in gen:
+                    self.tider.setdefault("forsta", time.perf_counter() - self.t0)
+                    if self.stopp and not self.tagen:
+                        break
+                    for f in fraser.feed(part):
+                        self._rosta(f, twin)
+                    self._put(("part", part))
+                if not self.stopp and fraser.rest():
+                    self._rosta(fraser.rest(), twin)
+            except SpekKastad:
+                pass
+            except Exception as e:  # noqa: BLE001
+                self.fel = e
+            finally:
+                gen.close()
+                self.tider["klar"] = time.perf_counter() - self.t0
+                if SPEK_LOGG and self.stopp and not self.tagen:
+                    print(f"KASTAT: levde {time.perf_counter() - self.t0:.3f} s, stopp vid {(self.t_stopp or 0) - self.t0:.3f}, "
+                          f"lås {self.tider.get('las', 0):.3f}, röst {len(self.roster)}: {self.text[:50]!r}", flush=True)
+                self.tider.update(getattr(twin, "tider", {}) or {})
+                with self.cond:
+                    self.klar = True
+                    self.cond.notify_all()
+                    self.cond.wait_for(lambda: self.tagen or self.stopp, timeout=SPEK_VANTA_S)
+                    kasta = not self.tagen
+                    self.stopp = self.stopp or kasta
+                if kasta:
+                    twin.uppskjutet = twin.memory.uppskjutet = twin.vakta = twin.avbruten = None
+                    for k in [k for k in twin.__dict__ if k not in minns and k not in FORE_ORORT]:
+                        del twin.__dict__[k]
+                    twin.__dict__.update(minns)
+                    for r in self.roster:
+                        r.avbryt()
+                    print(f"svar i förväg: kastade {self.text[:50]!r}", flush=True)
+                else:
+                    self._slapp(twin)
+
+    def _rosta(self, fras: str, twin):
+        """De första fraserna (minst FORE_TECKEN tecken) till rösten, med samma rensning som i /api/rt (blir en fras ändå
+        en annan används ljudet inte). En kort första fras ("Ja,") räcker inte till ansiktets första block."""
+        if not LAS_ROST_NEUTRAL or self.rost_slut:
+            return
+        p = strip_tags(fras)[0].strip()
+        if (m := INSMICKER.match(p)) or ((m := SKRATT_START.match(p)) and SKRATT):
+            p = p[m.end():].strip()
+            p = p[:1].upper() + p[1:]
+        if re.search(r"\w", p):
+            self.tider.setdefault("fras", time.perf_counter() - self.t0)
+            r = RostFore(upplast_text(p, self.sprak or getattr(twin, "_sprak_nu", None)), "neutral",
+                         self.roster[-1] if self.roster else None, self.rosten_far)
+            with self.cond:
+                if self.rost_slut or self.stopp:
+                    r.avbryt()
+                    return
+                self.roster.append(r)
+                self.rost_slut = sum(len(x.nyckel[1]) for x in self.roster) >= FORE_TECKEN
+
+    def rost_for(self, nyckel: tuple, i: int) -> "RostFore | None":
+        """Ljudet för svarets fras nummer i, om den räknades i förväg. Annars läser /api/rt själv härifrån."""
+        with self.cond:
+            if i < len(self.roster) and self.roster[i].nyckel == nyckel:
+                return self.roster[i]
+            self.rost_slut = True
+            for r in self.roster[i:]:
+                r.avbryt()
+            return None
+
     def _kor(self):
-        twin, lock = twin_for(self.who, False, self.kanal)
+        twin, lock = twin_for(self.who, self.test, self.kanal)
+        if self.fore:
+            with RT_AKTIVA_LAS:
+                RT_AKTIVA[0] += 1
+            try:
+                return self._kor_fore(twin, lock)
+            finally:
+                with self.cond:
+                    self.klar = True
+                    self.cond.notify_all()
+                with RT_AKTIVA_LAS:
+                    RT_AKTIVA[0] -= 1
         with RT_AKTIVA_LAS:
             RT_AKTIVA[0] += 1
         try:
@@ -853,7 +1294,7 @@ class Spek:
                     twin.con.execute("DELETE FROM samtal WHERE id > ? AND person = ?", (fore, twin.listener))
                     twin.con.commit()
                     twin._senast = senast
-                    print(f"spek: kastade {self.text[:50]!r}", flush=True)
+                    print(f"spek: kastade {self.text[:50]!r} (första ordet efter {self.tider.get('forsta', -1):.2f} s)", flush=True)
         finally:
             with RT_AKTIVA_LAS:
                 RT_AKTIVA[0] -= 1
@@ -861,7 +1302,9 @@ class Spek:
     def avbryt(self):
         with self.cond:
             if not self.tagen:
-                self.stopp = True
+                self.stopp, self.t_stopp = True, time.perf_counter()
+                for r in self.roster:
+                    r.avbryt()
                 self.cond.notify_all()
 
     def ta(self) -> bool:
@@ -888,8 +1331,35 @@ class Spek:
             yield ev
 
 
-def spek_lyssna(sid: str, sess, st: dict, who: str, kanal: str | None):
+def fore_lyssna(sid: str, sess, part: str, nu, who: str, sprak: str | None, test: bool, tyst_ms: float):
+    """Appen (med SPEK_LAS): så fort texten ser ut som en hel mening börjar svaret räknas, även medan personen pratar.
+    Taltolken har hela texten ~0,18 s innan sista ordet är slut. Ändras orden kastas svaret."""
+    text = sess.kandidat(part)
+    nyckel = spek_nyckel(text, who, None, sprak)
+    if nu and nu.nyckel == nyckel and not nu.stopp:
+        return
+    if nu:
+        nu.avbryt()
+        SPEK_SID.pop(sid, None)
+    # ser meningen oavslutad ut väntar turen ändå 1,6 s; gäller frågan att se behövs bilden som kommer med /api/rt
+    hel = part.rstrip()[-1:] in ("?", ".", "!") and not lyssna.looks_unfinished(part)
+    # en fråga direkt; ett påstående när två tolkningar i rad är ense (halva meningar får ofta en punkt)
+    samma, sess.fore_forra = getattr(sess, "fore_forra", None) == nyckel, nyckel
+    if FORE_STABIL and not samma and not part.rstrip().endswith("?"):
+        hel = False
+    # Mitt i talet bara från tre ord ("Kan du?" och "Förklara." är oftast början på något); efter en ensam hälsning väntar
+    # turen ändå länge och det kommer nästan alltid mer.
+    if lyssna.HALSNING.match(part) and tyst_ms < 200:
+        return
+    if (hel and len(part.split()) >= minst_ord(part)) or (tyst_ms >= FORE_MS and part.split() and not lyssna.looks_unfinished(part)):
+        if not SEE.search(text):
+            SPEK_SID[sid] = Spek(text, who, None, sprak, test, tyst=tyst_ms > 0)
+
+
+def spek_lyssna(sid: str, sess, st: dict, who: str, kanal: str | None, test: bool = False):
     """Anropas för varje lyssnarbit: startar, behåller eller avbryter sessionens spekulativa svar."""
+    fore = FORE and not kanal
+    grans, minst = SPEK_MS, 3
     with SPEK_LAS:
         nu = SPEK_SID.get(sid)
         if st["state"] == "noise":
@@ -905,8 +1375,12 @@ def spek_lyssna(sid: str, sess, st: dict, who: str, kanal: str | None):
                 SPEK_SID.pop(sid, None)
             return  # står kvar i SPEK_SID tills /api/rt tar den (eller den kastas av sig själv)
         part = st.get("partial") or ""
-        if st.get("tystnad_ms", 0) < SPEK_MS or not st.get("tackt") or len(part.split()) < 3:
-            if nu and st.get("tystnad_ms", 0) < SPEK_MS:
+        if fore:
+            if nu and st.get("tystnad_ms", 0) > 0:
+                nu.ar_tyst()
+            return fore_lyssna(sid, sess, part, nu, who, st.get("sprak"), test, st.get("tystnad_ms", 0))
+        if st.get("tystnad_ms", 0) < grans or not st.get("tackt") or len(part.split()) < minst:
+            if nu and st.get("tystnad_ms", 0) < grans:
                 print(f"spek: pratar igen ({st.get('tystnad_ms', 0)} ms tystnad), avbryter {nu.text[:40]!r}", flush=True)
                 nu.avbryt()  # pratar igen
                 SPEK_SID.pop(sid, None)
@@ -917,14 +1391,14 @@ def spek_lyssna(sid: str, sess, st: dict, who: str, kanal: str | None):
             return
         if nu:
             nu.avbryt()
-        SPEK_SID[sid] = Spek(text, who, kanal, st.get("sprak"))
+        SPEK_SID[sid] = Spek(text, who, kanal, st.get("sprak"), test)
 
 
-def spek_ta(text: str, who: str, kanal: str | None, sprak: str | None):
+def spek_ta(text: str, who: str, kanal: str | None, sprak: str | None, test: bool = False):
     nyckel = spek_nyckel(text, who, kanal, sprak)
     with SPEK_LAS:
         for sid, s in list(SPEK_SID.items()):
-            if s.nyckel == nyckel:
+            if s.nyckel == nyckel and s.test == test:
                 SPEK_SID.pop(sid, None)
                 return s if s.ta() else None
             if s.klar and time.perf_counter() - s.t0 > SPEK_VANTA_S:
@@ -1109,7 +1583,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(h, ensure_ascii=False).encode("utf-8"), "application/json")
             return self._send(200, halsa_html(h).encode("utf-8"), "text/html; charset=utf-8")
         if p == "/api/status":
-            return self._send(200, json.dumps({"stt": EARS.model is not None}).encode(), "application/json")
+            return self._send(200, json.dumps({"stt": EARS.model is not None or (STROM and EARS.strom_finns())}).encode(), "application/json")
         if p == "/inspelning":  # inspelningsläget för mobilen (inspelning.py)
             return self._send(200, (HERE / "inspelning.html").read_bytes(), "text/html; charset=utf-8")
         if p == "/traning":  # träningsrummet
@@ -1139,6 +1613,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path in ("/face/react", "/face/lyssna"):  # lyssnarläget: Ditto /react, Avatar Forcing /lyssna
             import urllib.request
+            if url.path == "/face/lyssna":
+                lyssna_vanta(self)
             try:
                 import urllib.parse
                 fq = parse_qs(url.query)
@@ -1254,6 +1730,23 @@ class Handler(BaseHTTPRequestHandler):
                               f"{f' sedan {time.perf_counter() - s_.t0:.2f} s' if s_ else ''}; pass {getattr(sess, 'pass_logg', [])}", flush=True)
                 except Exception as e:  # noqa: BLE001 - utan spekulation blir det som förut
                     print("spek:", e, flush=True)
+            elif FORE and not q.get("kanal", [""])[0] and self.betrodd():  # appen: hjärnan och rösten i förväg
+                try:
+                    test_ = q.get("test", ["0"])[0] == "1"
+                    who_ = PRESENCE.get("name") if not test_ and time.time() - PRESENCE.get("t", 0) < 30 else None
+                    who_ = who_ or q.get("vem", [""])[0] or SENAST_VEM["v"]
+                    test_ = test_ and TORRPROV
+
+                    def ny_text(part, w=who_, t_=test_):
+                        with SPEK_LAS:
+                            if LISTEN.items.get(sid) is sess and not sess.closed:
+                                fore_lyssna(sid, sess, part, SPEK_SID.get(sid), w, getattr(sess, "lang", None) or "sv", t_, 0)
+                    sess.ny_text = ny_text
+                    spek_lyssna(sid, sess, st, who_, None, test_)
+                    if st["state"] == "listening" and q.get("test", ["0"])[0] != "1":
+                        vem_fore(sid, sess)
+                except Exception as e:  # noqa: BLE001 - utan svar i förväg blir det som förut
+                    print("svar i förväg:", type(e).__name__, e, flush=True)
             # Förhämtning: minnets inbäddning av delresultatet medan personen fortfarande pratar (memory.py cachar
             # den), så att hämtningen före svaret är gratis när meningen är klar.
             part = st.get("partial") or ""
@@ -1264,13 +1757,25 @@ class Handler(BaseHTTPRequestHandler):
                 who_now = PRESENCE.get("name") if time.time() - PRESENCE.get("t", 0) < 30 else None
                 threading.Thread(target=lambda p=part, w=who_now: twin_for(w or "robin")[0].prefetch(p),
                                  daemon=True).start()
+            # Hjärnan läser bakgrunden medan du pratar (brain/robin_brain/forlas.py, TWIN_FORLAS=1): grunden när talet
+            # börjar, sedan det nya för varje deltext. Inte medan tvillingen själv svarar, och inte i en paus: frågan är då
+            # ofta klar innan inläsningen är det, och svaret fick vänta på den (snitt 0,054 -> 0,062 s vunnet).
+            las_in = part if len(part.split()) >= 3 and not (FORE and FORE_GRUND) else ""
+            if (forlas.PA and st["state"] == "listening" and sess.speech and getattr(sess, "forlast", None) != las_in
+                    and (not las_in or (st.get("tystnad_ms") or 0) < 150)
+                    and not q.get("kanal", [""])[0] and self.betrodd()):
+                who_now = PRESENCE.get("name") if time.time() - PRESENCE.get("t", 0) < 30 else None
+                tw_, las_ = twin_for(who_now or q.get("vem", ["robin"])[0], test=q.get("test", ["0"])[0] == "1")
+                if not las_.locked():
+                    sess.forlast = las_in
+                    tw_.forlasare.deltext(sid, lyssna.refine(las_in), getattr(sess, "sprak", None))
             if st["state"] == "done":  # människoprovet: tystnaden vid turslut, till rt-loggen när svaret kommer
                 TURSLUT[spek_nyckel(st.get("text", ""), "", None, None).split("|", 3)[-1]] = {
                     "tystnad_ms": st.get("tystnad_ms"), "smart_p": st.get("smart_p"), "t": time.time()}
                 for k_ in [k_ for k_, v_ in TURSLUT.items() if time.time() - v_["t"] > 120]:
                     TURSLUT.pop(k_, None)
             if st["state"] == "done" and q.get("test", ["0"])[0] != "1":  # test: inget sparas för röstträning
-                st.update(identify_speaker(sess.wav(), st["text"]))
+                st.update(vem_klar(sid, sess, st["text"]))
                 print(f"lyssna: {st['text']!r} ({st.get('speech_s')} s tal, text klar efter "
                       f"{sess.marks.get('first_text', 0):.2f} s)", flush=True)
             if st["state"] in ("done", "noise"):
@@ -1303,7 +1808,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.betrodd():  # oparad enhet i hemnätet: offentligt läge utan verktyg
                 vem, kan = "publik", "okand"
             return self._rt(req.get("text", ""), vem, req.get("frame"), bool(req.get("proaktiv")),
-                            test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"),
+                            test=bool(req.get("test")), screen=req.get("skarm"), lsid=req.get("lsid"), k_nu=req.get("k_nu"),
                             kanal=kan, sprak=req.get("sprak"), halsa=bool(req.get("halsa")))
         if url.path == "/api/chat":
             req = json.loads((body or b"{}").decode("utf-8", "replace"))
@@ -1329,7 +1834,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"", "text/plain")
 
     def _rt(self, text: str, who: str, frame: int | None, proactive: bool, test: bool = False, screen=None,
-            lsid: str | None = None, kanal: str | None = None, sprak: str | None = None, halsa: bool = False):
+            lsid: str | None = None, k_nu: float | None = None, kanal: str | None = None, sprak: str | None = None, halsa: bool = False):
         """Realtid. Hjärnan strömmar text; första frasen går till rösten direkt. Rösten strömmar ljudbitar
         (twin/voice/stream_tts.py), varje bit går till ansiktsservern som svarar med bildrutorna för den biten,
         och ljud + bilder skickas till webbläsaren som ndjson-paket ("av"). Röst och ansikte i varsin tråd."""
@@ -1459,7 +1964,15 @@ class Handler(BaseHTTPRequestHandler):
                     sk_pcm, sk_repris = _rnd.choice(SKRATT)
                     sk_text = piece[:sk.end()].strip()  # bara skrattet: hela frasen här gav meningen två gånger i texten
                     if sk_repris:  # äkta skratt: ansiktet spelar Robins riktiga rörelse i takt med just det här ljudet
-                        pcm_q.put((sk_pcm, sk_text, "repris:" + sk_repris))
+                        # i ansiktets bitar: hela klippet (1,6-2,4 s) i ett anrop gav första bilden efter 0,35-0,5 s. Reprisen börjar med
+                        # första biten och ligger sedan kvar i ansiktets ström
+                        sk_tyst = 0
+                        if FORE:  # tystnaden före skrattet hoppas över, i ljudet och i rörelsen (hela bildrutor)
+                            sk_tyst = max(0, (len(sk_pcm) - len(utan_tyst_start(sk_pcm) or sk_pcm)) // 1920)
+                            sk_pcm = sk_pcm[sk_tyst * 1920:]
+                        pcm_q.put((sk_pcm[:FORSTA_BYTE], sk_text, f"repris:{sk_repris}" + (f"@{sk_tyst}" if sk_tyst else "")))
+                        for sk_i in range(FORSTA_BYTE, len(sk_pcm), 19200):
+                            pcm_q.put((sk_pcm[sk_i:sk_i + 19200], None))
                     else:
                         gestures.append("skratta")
                         pcm_q.put((sk_pcm, sk_text))
@@ -1474,17 +1987,18 @@ class Handler(BaseHTTPRequestHandler):
                           (AUTO_GLAD.search(piece) or piece.rstrip().endswith("!")) else style["humor"])
                 rost_humor[piece] = kansla  # ansiktet ler vid glada fraser
                 humor_nu = rost_las.setdefault("h", "neutral" if LAS_ROST_NEUTRAL else kansla)
-                # siffror som ord på svarets språk (VoxCPM läste "5090" på svenska i engelska svar), talord.py
-                # tankstreck: VoxCPM gjorde 1-1,6 s paus vid "—" (mat_hack.py 2026-12-06); läses som ett kommatecken
-                upplast = re.sub(r"\s*[—–]\s*|\s+-\s+", ", ", piece)
+                upplast = upplast_text(piece, sprak or getattr(twin, "_sprak_nu", None))
+                fore = spek.rost_for((humor_nu, upplast), marks.get("rost_fore", 0)) if spek and spek.fore else None
                 # en öppen anslutning till rösten för hela svaret (en ny per fras kostade ~16 ms i vart tjugonde anrop)
                 t_fras = time.perf_counter()
-                for forsok in (0, 1):
+                if fore:
+                    marks["rost_fore"] = marks.get("rost_fore", 0) + 1
+                for forsok in (() if fore else (0, 1)):
                     if rost_conn[0] is None:
                         rost_conn[0] = http.client.HTTPConnection(vu.hostname, vu.port, timeout=60)
                     try:
                         rost_conn[0].request("POST", "/say_stream?humor=" + humor_nu,
-                                             talord.skriv(upplast, sprak or getattr(twin, "_sprak_nu", None)).encode("utf-8"))
+                                             upplast.encode("utf-8"))
                         r = rost_conn[0].getresponse()
                         break
                     except (http.client.HTTPException, OSError):
@@ -1493,8 +2007,11 @@ class Handler(BaseHTTPRequestHandler):
                         if forsok:
                             raise
                 first, hel = True, True
-                while (hdr := recv_exact(r, 4)) is not None:
-                    pcm = recv_exact(r, struct.unpack("<I", hdr)[0])
+
+                def bitar(r=None if fore else r):
+                    while (hdr := recv_exact(r, 4)) is not None:
+                        yield recv_exact(r, struct.unpack("<I", hdr)[0])
+                for pcm in (fore.bitar() if fore else bitar()):
                     if pcm is None or nerkopplad["v"]:
                         hel = False
                         break
@@ -1508,7 +2025,9 @@ class Handler(BaseHTTPRequestHandler):
                         tidslinje.append(("röst", round(t_fras - t0, 3), round(time.perf_counter() - t_fras, 3), len(piece)))
                     pcm_q.put((pcm, piece if first else None))
                     first = False
-                if not hel:  # avbruten mitt i frasen: resten av ljudet ligger kvar i anslutningen, den kastas
+                if not hel and fore:
+                    fore.avbryt()
+                elif not hel:  # avbruten mitt i frasen: resten av ljudet ligger kvar i anslutningen, den kastas
                     rost_conn[0].close()
                     rost_conn[0] = None
                 mellan_fraser["v"] = True
@@ -1517,6 +2036,8 @@ class Handler(BaseHTTPRequestHandler):
         def face_call(pcm: bytes, final: bool, extra: str | None = None):
             fu = urllib.parse.urlparse(FACE_URL)
             q = {"sid": sid, "state": json.dumps(state), "final": "1" if final else "0", **jpeg, **({"lev": "1"} if lsid else {})}
+            if lsid and isinstance(k_nu, (int, float)) and not kk[0]:  # bilden som syns när de här bilderna är framme
+                q["visas"] = str(int(k_nu + (time.perf_counter() - t0 + VISAS_MARGINAL_S) * 25) + 1)
             if extra:  # reprisen hör till just det här ljudet (gesterna i kön får vänta ett anrop)
                 q["add"] = extra
             elif gestures:
@@ -1540,7 +2061,8 @@ class Handler(BaseHTTPRequestHandler):
                     ansikte_conn[0] = None
                     if forsok:
                         raise
-            kk[0] = int(r.getheader("X-K") or 0)
+            kk[0] = int(r.getheader("X-K") or 0) if int(r.getheader("X-Frames") or 0) else kk[0]
+            k_fran[0] = int(r.getheader("X-K-Fran")) if r.getheader("X-K-Fran") else None
             n = struct.unpack_from("<I", data, 0)[0]
             frames, off = [], 4
             for _ in range(n):
@@ -1552,6 +2074,7 @@ class Handler(BaseHTTPRequestHandler):
         ansikte_conn = [None]
         rost_humor: dict[str, str] = {}  # fras -> humöret rösten läste den med (känsla per mening)
         hopp_ms: list[float] = []
+        k_fran = [None]  # webbläsaren släpper lyssnarbilderna från och med den här: talet fortsätter i bilden som syns
         kk = [0]  # första bildens nummer i ansiktsserverns ström (webbläsaren lägger bilderna i rätt ordning)
 
         def face_worker():  # ljudbit -> bildrutor -> webbläsaren
@@ -1589,6 +2112,31 @@ class Handler(BaseHTTPRequestHandler):
                 if item is None:
                     break
                 pcm, piece, *extra = item
+                # Före första bilden: ta allt ljud som redan finns i ett anrop (rösten i förväg ligger klar i små bitar, och ett
+                # anrop per bit kostade ~60 ms innan första blocket kunde ritas). Högst ett block.
+                while FORE and not paket and len(pcm) < 28800 and not extra:
+                    with pcm_q.mutex:
+                        nasta = pcm_q.queue[0] if pcm_q.queue else None
+                    if not nasta or len(nasta) != 2 or nasta[1]:
+                        break
+                    pcm += pcm_q.get_nowait()[0]
+                if FORE and not extra:
+                    if not sent_audio[0]:  # rösten börjar ibland med upp till 0,2 s tystnad: den hörs bara som väntan
+                        pcm = utan_tyst_start(pcm)
+                        if not pcm:
+                            with pcm_q.mutex:
+                                if piece and pcm_q.queue and pcm_q.queue[0] and len(pcm_q.queue[0]) == 2:
+                                    pcm_q.queue[0] = (pcm_q.queue[0][0], pcm_q.queue[0][1] or piece)
+                                    piece = None
+                            if piece is None:
+                                continue
+                            pcm = bytes(960)
+                    # Ligger mycket ljud klart ritas det i korta bitar: 2,4 s i ett anrop tog 0,5 s innan något hördes
+                    grans = FORSTA_BYTE if not sent_audio[0] else 19200
+                    if sent_audio[0] < 120000 and len(pcm) > grans + 9600:
+                        with pcm_q.mutex:
+                            pcm_q.queue.appendleft((pcm[grans:], None))
+                        pcm = pcm[:grans]
                 pend += pcm
                 # reaktionen och första meningen kan hamna i samma paket: båda ska med i textningen (förut föll
                 # meningen bort, "Right, so... which meant ...")
@@ -1620,7 +2168,11 @@ class Handler(BaseHTTPRequestHandler):
                 take = min(len(pend), len(frames) * BPF)
                 audio, pend = pend[:take], pend[take:]
                 pkt = {"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames, "k": kk[0],
-                       **({"text": text_pend} if text_pend else {})}
+                       **({"k_fran": k_fran[0]} if k_fran[0] is not None else {}),
+                       **({"text": text_pend} if text_pend else {}),
+                       **({"marks": {**marks, **({"spek_r1": spek.roster[0].t0 - spek.t0 + (spek.roster[0].forsta or 9),
+                                                    "spek_r06": spek.roster[0].t0 - spek.t0 + (spek.roster[0].racker or 9)}
+                                                   if spek and spek.fore and spek.roster else {})}} if test and not paket else {})}  # mätningen (hela väntan) läser tiderna
                 rad = json.dumps(pkt, ensure_ascii=False)
                 t_ut = time.perf_counter() - t0
                 try:
@@ -1654,7 +2206,11 @@ class Handler(BaseHTTPRequestHandler):
         jpeg = jpeg_for(screen, self.client_address[0])
         # omedelbar reaktion i Robins röst ("Hmm.", "Yeah,") med en gest, medan hjärnan formulerar sig (efter jpeg:
         # ansiktstråden ritar direkt och behöver bildstorleken)
-        kvitto = None if (proactive or halsa or test) else valj_kvitto(text, sprak)
+        spek = None if (proactive or halsa or (test and not TORRPROV)) else spek_ta(text, who, kanal, sprak, test)
+        if not (kanal or test or proactive or halsa):
+            SENAST_VEM["v"] = who
+        # svaret i förväg har redan sitt eget ljud: ingen reaktion först
+        kvitto = None if (proactive or halsa or test or (spek and spek.fore)) else valj_kvitto(text, sprak)
         if kvitto:
             KVITTO_SENASTE[:] = (KVITTO_SENASTE + [kvitto["text"]])[-4:]
             gestures.append(kvitto["gest"])
@@ -1664,7 +2220,7 @@ class Handler(BaseHTTPRequestHandler):
             for i in range(forsta_b, len(kp), KVITTO_BLOCK * 2):
                 pcm_q.put((kp[i:i + KVITTO_BLOCK * 2], None))
             marks["first_audio"] = time.perf_counter() - t0
-        buf, sent_first, full, short = "", False, [], ""
+        fraser, full = Fraser(), []
         sagt_forsta: list = []
 
         def say(phrase: str):
@@ -1679,8 +2235,6 @@ class Handler(BaseHTTPRequestHandler):
                 marks.setdefault("fras1_ut", time.perf_counter() - t0)
                 text_q.put(phrase)
 
-        def open_tag() -> bool:  # vänta med att dela när en tagg har börjat men inte slutat
-            return "<" in buf and ">" not in buf.rsplit("<", 1)[1]
         with RT_AKTIVA_LAS:
             RT_AKTIVA[0] += 1
             if not test:
@@ -1693,10 +2247,11 @@ class Handler(BaseHTTPRequestHandler):
                 PRESENCE.update(kategori=json.loads(a or "{}").get("kategori"), kategori_t=time.time())
             emit({"type": "tool", "name": n, "label": TOOL_LABELS.get(n, n), "args": json.loads(a or "{}")})
 
-        spek = None if (proactive or halsa or test) else spek_ta(text, who, kanal, sprak)
-
         def kalla():  # textbitarna: från den spekulativa starten om den räknade på samma text, annars nu
             if spek:
+                if spek.roster and spek.roster[0].forsta:
+                    marks["spek_rost_s"] = round(spek.roster[0].t0 + spek.roster[0].forsta - t0, 3)  # så långt före fanns ljudet
+                marks.update({"spek_" + k: round(v, 3) for k, v in dict(spek.tider).items()})
                 marks["spek_fore_s"] = round(spek.t0 - t0, 3)  # negativ: så långt före /api/rt började hjärnan
                 for ev in spek.strom():
                     if ev[0] == "tool":
@@ -1730,30 +2285,11 @@ class Handler(BaseHTTPRequestHandler):
                         style["humor"] = sk["humor"]
                         emit({"type": "skill", "slug": sk["slug"], "titel": sk["title"], "humor": sk["humor"]})
                     marks.setdefault("first_token", time.perf_counter() - t0)
-                    buf += part
                     full.append(part)
                     emit({"type": "text", "delta": part})
-                    if open_tag():
-                        continue
-                    # Varje fras blir en egen röstgenerering, och tonfallet börjar om. Delades första frasen efter fyra
-                    # ord ("Det verkar som att" | "det inte går ...") lät det hackigt och robotaktigt. Nu: vänta in första
-                    # skiljetecknet (ord-gränsen bara efter 14 ord), och slå ihop väldigt korta meningar ("Elton.").
-                    if not sent_first:
-                        # VoxCPM2 (fortsätter Robins referens) låter naturligt även med en kort första bit: dela vid
-                        # första skiljetecknet eller efter 7 ord (Chatterbox lät hackigt under 14 ord)
-                        m = re.search(r"^(.{6,}?[,.!?…:])\s", buf) or re.search(r"^((?:\S+\s+){6}\S+)\s", buf)
-                        if m:
-                            # det som väntar i short ("Hej!", för kort för att vara första fras) kommer FÖRST: förut
-                            # skickades nästa mening före och det blev "Vad kul att du kom fram! Hej!"
-                            say((short + " " + m.group(1)).strip())
-                            buf, sent_first, short = buf[m.end():], True, ""
-                    while (m := SENTENCE_END.match(buf)) and len(m.group(1)) > 3:
-                        short = (short + " " + m.group(1)).strip()
-                        buf = buf[m.end():]
-                        if len(short) >= 28:
-                            say(short)
-                            short = ""
-                rest = (short + " " + buf).strip()
+                    for fras in fraser.feed(part):
+                        say(fras)
+                rest = fraser.rest()
                 if rest:
                     say(rest)
             marks.setdefault("llm_klar", time.perf_counter() - t0)
@@ -2020,7 +2556,7 @@ def halsa() -> dict:
     except Exception as e:  # noqa: BLE001
         minne = {"fel": str(e)}
     return {"tid": time.strftime("%Y-%m-%d %H:%M:%S"), "tjanster": [r for r in res if r], "minne": minne,
-            "stt_laddad": EARS.model is not None}
+            "stt_laddad": EARS.model is not None or (STROM and EARS.strom_finns())}
 
 
 def halsa_html(h: dict) -> str:

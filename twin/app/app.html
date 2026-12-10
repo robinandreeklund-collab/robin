@@ -307,7 +307,7 @@
     const t = twin();
     if (t.rt) {
       const lev = narvaro && lsid && t.rt.mark;
-      if (lev) body.lsid = lsid;
+      if (lev) { body.lsid = lsid; if (t.rt.kNu) body.k_nu = t.rt.kNu(); }
       else body.frame = t.freeze ? t.freeze() : (t.frame ? t.frame() : null);
       if (window.__camGrab && !body.proaktiv) body.bild = window.__camGrab();  // vad kameran ser just nu
       body.skarm = { w: innerWidth, h: innerHeight, dpr: devicePixelRatio };  // bildstorleken anpassas efter skärmen
@@ -362,9 +362,9 @@
   // /api/listen. Servern (lyssna.py, som Crewlos diktering) tolkar medan man pratar och avgör när man är KLAR:
   // Silero VAD för tystnaden, och texten för om meningen är färdig – en paus mitt i en mening delar den inte.
   // När tvillingen tänker eller pratar lyssnar den inte (annars hör den sig själv i högtalarna) – man turas om.
-  const VAD = { startMs: 120, chunkMs: 200, maxSilenceMs: 4000, maxMs: 25000, prerollMs: 500 };
+  const VAD = { startMs: 120, chunkMs: 40, maxSilenceMs: 4000, maxMs: 25000, prerollMs: 500 };
   let micCtx = null, handsFree = false, pushToTalk = false, recState = 'idle', preroll = [], out = [], outMs = 0,
-      voiceMs = 0, silenceMs = 0, totalMs = 0, noise = 0.004, sr = 48000, sid = null, chain = Promise.resolve(), ending = false;
+      voiceMs = 0, silenceMs = 0, totalMs = 0, noise = 0.002, sr = 48000, sid = null, chain = Promise.resolve(), ending = false, efForra = null;
   const twinBusy = () => busy || playing || Date.now() - lastPlayEnd < 500;  // halv sekund efter eget tal
 
   async function startMic() {
@@ -376,7 +376,7 @@
     } catch (e) { toast('Kunde inte öppna mikrofonen. Tillåt den i webbläsaren – eller skriv i stället.', 7000);
       document.body.classList.add('typing'); return false; }
     micCtx = new AudioContext({ sampleRate: 48000 }); sr = micCtx.sampleRate;
-    const src = micCtx.createMediaStreamSource(stream), proc = micCtx.createScriptProcessor(2048, 1, 1);
+    const src = micCtx.createMediaStreamSource(stream), proc = micCtx.createScriptProcessor(1024, 1, 1);
     src.connect(proc); proc.connect(micCtx.destination);  // utgången är tyst; krävs för att processorn ska köras
     proc.onaudioprocess = e => onAudio(e.inputBuffer.getChannelData(0));
     return true;
@@ -385,11 +385,13 @@
   function onAudio(buf) {
     const block = new Float32Array(buf), ms = block.length / sr * 1000;
     let s = 0; for (let i = 0; i < block.length; i++) s += block[i] * block[i];
-    const rms = Math.sqrt(s / block.length);
+    // Nivån räknas över två block (43 ms) och brusgolvet följer i samma takt som när blocken var dubbelt så långa.
+    // Utan det missades början på talet i 65 % av Robins korta repliker (17 % förut): ett svagt block på 21 ms räckte.
+    const ef = s / block.length, rms = Math.sqrt((ef + (efForra ?? ef)) / 2); efForra = ef;
     const listening = pushToTalk || (handsFree && !twinBusy());
     document.documentElement.style.setProperty('--lvl', listening ? Math.min(1, Math.max(0, (rms - noise) * 14)).toFixed(3) : 0);
     if (!listening) { if (recState === 'speech' && !pushToTalk && !ending) resetListen(); preroll = []; return; }
-    if (recState === 'idle') noise = 0.95 * noise + 0.05 * Math.min(rms, noise * 3 + 0.002);  // brusgolvet följer rummet
+    if (recState === 'idle') { const a = 0.05 * ms / 42.7; noise = (1 - a) * noise + a * Math.min(rms, noise * 3 + 0.002); }  // brusgolvet följer rummet
     const speaking = pushToTalk || rms > Math.max(noise * 3.5, 0.008);
     if (recState === 'idle') {
       preroll.push(block); while (preroll.length * ms > VAD.prerollMs) preroll.shift();
@@ -555,7 +557,10 @@
         if (/\b(haha|hehe|hihi|ha ha)\b/i.test(r.partial.slice(-30))) tryReact('lyssna_skratt', 1500); }
       if (r.state === 'done') {
         // snabb första reaktion: en nick direkt när man är klar, medan svaret tänks fram (talet börjar där den slutar)
-        if (lsid) await lyssnaSlut();  // Avatar Forcing: lyssnarströmmen avslutas, talet fortsätter därifrån
+        // Avatar Forcing: svaret fortsätter i samma ström (som när man skriver). Förut avslutades den först, och talet
+        // väntade på sista lyssnarbilderna och vägen tillbaka till tomgången.
+        if (lsid && narvaroGrund() && twin().rt.mark) narvaro = true;
+        else if (lsid) await lyssnaSlut();
         else tryReact(Math.random() < 0.6 ? 'lyssna_nick' : 'lyssna_mm', 900);
         resetListen();
         if (r.who === 'robin' && !seen) idBadge('🎙️ Robin (röst ' + (r.voice_score ?? '–') + ')', true);

@@ -358,7 +358,11 @@ class Memory:
             if i in ce:
                 m["ce"] = ce[i]
         if track and out:  # räknas i bakgrunden: en commit (diskskrivning) mitt i ett svar tog ~4 ms och låste tabellen
-            _track_async([m["id"] for m in out])
+            ids = [m["id"] for m in out]
+            if (uppskjutet := getattr(self, "uppskjutet", None)) is not None:  # svar i förväg: räknas om det används
+                uppskjutet.append(lambda: _track_async(ids))
+            else:
+                _track_async(ids)
         return out
 
     def list(self, kategori: str | None = None, limit: int = 200, include_old: bool = False) -> list[dict]:

@@ -3,8 +3,9 @@
 # research/stacken-under-huven-2026-12-06.md steg 4.
 #   .\brain\hjarnan.ps1           starta om den inte kör
 #   .\brain\hjarnan.ps1 -Stoppa   stoppa (båda motorerna)
-#   .\brain\hjarnan.ps1 -Motor fitq   Qwen4-35B-A3B FITQ 3.20 bpw i TensorFold (research/fitq-test-2026-12-08.md)
-#                                    i stället för Qwen 3.5 9B i llama.cpp. Standard: $env:TWIN_HJARNA, annars llama.
+#   .\brain\hjarnan.ps1 -Motor fitq   Qwen 3.5 9B FITQ 5.0 bpw i TensorFold (egen konvertering 2026-12-09, 6,95 GB,
+#                                    KL 0,0035 mot bf16) i stället för samma modell i Q8_0 i llama.cpp.
+#                                    Standard: $env:TWIN_HJARNA, annars fitq (Robins val 2026-12-09).
 # Binärerna ligger utanför repot: %LOCALAPPDATA%\Tvillingen\llama.cpp\<bygge> (officiella ggml-org/llama.cpp, CUDA 13.5)
 # och %LOCALAPPDATA%\Tvillingen\fitq (TensorFold 1.3.10 + Morrowmakes FITQ-patchar, byggt för Windows).
 param([switch]$Stoppa, [string]$Bygge = 'b13032', [string]$GpuKlass = 'idle',
@@ -58,19 +59,35 @@ if (Test-Path $lms) {
 }
 
 if ($Motor -eq 'fitq') {
-    # Inställningarna från svepet 2026-12-08 (hjarnbank, tvillingens promptmönster ca 9 000 token): utan utkastmodell
-    # (DFlash2 gissar sällan rätt på fri svenska och sänkte farten till ca 120 tok/s), prefill i steg om 2048 och
-    # 2 GiB promptcache i vanligt RAM (8 GiB var bara 0,01 s snabbare och tillsammans med WSL fyllde det RAM:et,
-    # då blev hela datorn seg): 0,18 s till första token, 185 tok/s, ca 17 GB grafikminne.
-    # --vision: kamerabilder via syntornet (research/fitq-test-2026-12-08.md, Bildstöd); tornet behöver cublasLt på PATH.
-    $miljo = @{ TENSORFOLD_MEMORY_RESERVE_GIB = '1'; TF_QWEN4_PREFILL_STEP = '2048'
-                CUDA_CACHE_PATH = "$FITQ\cache\nv"; XDG_CACHE_HOME = "$FITQ\cache" }
+    # FITQ-9B (Qwen 3.5 9B, 5.0 bpw): ca 220-240 tok/s med MTP (Q8 i llama.cpp 156), snabbare prefill (0,29 s mot
+    # 0,44 s för 4 800 token) och ca 3 GB mindre grafikminne. Bildtornet läses i bf16 ur modeller\qwen3_5_9b\vision,
+    # kamerans JPEG avkodas med libjpeg-turbo. Qwen 3.5-familjen har bf16/fp8-cache, inte int8 (--kv-cache int8 vägras).
+    # TF_QWEN_REQUEST_STARTS: promptcachen sparar vid varje meddelandes början, så hela systemprompten (ca 6 800 token)
+    # återanvänds; utan den bara vid passgränsen 4 096. 6 GiB promptcache: med 2 GiB kastades lägen från fjärde frågan,
+    # och varje utkastning kostade ca 50 ms före första token (hjarnbank: 0,30 -> 0,22 s, Q8 0,26 s).
+    # TF_CUT_REPLY/TF_CUT_MIN (vår ändring i TensorFold): inget läge sparas i slutet av frågan (<bakgrund> byts varje gång, så
+    # det återanvändes aldrig men kostade 330 MB kopiering före första token) och korta repliker får inget eget promptpass.
+    # Verktygsrundor räknar i gengäld om frågan (hjarnbank med MTP: 0,26 -> 0,18 s till första token).
+    # --drafter: modellens eget MTP-lager gissar ett token i förväg och huvudmodellen kontrollerar det (samma svar, ca 20 %
+    # snabbare); djup 1 är bäst på svenska (drygt hälften av gissningarna håller, djup 2-3 kostar mer än de ger).
+    # --embedding-residency host: ordtabellen (2,0 GB, uppackad till bf16) ligger i vanligt RAM: 11,2 -> 9,3 GiB på kortet,
+    # samma svar och samma ordtakt.
+    $miljo = @{ TENSORFOLD_MEMORY_RESERVE_GIB = '1'; CUDA_CACHE_PATH = "$FITQ\cache\nv"; XDG_CACHE_HOME = "$FITQ\cache"
+                TF_QWEN_REQUEST_STARTS = '1'; TF_CUT_REPLY = '0'; TF_CUT_MIN = '256'; TF_MTP_DRAFTS = '1'
+                TENSORFOLD_LIBTURBOJPEG = (Join-Path $env:LOCALAPPDATA 'Tvillingen\libjpeg-turbo\bin\turbojpeg.dll') }
+    # Förinläsningen (brain/robin_brain/forlas.py): motorn kan fortsätta från ett läge före varje </bakgrund.
+    # Prompten läses i korta steg, så att ett svar som kastas (TWIN_FORE) släpper kortet mitt i läsningen.
+    if ($env:TWIN_FORLAS -eq '1') {
+        $miljo.TF_CUT_TEXT = '</bakgrund'
+        $miljo.TENSORFOLD_PREFILL_POLICY = 'fcfs'; $miljo.TENSORFOLD_PREFILL_TOKENS = '256'
+    }
     foreach ($k in $miljo.Keys) { Set-Item "Env:$k" $miljo[$k] }
     $cudaBin = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5\bin\x64'
     if ((Test-Path $cudaBin) -and ($env:PATH -notlike "*$cudaBin*")) { $env:PATH = "$cudaBin;$env:PATH" }
-    $arg = @('serve', "$FITQ\modeller\qwen4", '--name', 'robin-hjarna', '--host', '127.0.0.1', '--port', '1234',
-             '--context', '12288', '--parallel', '2', '--max-tokens', '4096', '--kv-cache', 'int8', '--no-thinking',
-             '--temperature', '0.7', '--top-p', '0.95', '--top-k', '20', '--prompt-cache-gib', '2', '--no-drafts', '--vision')
+    $arg = @('serve', "$FITQ\modeller\qwen3_5_9b", '--name', 'robin-hjarna', '--host', '127.0.0.1', '--port', '1234',
+             '--context', '12288', '--parallel', '2', '--max-tokens', '4096', '--no-thinking',
+             '--temperature', '0.7', '--top-p', '0.95', '--top-k', '20', '--prompt-cache-gib', '6', '--vision',
+             '--drafter', "$FITQ\modeller\qwen3_5_9b\mtp", '--embedding-residency', 'host')
     Write-Host 'Startar hjärnan (FITQ, TensorFold) ...'
     Start-Process $TF -ArgumentList $arg -WindowStyle Hidden -RedirectStandardOutput "$LOGG\hjarnan_fitq.log" `
         -RedirectStandardError "$LOGG\hjarnan_fitq.err.log"

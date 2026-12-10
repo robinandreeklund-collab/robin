@@ -27,6 +27,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import af_motor as am  # noqa: E402
 
+# även ett svar utan levande ström ritar sitt första block på 0,44 s ljud (i st f 0,68), som den levande gör sedan del 2
+FORSTA_ALLA = __import__("os").environ.get("AF_FORSTA_ALLA", "0") == "1"
 JPEG_W, JPEG_Q = am.HEL_STORLEK, 88  # samma bredd som motorn ritar (AF_STORLEK)
 M: "am.Motor | None" = None
 SESS: dict[str, "am.Session"] = {}
@@ -127,6 +129,8 @@ class H(BaseHTTPRequestHandler):
 
         lev = q.get("lev", ["0"])[0] == "1"  # levande session: samma ström för lyssnande, tänkande och tal
 
+        fran = {"k": None}
+
         def job():
             s = SESS.get(sid)
             if s is None:
@@ -139,7 +143,9 @@ class H(BaseHTTPRequestHandler):
             if lyssna and s.lage == "tal" and not final:  # talet pågår i samma ström: lyssnandet ritar inget
                 return s, [], None, s.k
             k0 = s.k
-            if not lyssna and lev and s.lage != "tal":  # första talbitarna: samlas tills första blocket kan ritas
+            if lev and not lyssna and s.lage != "tal" and q.get("visas"):  # talet får börja i bilden som syns
+                s.k_visas = int(q["visas"][0])
+            if not lyssna and (lev or FORSTA_ALLA) and s.lage != "tal":  # första talbitarna: samlas tills första blocket kan ritas
                 if not s.vanta_tal(body, final, q.get("add", [])):
                     return s, [], None, s.k
                 body_ = b""
@@ -156,6 +162,8 @@ class H(BaseHTTPRequestHandler):
             s.lagg_ljud(body_, "user" if lyssna else "avatar")
             hel = lev and not lyssna
             frames = s.step(final, lyssna=lyssna, hel=hel)
+            if frames and not lyssna:
+                fran["k"], s.k_fran = getattr(s, "k_fran", None), None
             resume = None
             if final and hel:  # svaret är slut men samtalet fortsätter: tillbaka till lyssnande, direkt
                 s.till_lyssna(lead_s=0.6)
@@ -190,7 +198,7 @@ class H(BaseHTTPRequestHandler):
         r = resume if resume is not None else 0
         return self._send(200, data, "application/octet-stream",
                           {"X-State": json.dumps({"c": r}), "X-Resume": str(r), "X-Frames": str(len(jpgs)),
-                           "X-K": str(k0), "X-Lage": s.lage or "",
+                           "X-K": str(k0), "X-Lage": s.lage or "", **({"X-K-Fran": str(fran["k"])} if fran["k"] is not None else {}),
                            # serverns egen tid (kö till grafikkortet + ritning + JPEG): appen räknar hoppets kostnad
                            "X-Srv-Ms": f"{(time.perf_counter() - t0) * 1000:.1f}"})
 

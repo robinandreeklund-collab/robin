@@ -198,11 +198,34 @@
     for (const w of ord) { if (pos <= upp) n++; pos += w.length + 1; }
     subVisa(ord.slice(0, n).join(' '));
   }
+  // Talet väntar inte på köade lyssnarbilder: de som ligger kvar före talet spelas ihop på högst KORT_S sekunder. Huvudet
+  // gör samma rörelse, bara fortare, så talet börjar där lyssnandet slutade.
+  const KORT_S = 0.12;
+  let talTill = 0;  // talet som redan är schemalagt tar slut här; dess bilder rörs aldrig
+  function korta(now) {
+    const fran = Math.max(now, talTill), kvar = tNext - fran;
+    if (talTill <= now && kvar > KORT_S + 0.04) {
+      for (const f of frames) if (f.t > fran) f.t = fran + (f.t - fran) * KORT_S / kvar;
+      if (stat) stat.kortat_ms = (stat.kortat_ms || 0) + Math.round((kvar - KORT_S) * 1000);
+      tNext = fran + KORT_S;
+    }
+  }
+  // Talet fortsätter i bilden som syns (servern räknade skarven därifrån): köade lyssnarbilder från och med k släpps.
+  function slappFran(k, now) {
+    const i = frames.findIndex(f => f.k !== null && f.k >= k);
+    if (i < 0 || talTill > now) return;
+    const t = frames[i].t;
+    if (stat) stat.slappta = frames.length - i;
+    frames.splice(i).forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); });
+    tNext = Math.max(t, now + 0.031);
+  }
   function schedule(item) {
     const now = actx.currentTime;
+    if (item.buf && started && item.kFran !== null) slappFran(item.kFran, now);
     if (started && tNext > 0 && tNext < now + 0.03) { stat.uppehall++; stat.uppehall_ms += Math.round((now + 0.03 - tNext) * 1000);
       stat.stopp.push([+((performance.now() - stat.t0) / 1000).toFixed(3), Math.round((now + 0.03 - tNext) * 1000)]); }
     else if (started && tNext > 0) stat.minsta_marginal_ms = Math.min(stat.minsta_marginal_ms, Math.round((tNext - now) * 1000));
+    if (item.buf && started) korta(now);
     const start = Math.max(tNext, now + 0.03);
     // Elastisk kö: bilder utan ljud (lyssnande, närvaro) spelas lite långsammare när kön håller på att ta slut.
     // Ett lugnt huvud som rör sig 20 % långsammare syns inte, men ett stopp gör det.
@@ -212,8 +235,9 @@
       sources.push(src); src.onended = () => sources.splice(sources.indexOf(src), 1);
     }
     const step = item.blobs.length ? item.dur / item.blobs.length : 0;
-    item.blobs.forEach((blob, k) => frames.push({ t: start + k * step, blob, bmp: null, p: null }));
+    item.blobs.forEach((blob, k) => frames.push({ t: start + k * step, blob, bmp: null, p: null, k: item.k === null ? null : item.k + k }));
     tNext = start + item.dur;
+    if (item.buf) talTill = tNext;
     if (item.text) {
       if (subs.length && subs[subs.length - 1].t1 === null) subs[subs.length - 1].t1 = start;
       subs.push({ t0: start, t1: null, text: item.text });
@@ -278,7 +302,7 @@
   function rtPush0(ev) {
     chain = chain.then(async () => {
       actx = actx || new AudioContext(); if (actx.state !== 'running') await actx.resume();
-      if (!active) { active = true; endResume = null; frames.forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); }); frames = []; shown = false; started = false; pend = []; pendDur = 0; tNext = 0; stat = newStat(); subs = []; }
+      if (!active) { active = true; endResume = null; frames.forEach(f => { f.dead = true; if (f.bmp && f.bmp !== 'fel') f.bmp.close(); }); frames = []; shown = false; started = false; pend = []; pendDur = 0; tNext = 0; talTill = 0; stat = newStat(); subs = []; }
       stat.bitar++; stat.bytes += (ev.audio || '').length + (ev.frames || []).reduce((a, f) => a + f.length, 0);
       const nBilder = ev.blobs ? ev.blobs.length : ev.frames.length;
       const td = performance.now();
@@ -295,7 +319,7 @@
       stat.avkodning_ms += performance.now() - td;
       // analys_lagg.py: när paketet kom (s från frågan), dess ljudlängd och hur mycket som låg köat före det
       stat.ankomst.push([+((td - stat.t0) / 1000).toFixed(3), +dur.toFixed(3), started ? Math.round((tNext - actx.currentTime) * 1000) : null]);
-      const item = { buf, dur, blobs, text: ev.text || null };
+      const item = { buf, dur, blobs, text: ev.text || null, k: ev.k ?? null, kFran: ev.k_fran ?? null };
       if (started) schedule(item);
       else { pend.push(item); pendDur += dur; if (pendDur >= BUFFER_S) flush(); }
     });
@@ -374,6 +398,7 @@
   window.__twin = { play, stop() { stop(); rtStop(); }, frame, freeze, react, reacting: () => !!reacting, ensureCtx() { idle.play().catch(() => {}); actx = actx || new AudioContext(); actx.resume(); },
     rt: { push: rtPush, end: rtEnd, done: rtDone, active: () => active, mark: rtMark,
       ahead: () => (active && actx ? Math.max(0, tNext - actx.currentTime) + pendDur : 0),
+      kNu: () => (active && cur && cur.k !== null && cur.k !== undefined ? cur.k : null),
       startVid(c) { startVid = c; }, onSub(fn) { subFn = fn; } } };
   addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') document.body.classList.toggle('hide'); });
 })();

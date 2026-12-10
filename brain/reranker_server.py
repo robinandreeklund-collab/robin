@@ -32,6 +32,8 @@ MAX_LEN = 320  # minnena är korta (högst ~400 tecken); kort längd håller VRA
 # PowerShell tar bort en variabel som sätts till tom sträng.
 # Tillbaka på GPU (2026-12-06): med llama-server i stället för LM Studio finns plats (30,1 av 32,6 GB, inget i delat
 # minne). 10 kandidater 9 ms och frågans inbäddning 10 ms; röst, ansikte och hjärna som förut (mat_gpu alla3).
+# start_tvillingen.ps1 (2026-12-09): på kortet med 9B-hjärnan (standard), på CPU med FITQ-35B (hjärna, röst och
+# ansikte behöver hela kortet, research/fitq-test-2026-12-08.md); TWIN_RERANKER_ENHET styr.
 DEV = os.environ.get("RERANKER_ENHET", "cuda")
 if DEV == "cuda" and not torch.cuda.is_available():
     DEV = "cpu"

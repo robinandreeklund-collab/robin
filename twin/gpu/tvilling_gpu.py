@@ -38,6 +38,7 @@ def main():
     ap.add_argument("--utan-strommar", action="store_true", help="jämförelse: allt på standardströmmen")
     ap.add_argument("--hjarna-fitq", action="store_true",
                     help="FITQ-hjärnan (tensorfold.dll) i samma process på 1234, startad först (fitq_hjarna.py)")
+    ap.add_argument("--taltolk", action="store_true", help="KB-Whisper som strömmande taltolk i samma process (8796)")
     a = ap.parse_args()
 
     import gpu_prio
@@ -120,6 +121,17 @@ def main():
     gc.collect()
     torch.cuda.empty_cache()
     print(f"cachen släppt: {torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
+
+    if a.taltolk:  # KB-Whisper som strömmande taltolk på en egen ström (twin/asr/kb_strom.py)
+        sys.path.insert(0, str(ROT / "asr"))
+        import tolkserver
+        s_tolk = torch.cuda.Stream(priority=a.prio_rost)
+
+        def kor_tolk(f):
+            with torch.cuda.stream(s_tolk):
+                return f()
+        tolkserver.starta(os.environ.get("TWIN_TOLK_ORD", ""), kor=kor_tolk)
+        torch.cuda.empty_cache()
 
     threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", a.rost_port), vs.Handler).serve_forever,
                      daemon=True).start()

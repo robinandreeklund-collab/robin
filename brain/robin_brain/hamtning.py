@@ -114,7 +114,7 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
             u.memories = []
         elif u.gate == "om":
             u.memories = mem.search(sok, twin.listener, twin.is_owner, k=14, min_score=0.3, vec=vec, ents=u.ents,
-                                    budget_chars=2400, track=True)
+                                    budget_chars=2400, track=not twin.skugga)
             if len(u.memories) < 8:  # "vad vet du om mig": fyll på med det säkraste
                 have = {m["id"] for m in u.memories}
                 u.memories += [m for m in mem.list(limit=40) if m["id"] not in have and
@@ -124,7 +124,7 @@ def prepare(twin, text: str, proactive: bool = False) -> Underlag:
             # "Hur tränar jag nu för tiden?" (rå 0,44, men högst sammanvägt). Rankning + budget avgör i stället.
             u.memories = mem.search(sok, twin.listener, twin.is_owner, k=8,
                                     min_score=0.40, vec=vec, ents=u.ents, include_old=u.gate == "forr",
-                                    budget_chars=2000 if u.gate == "forr" else 1600, track=True)
+                                    budget_chars=2000 if u.gate == "forr" else 1600, track=not twin.skugga)
         t = lap("minnen", t)
         if not pub:
             # Gamla episoder bara vid frågor om förr (eller mycket lika): ett samtal från september om att Robin började
