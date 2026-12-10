@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 560" width="1040" height="560" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-<title id="t">From your last word to the first sound, before and after</title><desc id="d">Before: heard 1.27 seconds after the last word, with each step waiting for the previous one. After: heard at 0.66 seconds, because thinking starts 0.10 seconds before the last word.</desc>
+<title id="t">From your last word to the first sound, before and now</title><desc id="d">Before: heard 1.27 seconds after the last word, with each step waiting for the previous one. Now: heard at 0.55 seconds, because thinking starts 0.09 seconds before the last word.</desc>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8a8a8a"/></marker></defs>
 <rect width="1040" height="560" rx="12" fill="#191919"/>
 <path d="M170.0 62V506" fill="none" stroke="#333333" stroke-width="1"/>
@@ -32,21 +32,21 @@
 <text x="20.0" y="167.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Think</text>
 <rect x="632.0" y="148.0" width="114.7" height="26.0" rx="4" fill="#e76624" stroke="none" />
 <text x="20.0" y="205.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Speak</text>
-<rect x="748.7" y="186.0" width="86.7" height="26.0" rx="4" fill="#00a888" stroke="none" />
+<rect x="748.7" y="186.0" width="82.0" height="26.0" rx="4" fill="#00a888" stroke="none" />
 <text x="20.0" y="243.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Show and play</text>
-<rect x="837.3" y="224.0" width="110.0" height="26.0" rx="4" fill="#9887ef" stroke="none" />
+<rect x="832.7" y="224.0" width="114.7" height="26.0" rx="4" fill="#9887ef" stroke="none" />
 <path d="M949.3 104V262" fill="none" stroke="#efefef" stroke-width="2"/>
 <text x="939.3" y="146.0" font-size="18" font-weight="700" text-anchor="end" fill="#efefef">heard after 1.27 s</text>
-<text x="20.0" y="326.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">After</text>
+<text x="20.0" y="326.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">Now</text>
 <text x="368.7" y="326.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">thinking starts before you have finished</text>
 <text x="20.0" y="363.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Hear and wait</text>
 <rect x="170.0" y="344.0" width="310.7" height="26.0" rx="4" fill="#338ced" stroke="none" />
 <text x="20.0" y="401.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Think</text>
-<rect x="310.0" y="382.0" width="180.0" height="26.0" rx="4" fill="#e76624" stroke="none" />
+<rect x="314.7" y="382.0" width="161.3" height="26.0" rx="4" fill="#e76624" stroke="none" />
 <text x="20.0" y="439.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Speak</text>
-<rect x="492.0" y="420.0" width="86.7" height="26.0" rx="4" fill="#00a888" stroke="none" />
+<rect x="478.0" y="420.0" width="58.7" height="26.0" rx="4" fill="#00a888" stroke="none" />
 <text x="20.0" y="477.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Show and play</text>
-<rect x="580.7" y="458.0" width="82.0" height="26.0" rx="4" fill="#9887ef" stroke="none" />
-<path d="M664.7 338V496" fill="none" stroke="#efefef" stroke-width="2"/>
-<text x="674.7" y="380.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">heard after 0.66 s</text>
+<rect x="538.7" y="458.0" width="72.7" height="26.0" rx="4" fill="#9887ef" stroke="none" />
+<path d="M613.3 338V496" fill="none" stroke="#efefef" stroke-width="2"/>
+<text x="623.3" y="380.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">heard after 0.55 s</text>
 </svg>

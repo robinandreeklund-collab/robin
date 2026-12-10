@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 640" width="1040" height="640" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title id="t">What runs where</title><desc id="d">You connect from the browser, Google Meet or WhatsApp to the app. The app calls every other service: speech-to-text, voice and face in one shared process on the graphics card, the brain and the memory search in their own processes on the same card, and recognition, the memory database and home control on the processor.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8a8a8a"/></marker></defs>
+<rect width="1040" height="640" rx="12" fill="#191919"/>
+<rect x="20.0" y="20.0" width="1000.0" height="62.0" rx="10" fill="#242424" stroke="#8a8a8a" stroke-width="1.5"/>
+<text x="40.0" y="58.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">You</text>
+<text x="100.0" y="57.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">in the browser, in Google Meet or on WhatsApp</text>
+<path d="M470 82V124" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<path d="M570 126V84" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<text x="458.0" y="109.0" font-size="15" font-weight="400" text-anchor="end" fill="#b0b0b0">microphone, camera</text>
+<text x="582.0" y="109.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">video and sound</text>
+<rect x="20.0" y="126.0" width="1000.0" height="156.0" rx="10" fill="#242424" stroke="#efefef" stroke-width="2"/>
+<text x="40.0" y="158.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">The app conducts the conversation</text>
+<text x="1000.0" y="157.0" font-size="15" font-weight="400" text-anchor="end" fill="#b0b0b0">port 8790</text>
+<rect x="40.0" y="176.0" width="226.0" height="90.0" rx="8" fill="#191919" stroke="#8a8a8a" />
+<text x="54.0" y="202.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Turn taking</text>
+<text x="54.0" y="225.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Are you finished,</text>
+<text x="54.0" y="246.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">or just pausing?</text>
+<rect x="282.0" y="176.0" width="226.0" height="90.0" rx="8" fill="#191919" stroke="#8a8a8a" />
+<text x="296.0" y="202.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Context</text>
+<text x="296.0" y="225.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Persona, memories</text>
+<text x="296.0" y="246.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">and who is asking</text>
+<rect x="524.0" y="176.0" width="226.0" height="90.0" rx="8" fill="#191919" stroke="#8a8a8a" />
+<text x="538.0" y="202.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Drafts</text>
+<text x="538.0" y="225.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Starts answers early,</text>
+<text x="538.0" y="246.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">drops wrong ones</text>
+<rect x="766.0" y="176.0" width="226.0" height="90.0" rx="8" fill="#191919" stroke="#8a8a8a" />
+<text x="780.0" y="202.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Tools</text>
+<text x="780.0" y="225.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Home, lists and</text>
+<text x="780.0" y="246.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">reminders</text>
+<rect x="20.0" y="340.0" width="770.0" height="280.0" rx="10" fill="none" stroke="#8a8a8a" stroke-width="2"/>
+<text x="36.0" y="606.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">One RTX 5090, about 30 of 32 GB in use</text>
+<rect x="32.0" y="376.0" width="450.0" height="204.0" rx="10" fill="#242424" stroke="#8a8a8a" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="257.0" y="567.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">one shared process, so they can run at the same time</text>
+<text x="636.0" y="567.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">separate processes</text>
+<rect x="42.0" y="390.0" width="138.0" height="152.0" rx="10" fill="#338ced" stroke="none" fill-opacity="0.16"/>
+<rect x="42.0" y="390.0" width="138.0" height="152.0" rx="10" fill="none" stroke="#338ced" stroke-width="2"/>
+<text x="54.0" y="418.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">Ears</text>
+<text x="168.0" y="417.0" font-size="15" font-weight="400" text-anchor="end" fill="#b0b0b0">8796</text>
+<text x="54.0" y="449.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">KB-Whisper</text>
+<text x="54.0" y="471.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">our own stream-</text>
+<text x="54.0" y="493.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">ing engine</text>
+<path d="M111 284V388" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<rect x="188.0" y="390.0" width="138.0" height="152.0" rx="10" fill="#00a888" stroke="none" fill-opacity="0.16"/>
+<rect x="188.0" y="390.0" width="138.0" height="152.0" rx="10" fill="none" stroke="#00a888" stroke-width="2"/>
+<text x="200.0" y="418.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">Voice</text>
+<text x="314.0" y="417.0" font-size="15" font-weight="400" text-anchor="end" fill="#b0b0b0">8797</text>
+<text x="200.0" y="449.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">VoxCPM2</text>
+<text x="200.0" y="471.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">trained on</text>
+<text x="200.0" y="493.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Robin's voice</text>
+<path d="M257 284V388" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<rect x="334.0" y="390.0" width="138.0" height="152.0" rx="10" fill="#9887ef" stroke="none" fill-opacity="0.16"/>
+<rect x="334.0" y="390.0" width="138.0" height="152.0" rx="10" fill="none" stroke="#9887ef" stroke-width="2"/>
+<text x="346.0" y="418.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">Face</text>
+<text x="460.0" y="417.0" font-size="15" font-weight="400" text-anchor="end" fill="#b0b0b0">8794</text>
+<text x="346.0" y="449.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Avatar Forcing</text>
+<text x="346.0" y="471.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">25 frames</text>
+<text x="346.0" y="493.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">per second</text>
+<path d="M403 284V388" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<rect x="494.0" y="390.0" width="138.0" height="152.0" rx="10" fill="#e76624" stroke="none" fill-opacity="0.16"/>
+<rect x="494.0" y="390.0" width="138.0" height="152.0" rx="10" fill="none" stroke="#e76624" stroke-width="2"/>
+<text x="506.0" y="418.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">Brain</text>
+<text x="620.0" y="417.0" font-size="15" font-weight="400" text-anchor="end" fill="#b0b0b0">1234</text>
+<text x="506.0" y="449.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Qwen 3.5 9B</text>
+<text x="506.0" y="471.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">gives way to</text>
+<text x="506.0" y="493.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">voice and face</text>
+<path d="M563 284V388" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<rect x="640.0" y="390.0" width="138.0" height="152.0" rx="10" fill="#e76624" stroke="none" fill-opacity="0.16"/>
+<rect x="640.0" y="390.0" width="138.0" height="152.0" rx="10" fill="none" stroke="#e76624" stroke-width="2"/>
+<text x="652.0" y="418.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">Search</text>
+<text x="766.0" y="417.0" font-size="15" font-weight="400" text-anchor="end" fill="#b0b0b0">8799</text>
+<text x="652.0" y="449.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">bge-m3 and</text>
+<text x="652.0" y="471.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">a reranker find</text>
+<text x="652.0" y="493.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">memories</text>
+<path d="M709 284V388" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<rect x="810.0" y="340.0" width="210.0" height="280.0" rx="10" fill="none" stroke="#8a8a8a" stroke-width="2"/>
+<text x="826.0" y="606.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Processor and disk</text>
+<rect x="822.0" y="356.0" width="186.0" height="64.0" rx="8" fill="#242424" stroke="#8a8a8a" />
+<text x="834.0" y="382.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Recognition</text>
+<text x="834.0" y="405.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">faces and voices, 8792</text>
+<rect x="822.0" y="432.0" width="186.0" height="64.0" rx="8" fill="#242424" stroke="#8a8a8a" />
+<text x="834.0" y="458.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Memory</text>
+<text x="834.0" y="481.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">a SQLite database</text>
+<rect x="822.0" y="508.0" width="186.0" height="64.0" rx="8" fill="#242424" stroke="#8a8a8a" />
+<text x="834.0" y="534.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Home Assistant</text>
+<text x="834.0" y="557.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">lights and more, 8123</text>
+<path d="M915 284V338" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+</svg>
