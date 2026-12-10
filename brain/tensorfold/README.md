@@ -1,65 +1,101 @@
-# Våra ändringar i TensorFold
+# Our changes to TensorFold
 
-Hjärnan körs i [TensorFold](https://github.com/ashhart/TensorFold) (Apache 2.0) **1.4.2**, byggd för Windows utanför repot i
-`%LOCALAPPDATA%\Tvillingen\fitq\inst-1.4.2`. `tvillingen.patch` är alla våra egna ändringar (cirka 800 rader) och läggs direkt
-på taggen `v1.4.2`. Morrowmakes patchar behövs inte längre: FITQ-läsaren och FITQ-kärnorna finns i TensorFold.
+The brain runs in [TensorFold](https://github.com/ashhart/TensorFold) (Apache 2.0) version **1.4.2**, with the patch in this
+folder on top.
+
+## How it fits the system
+
+[hjarnan.ps1](../hjarnan.ps1) starts the engine on `127.0.0.1:1234` with the Qwen 3.5 9B model in FITQ, 5 bits per weight.
+The engine is built for Windows outside the repository, in `%LOCALAPPDATA%\Tvillingen\fitq\inst-1.4.2`.
+
+| File | What |
+|---|---|
+| [tvillingen.patch](tvillingen.patch) | All our changes (about 800 added lines), applied directly to the tag `v1.4.2` |
+| [bevaka.py](bevaka.py) | Checks for new TensorFold versions, and whether our changes still apply on top (bevaka = watch) |
+| [tvillingen-1.3.10.patch](tvillingen-1.3.10.patch) | The patch for the previous engine, kept as a fallback |
+
+FITQ loading and the FITQ kernels are part of TensorFold itself now, so the third-party patches the old engine needed are no
+longer used.
+
+## Building
 
 ```powershell
 git apply --whitespace=nowarn tvillingen.patch
+zig build native native-dll -Dsm=120 -Doptimize=fast -Dstrip=true
 ```
 
-Bygget: Zig 0.17.0, CUDA 13.5 och MSVC 2022 Build Tools,
-`zig build native native-dll -Dsm=120 -Doptimize=fast -Dstrip=true`.
+You need Zig 0.17.0, CUDA 13.5 and the MSVC 2022 Build Tools.
 
-| Ändring | Varför |
+## What the patch changes
+
+| Change | Why |
 |---|---|
-| FITQ för täta Qwen 3.5 (9B), MTP och ordtabellen i vanligt RAM | 9B-hjärnan i 5,0 bpw, 3 GB mindre grafikminne än Q8_0 |
-| Egen FITQ-avkodare för 1–8 rader | cirka 12 % högre ordtakt (194 -> 216 token/s) |
-| Den roterade indatan återanvänds mellan lager som delar den | cirka 4 % högre ordtakt |
-| Bilder på CUDA | hjärnan ser kamerabilden |
-| `TF_CUT_TEXT`, `TF_CUT_REPLY`, `TF_CUT_MIN` | promptcachen sparas där tvillingens prompt faktiskt delar sig |
-| `/v1/hold` | hjärnan vilar medan rösten räknar fram sitt första ljud |
-| Bruten anslutning märks efter 5 ms i stället för 50 | ett svar som kastas släpper grafikkortet direkt |
-| `tensorfold.dll` | hjärnan kan köras i röstens process (`-Hjarna fitqdll`) |
+| FITQ for dense Qwen 3.5 (9B), the MTP drafting layer, and the token table in normal RAM | The 9B brain at 5.0 bits per weight, with 3 GB less graphics memory than Q8_0 |
+| Our own FITQ decoder for 1–8 rows | About 12% faster generation (194 → 216 tokens/s) |
+| Rotated input reused between layers that share it | About 4% faster generation |
+| Images on CUDA, with the image tower read in bf16 next to a FITQ model | The brain sees the camera image |
+| `TF_CUT_TEXT`, `TF_CUT_REPLY`, `TF_CUT_MIN` | The prompt cache saves states where the twin's prompts actually differ |
+| `POST /v1/hold?ms=N` | The engine rests while the voice computes its first sound |
+| A dropped connection is noticed after 5 ms instead of 50 | A discarded draft answer frees the graphics card at once |
+| `tensorfold.dll` | The brain can run inside the voice's process (`-Hjarna fitqdll`, not used: it froze in a test) |
 
-## Våra ändringar mot orörda 1.4.2 (2026-12-10, RTX 5090)
+## Our changes against stock 1.4.2
 
-Samma FITQ-modell i båda. Orörda 1.4.2 kan inte läsa in den, så den versionen fick bara stödet för inläsning: kärnorna och
-servern är TensorFolds egna. Median av sex växlande omgångar, och alla 360 jämförda svar var identiska med temperatur 0.
+Measured on 10 December 2026 on the RTX 5090. The same FITQ model in both. Stock 1.4.2 cannot load it, so that build got only
+the loading support: its kernels and server are TensorFold's own. Medians of six alternating rounds. All 360 compared answers
+were identical at temperature 0.
 
-| | Orörda 1.4.2 | Med våra ändringar |
+| | Stock 1.4.2 | With our changes |
 |---|---:|---:|
-| Ordtakt utan MTP, tvillingens frågor | 131 token/s | 167 token/s |
-| Ordtakt med MTP, tvillingens frågor | 185 token/s | 216 token/s |
-| Ordtakt med MTP, korta frågor | 215 token/s | 250 token/s |
-| Första ordet med MTP, tvillingens frågor | 249 ms | 179 ms |
+| Generation without MTP, the twin's questions | 131 tokens/s | 167 tokens/s |
+| Generation with MTP, the twin's questions | 185 tokens/s | 216 tokens/s |
+| Generation with MTP, short questions | 215 tokens/s | 250 tokens/s |
+| First token with MTP, the twin's questions | 249 ms | 179 ms |
 
-En ändring avstängd i taget (fyra omgångar, med MTP): avkodaren ger cirka 12 %, återanvänd rotation cirka 4 % och uppdelningen för
-170 enheter inget mätbart. Med alla tre avstängda är första ordet fortfarande 177 ms, så den vinsten kommer från servern.
-Växlarna är `TF_FITQ_WN=0`, `TF_Q35_FITQ_ROT_REUSE=0` och `TF_FITQ_SPLIT_OLD=1`.
+With one change switched off at a time (four rounds, with MTP), the decoder gives about 12%, the reused rotation about 4%, and
+splitting the work for the card's 170 units nothing measurable. With all three off, the first token still comes after 177 ms,
+so that gain comes from the server changes. The switches are `TF_FITQ_WN=0`, `TF_Q35_FITQ_ROT_REUSE=0` and
+`TF_FITQ_SPLIT_OLD=1`.
 
-## 1.4.2 mot 1.3.10 (2026-12-10, RTX 5090)
+## 1.4.2 against 1.3.10
 
-Samma modell och inställningar som tvillingen, motorerna körda växelvis:
+Measured on 10 December 2026 on the RTX 5090, with the same model and settings as the twin, the engines run in turn:
 
 | | 1.3.10 | 1.4.2 |
 |---|---:|---:|
-| Första ordet, tvillingens frågor | 164–176 ms | 168–172 ms |
-| Ordtakt, tvillingens frågor | 228–233 token/s | 230–235 token/s |
-| Samma svar med temperatur 0 | – | 30 av 30 |
+| First token, the twin's questions | 164–176 ms | 168–172 ms |
+| Generation, the twin's questions | 228–233 tokens/s | 230–235 tokens/s |
+| Same answer at temperature 0 | – | 30 of 30 |
 
-Farten är alltså densamma. Bytet gjordes för att lättare kunna ta in TensorFolds kommande ändringar. Överlappade kärnstarter
-(PDL) från den gamla patchen gav 9B-hjärnan inget mätbart och är borttagna.
+The speed is the same. We moved to make it easier to take in TensorFold's future changes. Overlapping kernel launches (PDL)
+from the old patch gave the 9B brain nothing measurable and were dropped.
 
-## Tillbaka till den förra motorn
+## Going back to the previous engine
 
-`$env:TWIN_FITQ_INST = 'inst'` före `start_tvillingen.ps1` startar 1.3.10, som ligger kvar i `fitq\inst`.
-`tvillingen-1.3.10.patch` hör till den (TensorFold `2866350d` + Morrowmakes `0001-fitq-qwen4-cuda` och
-`0002-qwen4-sampler-and-gdn-optimizations`). Den gamla 35B-hjärnan i FITQ går bara att köra där.
+`$env:TWIN_FITQ_INST = 'inst'` before `start_tvillingen.ps1` starts 1.3.10, which is still in `fitq\inst`.
+[tvillingen-1.3.10.patch](tvillingen-1.3.10.patch) belongs to it: TensorFold `2866350d` plus Morrowmake's
+`0001-fitq-qwen4-cuda` and `0002-qwen4-sampler-and-gdn-optimizations`. The older 35B brain in FITQ only runs there.
 
-## Nya versioner
+## New versions
 
-`python brain/tensorfold/bevaka.py` visar om TensorFold har släppt något nytt, om våra ändringar går att flytta dit utan krockar
-och vilka nyheter som rör vår hjärna. Skriptet läser bara. Det behöver klonen `fitq\tf142` med grenen `tvillingen/1.4.2`.
-Efter en flytt: bygg till en ny mapp, jämför svar och fart mot motorn som kör, kopiera mappen till den riktiga
-`%LOCALAPPDATA%` från Robins terminal, och byt sedan `inst-1.4.2` i `brain/hjarnan.ps1` och `twin/gpu/fitq_hjarna.py`.
+```powershell
+python brain/tensorfold/bevaka.py               # compare against the latest release
+python brain/tensorfold/bevaka.py --mot v1.4.3  # or against a given tag (mot = against)
+```
+
+The script shows whether TensorFold has released something new, whether our changes apply to it without conflicts, and
+which release notes concern our brain. It only reads: it fetches from GitHub and tries the merge in memory, without touching
+the working folder, the running engine or the graphics card. It needs the clone `fitq\tf142` with the branch
+`tvillingen/1.4.2`.
+
+After moving the changes to a new version:
+
+1. Build into a new folder.
+2. Compare answers and speed against the engine that is running.
+3. Copy the folder to the real `%LOCALAPPDATA%` from Robin's own terminal.
+4. Change `inst-1.4.2` in [brain/hjarnan.ps1](../hjarnan.ps1) and [twin/gpu/fitq_hjarna.py](../../twin/gpu/fitq_hjarna.py).
+
+## Limits
+
+- Only tested on Windows with an RTX 5090 (`-Dsm=120`).
+- The patch is written against `v1.4.2`. Every new TensorFold version needs a new check with `bevaka.py`.

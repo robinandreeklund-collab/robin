@@ -1,14 +1,57 @@
-# Robin: a digital twin that answers before the silence gets awkward
+# Robin: a digital twin of a real person, built at home to see how close we can get
 
 https://github.com/user-attachments/assets/e23a889e-dd02-4e83-91fd-fed6d8318194
 
-*The twin explains how it works, live. Sam, the host, is an AI too, with questions recorded in advance. The brain on the right
-shows each part of the system with its measured time. [Watch it in 1080p](docs/twin-demo.mp4) or [see how it was made](docs/demo-script.md).*
+*The twin explains how it works, live. Sam, the host, is an AI too, with a made-up voice and questions recorded in advance.
+The panel on the right shows each part of the system with its measured time. [Watch it in 1080p](docs/twin-demo.mp4) or
+[see how it was made](docs/demo-script.md).*
 
-Open a browser, say something, and Robin answers: with Robin's face, Robin's voice and Robin's memories. Except that it is
-an AI, and the ears, the brain, the voice and the face all run on **one graphics card at home**.
+Open a browser, say something, and Robin answers, with Robin's face, Robin's voice and Robin's memories. Except that it is
+not Robin. It is an AI, and the ears, the brain, the voice and the face all run on **one graphics card at home**. Nothing is
+sent to a cloud model.
 
-The hard part is not getting an answer. It is getting it *quickly enough to feel like a conversation*.
+**On this page:** [Why this exists](#why-this-exists) · [What it can do](#what-it-can-do) · [How a conversation works](#how-a-conversation-works) · [The architecture](#the-architecture) · [Where we have optimised](#where-we-have-optimised) · [What we learned about the risks](#what-we-learned-about-the-risks) · [What is next](#what-is-next) · [Privacy](#privacy-and-safety) · [Running it](#running-it)
+
+## Why this exists
+
+This is a **demonstration and research project, not a product.** It has one question at its core:
+
+> How close can a model running on ordinary hardware get to *mirroring a specific, real person*, in how he looks, sounds,
+> remembers and talks?
+
+Robin is both the builder and the subject. Every photo, voice sample and memory comes from him, with his consent, and the
+twin is only ever used with people who know it is an AI.
+
+We build it for two reasons:
+
+1. **To understand the possibilities.** A twin that answers in under a second, in your own voice and with your own memories,
+   could talk with your children while you travel, sit in a meeting you cannot attend, or keep a part of a person available
+   for the people who need it. We want to know what actually works, measured, not what a demo video suggests.
+2. **To understand the risks.** If one person can build this at home in under two weeks, then convincing copies of real people are
+   no longer a research problem. We want to see first-hand where the line goes: what makes a copy feel real, what gives it
+   away, which safeguards hold, and what it means to have a digital presence that can speak for you.
+
+Everything here, including the failures, is published so that others can see the state of the art as it really is.
+
+### What it is not
+
+- **Not a way to impersonate someone.** The twin presents itself as an AI. In Google Meet it joins as "Robin (AI)", and its
+  persona tells it to say plainly that it is the twin and not Robin, whenever anyone asks.
+- **Not a copy of anyone else.** The only real person it imitates is Robin. Other voices in the demos are synthetic.
+- **Not ready to run for you.** The models trained on Robin, his data and the built engine are not in the repository.
+
+## What it can do
+
+- **Talk in real time**, in Swedish, English and German, with the first sound in about half a second.
+- **Look and sound like Robin.** The face is drawn frame by frame to match the voice. The voice is trained on his speech.
+- **Remember.** Memories are layered: shared with the family, about one person, or private to Robin.
+- **Know who it is talking to**, from the face and the voice, and change its tone and rules for a child, an adult or a stranger.
+- **Do things.** Shopping lists, reminders, lights and other home control, and help with homework on a shared whiteboard.
+- **Join other channels.** A Google Meet call as a guest, and WhatsApp messages and voice notes.
+
+## The hard part: the silence
+
+Getting an answer is easy. Getting it *quickly enough to feel like a conversation* is not.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/silence-dark.svg">
@@ -16,8 +59,6 @@ The hard part is not getting an answer. It is getting it *quickly enough to feel
 </picture>
 
 The gaps are medians drawn to scale. The waveforms are only illustrations.
-
-**On this page:** [How a conversation works](#how-a-conversation-works) · [The architecture](#the-architecture) · [Where we have optimised](#where-we-have-optimised) · [What we optimise next](#what-we-optimise-next) · [Privacy](#privacy-and-safety) · [Running it](#running-it)
 
 ## How a conversation works
 
@@ -69,11 +110,12 @@ Three decisions shape the design:
 | Speech to text, Swedish | KB-Whisper large in our own streaming engine | 8796 | [twin/asr](twin/asr) |
 | Speech to text, other languages | Whisper large-v3-turbo | in the app | [twin/app](twin/app) |
 | Turn detection | Silero VAD, Smart Turn and text rules | in the app | [lyssna.py](twin/app/lyssna.py) |
-| Persona, memory and tools | Python and SQLite | in the app | [robin_brain](brain/robin_brain) |
+| Persona, memory, skills and tools | Python and SQLite | in the app | [robin_brain](brain/robin_brain) |
 | Brain | Qwen 3.5 9B, 5 bits per weight (FITQ), in TensorFold 1.4.2 with our changes | 1234 | [brain/tensorfold](brain/tensorfold) |
 | Memory search | bge-m3 and a reranker | 8799 | [reranker_server.py](brain/reranker_server.py) |
 | Voice | VoxCPM2 with a LoRA trained on Robin's voice | 8797 | [twin/voice](twin/voice) |
 | Face | Avatar Forcing with CUDA graphs and TensorRT | 8794 | [twin/avatarforcing](twin/avatarforcing) |
+| Shared GPU process and its watchdog | PyTorch, one CUDA stream per part | – | [twin/gpu](twin/gpu) |
 | Face and speaker recognition | local, on the processor | 8792 | [twin/voice](twin/voice) |
 | Home control | Home Assistant in WSL | 8123 | [hemmet.py](brain/robin_brain/hemmet.py) |
 
@@ -136,29 +178,6 @@ Dead ends are results too. These were measured and dropped:
 - **More frequent speech-to-text passes**, and **letting the voice keep free graphics memory**. No gain.
 - **Overlapping kernel launches in the engine.** No measurable gain for this model, and a risk at every upgrade.
 
-## What we optimise next
-
-**The goal is under 0.5 s for every kind of reply.** Complete questions are there in the median. The rest are not. This is where we look next,
-with the largest remaining waits first. The gains are estimates until they have been measured.
-
-| Next step | Why | Possible gain |
-|---|---|---|
-| **1. Better turn taking in Swedish** | Short statements wait 0.6 s on purpose, and the twin still cuts in too early in about one reply in eight. A better judge of "finished or just pausing?" would improve both. | Largest for short replies, not estimated |
-| **2. Draw the face in advance** | It takes about 0.16 s from the voice's first sound until you hear it. The first frames could be ready before your turn ends. | About 0.07 s, mostly on replies that are already fast |
-| **3. A face model with shorter blocks** | The face is drawn ten frames at a time. Five would need less sound before it can start, but the model must be retrained. | Not estimated |
-| **4. The last milliseconds of the voice** | Most of the gain is already taken. | About 0.02 s |
-| **5. Less crowding on the graphics card** | The brain drops from 250 to 61 tokens/s while the voice is speaking. Sharing a process solved that, so the freeze is worth understanding. | Steadier long answers rather than a faster start |
-| **6. Follow TensorFold** | [A script](brain/tensorfold/bevaka.py) checks for new versions and whether our changes still fit on top. | Depends on what they release |
-
-Speed is not everything. These also need fixing:
-
-- The process shared by the ears, voice and face has frozen twice: once with the brain inside it, and once during a normal
-  start. The cause is not known yet. A restart fixes it.
-- The twin can pick up an old conversation as if it were still going on, and answer something you never asked.
-- Short or unclear words, and some names, are misheard.
-- The greeting at the start plays without lip movement.
-- If two memories contradict each other, the answer can switch between them.
-
 <details>
 <summary><b>Measurements in the browser and in Google Meet</b></summary>
 
@@ -182,6 +201,48 @@ directly comparable with the app.
 
 </details>
 
+## What we learned about the risks
+
+Building a convincing copy of a real person taught us as much about the risks as about the technology.
+
+- **Speed is what makes it feel human.** At 1.3 s of silence the twin felt like a machine you take turns with. At about
+  0.5 s it starts to feel like a conversation. In our experience the silence, more than image quality, decides whether it
+  feels like talking to a recording or to a person.
+- **The cost is low.** One consumer graphics card, open models, and less than two weeks from the first commit to the video
+  above. Anyone thinking about deepfakes should assume that a talking, remembering copy of a real person is already within
+  reach of one motivated individual.
+- **What still gives it away:** short or unclear words are misheard, it sometimes cuts in too early, the face has a limited set
+  of expressions, and it can state a memory with more confidence than it deserves. These gaps are shrinking.
+- **Rules must live in code, not in the model.** A model can be talked into anything. Who may see which memory, which tools a
+  channel has, and that a draft may never act, are all enforced by the program around it.
+- **Honesty has to be designed in.** The twin says it is an AI when asked, joins calls under a name that says so, and uses a
+  separate public persona with no family details when it talks to strangers.
+- **A digital presence keeps what it hears.** Something said once can come back later, out of context. Being able to see,
+  correct and make the twin forget what it knows matters as much as what it can say.
+
+## What is next
+
+**The goal is under 0.5 s for every kind of reply.** Complete questions are there in the median. The rest are not. The gains
+below are estimates until they have been measured.
+
+| Next step | Why | Possible gain |
+|---|---|---|
+| **1. Better turn taking in Swedish** | Short statements wait 0.6 s on purpose, and the twin still cuts in too early in about one reply in eight. A better judge of "finished or just pausing?" would improve both. | Largest for short replies, not estimated |
+| **2. Draw the face in advance** | It takes about 0.16 s from the voice's first sound until you hear it. The first frames could be ready before your turn ends. | About 0.07 s, mostly on replies that are already fast |
+| **3. A face model with shorter blocks** | The face is drawn ten frames at a time. Five would need less sound before it can start, but the model must be retrained. | Not estimated |
+| **4. A richer face** | Training on recordings from an iPhone with [Live Link Face](twin/llf), for more expressions and natural movement. | Realism rather than speed |
+| **5. Less crowding on the graphics card** | The brain drops from 250 to 61 tokens/s while the voice is speaking. | Steadier long answers rather than a faster start |
+| **6. Follow TensorFold** | [A script](brain/tensorfold/bevaka.py) checks for new versions and whether our changes still fit on top. | Depends on what they release |
+
+### Known problems
+
+- The process shared by the ears, voice and face has frozen twice: once with the brain inside it, and once during a normal
+  start. The cause is not known yet. A [watchdog](twin/gpu/vakt.py) now records exactly where every part stood if it happens
+  again, and a restart fixes it.
+- The twin can pick up an old conversation as if it were still going on, and answer something you never asked.
+- Short or unclear words, and some names, are misheard.
+- If two memories contradict each other, the answer can switch between them.
+
 ## Privacy and safety
 
 - **The models run at home.** Photos, video, voice samples, memories and conversations are in folders that git ignores:
@@ -193,11 +254,12 @@ directly comparable with the app.
 - **Access rules are in the code, not in the model.** Children never see private memories. The twin has no tools in Meet or on
   WhatsApp.
 - **The family is protected.** The children's voices are never saved, and family photos are used only for face recognition.
+  The public persona never mentions family, places or dates.
 
 ## Running it
 
 You need Windows 11, an RTX 5090 and plenty of RAM. The models, the built engine and Robin's own data are not in the
-repository, so it cannot be cloned and started as is.
+repository, so it cannot be cloned and started as is. The code is here to read, learn from and adapt.
 
 ```powershell
 .\start_tvillingen.ps1            # start whatever is not running
@@ -228,20 +290,21 @@ Stop the twin before changing a switch, because the start script leaves running 
 
 ## Finding your way around
 
-The code comments and most other documents are in Swedish.
+Every folder has a README in English. Code comments, identifiers and the twin's own prompts are in Swedish, because the twin
+speaks Swedish.
 
 | Folder | Contents |
 |---|---|
-| [brain](brain) | Memory, tools, persona and start script. Our engine changes are in [brain/tensorfold](brain/tensorfold) |
+| [brain](brain) | Memory, tools, skills, persona and the brain's start script. Our engine changes are in [brain/tensorfold](brain/tensorfold) |
 | [twin/app](twin/app) | The web app and the conversation logic |
 | [twin/asr](twin/asr), [twin/voice](twin/voice), [twin/avatarforcing](twin/avatarforcing) | The ears, the voice and the face |
-| [twin/gpu](twin/gpu) | The process they share |
+| [twin/gpu](twin/gpu) | The process they share, and its watchdog |
 | [twin/turslut_sv](twin/turslut_sv) | Training and measuring turn detection in Swedish |
 | [twin/meet](twin/meet), [twin/whatsapp](twin/whatsapp) | The twin in Google Meet and on WhatsApp |
 | [twin/llf](twin/llf) | Recording station for Live Link Face |
 | [twin/eval](twin/eval) | Measurements of the voice, the movements and the whole chain |
 | [docs](docs) | The figures on this page, drawn by `make_diagrams.py` |
-| `twin/demo`, `twin/ditto`, `twin/gaussian`, `twin/metahuman` | Earlier attempts at the face |
+| [twin](twin), [twin/demo](twin/demo), [twin/gaussian](twin/gaussian), `twin/ditto`, `twin/metahuman` | Earlier attempts at the face, kept for what they taught us |
 
 ## Licences
 

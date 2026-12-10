@@ -1,207 +1,172 @@
-# Tvillingen i webbläsaren
+# The app
 
-Ansiktet (`twin/index.html`), hjärnan (`brain/`), röst och tal till text, ihopkopplade och helt lokala.
+The web app that conducts the twin: it listens, decides when you have finished, asks the brain, and streams the voice and the
+face back to the browser.
 
-```powershell
-brain\.venv\Scripts\python.exe twin\app\server.py
+## How it fits the system
+
+The app is the only part that talks to the others. Each service does one thing and never calls another service. See the
+[top-level README](../../README.md#the-architecture) for the whole picture.
+
+```
+browser (app.html in live.html)
+   |  microphone audio in 0.2 s pieces            ^  sound and frames as ndjson
+   v                                              |
+server.py on 8790 ---------------------------------
+   |-> streaming speech to text, Swedish   KB-Whisper          8796  (twin/gpu/tvilling_gpu.py)
+   |-> voice                               VoxCPM2 + LoRA      8797  (same process)
+   |-> face                                Avatar Forcing      8794  (same process)
+   |-> brain                               Qwen 3.5 9B FITQ    1234  (TensorFold, via brain/robin_brain)
+   |-> memory search                       bge-m3 + reranker   8799
+   '-> face and speaker recognition                            8792
 ```
 
-| Adress | Vad |
+| File | What it does |
 |---|---|
-| http://127.0.0.1:8790 | Tvillingen med Robins ansikte (kräver `twin/private/model.json` + `photo.jpg`) |
-| http://127.0.0.1:8790/?vem=elsa | Samma, men som ett av barnen (barnregler, barnets minne) |
-| http://127.0.0.1:8790/_ui | Samtalslagret utan ansikte, för test |
+| [server.py](server.py) | The HTTP server, the real-time path `/api/rt`, drafts, pairing and the status page |
+| [lyssna.py](lyssna.py) | Streaming listening: Silero VAD, running transcription, end-of-turn rules, text clean-up |
+| [turslut.py](turslut.py) | Smart Turn: hears from the tone of voice whether you have finished or are only pausing |
+| [talord.py](talord.py) | Writes numbers as words in English and German before they reach the voice |
+| [app.html](app.html) | The conversation layer on top of the video: status, subtitles, microphone, start screen |
+| [live.html](live.html) | Plays sound and frames against the audio clock, and reports pauses to `/api/diag` |
+| [panel.html](panel.html), [hjarna3d.js](hjarna3d.js) | The demo panel (`?panel=1`) with the 3D brain and the measured time of each step |
+| [traning.html](traning.html), [traning_api.py](traning_api.py) | The training room |
+| [inspelning.html](inspelning.html), [inspelning.py](inspelning.py) | Recording mode for a phone (see [twin/INSPELNING.md](../INSPELNING.md)) |
 
-Port 8790, eftersom 8765 används av ett annat program på datorn. Ändra med `TWIN_PORT`.
+## Running it
 
-## Använda
-- **Håll in 🎤 eller mellanslag** och prata, släpp för att skicka. Eller skriv i rutan och tryck Enter.
-- Börjar du prata medan tvillingen pratar, avbryts den.
-- Verktyg som används (inköpslista, påminnelser, minne) syns som kort uppe till vänster.
+Normally the start script starts the app together with everything else:
 
-## Kedjan (uppmätt 2026-11-30, RTX 5090)
-| Steg | Vad | Tid |
+```powershell
+.\start_tvillingen.ps1            # start whatever is not running
+.\start_tvillingen.ps1 -Status    # show the status
+```
+
+To run only the app, with the other services already up:
+
+```powershell
+cd twin\app; $env:TWIN_HOST = '0.0.0.0'; ..\..\brain\.venv\Scripts\python.exe -u server.py
+```
+
+The app warms up for about a minute before you can talk. The start screen shows the progress.
+
+| Address | What |
+|---|---|
+| http://127.0.0.1:8790 | The twin, talking to Robin |
+| http://127.0.0.1:8790/?vem=publik | Public mode, for demos: no family names, no private memories, no memories saved about the guest |
+| http://127.0.0.1:8790/?test=1 | Test mode: nothing is saved, neither conversation, memories nor voice |
+| http://127.0.0.1:8790/?panel=1 | The demo panel next to the face |
+| http://127.0.0.1:8790/halsa | Status of every service (`/api/halsa` as JSON) |
+| http://127.0.0.1:8790/traning | The training room (the star in the top right corner) |
+| http://127.0.0.1:8790/inspelning | Recording mode for a phone (needs https, see below) |
+| http://127.0.0.1:8790/_ui | The conversation layer without a face, for tests |
+
+`?vem=` ("who") sets who the twin is talking to. Each family member has an identifier, and the rules for that person apply:
+children get child rules, adults in the family never see Robin's private memories, and a name the twin does not know is
+treated as an acquaintance. `?sprak=sv|en|de` locks the language. Without it the language is detected per utterance.
+
+### Using it
+
+- Click **Starta samtal** ("start conversation") to begin. The microphone button turns hands-free listening on and off.
+- Or hold **Space** to talk and release to send. Press **/** to type instead.
+- If you start talking while the twin speaks, it stops and listens.
+- The camera checks every three seconds who is in front of it, and that decides whose rules apply. Public mode
+  (`?vem=publik`) is never overridden.
+
+### Switches
+
+The start script turns on the fast-reply switches below. In `server.py` itself most of them default to off. Set them before
+starting; the start script leaves running services alone.
+
+| Variable | Value when started by the start script | What it does |
 |---|---|---|
-| Tal till text | **KB-Whisper large** (KBLab, svensk) via faster-whisper, float16 på GPU | ca 0,5–0,7 s |
-| Hjärna | Qwen 27B i LM Studio, se `brain/` | ca 0,4 s till första meningen |
-| Text till tal | **Piper** `sv_SE-nst-medium` (lokal neural röst, CPU) | under 0,1 s per mening |
-| Ansikte | 2D-tvillingen, munnen följer ljudet | realtid |
+| `TWIN_SNABBA_SVAR` | (unset) | `0` turns off all the fast-reply switches at once |
+| `TWIN_STROM` | `1` | Swedish speech to text by the streaming engine on 8796, instead of KB-Whisper inside the app |
+| `TWIN_STROM_STEG` | `0.1` | Seconds of new speech before a new streaming pass |
+| `TWIN_FORE` | `1` | Drafts: the brain and the voice start before you have finished |
+| `TWIN_SNABB` | `1` | A complete Swedish question ends after 96 ms of silence |
+| `TWIN_FORLAS` | `1` | The brain reads the background while you talk (FITQ brain only) |
+| `TWIN_HALL_MS` | `400` | The brain pauses this long while the voice makes its first sound (FITQ brain only) |
+| `TWIN_PORT` | `8790` | Port |
+| `TWIN_HOST` | `0.0.0.0` | `127.0.0.1` keeps the app on this computer only |
+| `TWIN_FACE_URL`, `TWIN_TTS_URL`, `TWIN_VOICE_URL` | `:8794`, `:8797`, `:8792` | The face, the voice and recognition |
+| `TWIN_VAKEN_S` | `120` | Seconds without a reply before the brain is woken with a one-token request (`0` = off) |
+| `TWIN_KVITTON` | (on) | `0` turns off the short recorded reactions ("Hmm.") at the start of answers |
+| `TWIN_TORRPROV` | `0` | `1` makes test requests unable to use tools or write to the database |
+| `TWIN_GPU_KLASS` | `high` | The app's priority on the graphics card |
 
-Svaret strömmas: varje mening blir ljud så fort den är klar. Från att du släpper knappen tills tvillingen
-börjar prata tar det ungefär 1,5 s.
+If the voice on 8797 does not answer, the app falls back to Piper, a plain Swedish voice on the processor.
 
-**Varför Piper och inte Windows-rösten Bengt:** Bengt är så robotlik att Whisper inte förstod honom
-("Hedgepappa, Gondu, Pamina ..."). Pipers två svenska röster transkriberades ord för ord rätt. Piper är ett
-mellansteg tills Robins egen röst finns (research §4: F5-TTS/XTTS/Chatterbox finjusterad på Robin, eller ElevenLabs).
+## How a reply flows
 
-## Fällor som är lösta
-- faster-whisper 1.2 + PyAV 19: `metadata_errors` finns inte längre. Ljudet avkodas därför med ffmpeg.
-- CTranslate2 på Windows hittar inte cuBLAS/cuDNN från pip-paketen förrän deras `bin`-mappar läggs till (görs i `server.py`).
-- SQLite från flera trådar: anslutningen öppnas med `check_same_thread=False` och anropen låses per person.
-- Historiken sparade bara text, så modellen började säga "det är tillagt" utan att anropa verktyget.
-  Nu sparas hela förloppet (verktygsanrop och resultat) i `samtal.meddelanden`.
+1. The browser sends microphone audio to `/api/listen` in pieces as soon as it hears speech. The text grows on screen while
+   you talk.
+2. [lyssna.py](lyssna.py) decides when your turn is over, from both silence and text. A Swedish complete question ends after
+   96 ms of silence, a greeting such as "Hej!" waits 600 ms because more usually follows, and a sentence that stops mid-way
+   ("och", "att", a comma) waits 1.6 s. Smart Turn adds a judgement from the tone of voice: a Swedish model trained on Robin's
+   own turns, and Smart Turn v3.2 for English and German.
+3. While you talk, a draft answer is started for the current text. If your words change, the draft is thrown away. A draft can
+   never save a memory or use a tool: that happens only once the turn is over and the draft is used.
+4. `/api/rt` streams the answer: the brain writes, each phrase goes to the voice, each piece of sound goes to the face, and
+   sound and frames go to the browser together.
+5. [live.html](live.html) starts playback once a small buffer has arrived (0.3–1.5 s, adjusted after each reply), and reports
+   pauses and skipped frames to `/api/diag`.
 
-## Riktig video (sedan 2026-11-30)
-Kör ansiktsservern också, så visar http://127.0.0.1:8790 riktig video av Robin i stället för 2D-ansiktet (`/2d`):
-```powershell
-twin\demo\.venv\Scripts\python.exe twin\demo\face_server.py   # port 8791, ca 1 min att starta
-```
-- Tomgång: `idle_motion.py` (LivePortrait) gör 20 s lugna huvudrörelser och blinkningar från selfien, spelad fram och tillbaka.
-- Tal: varje mening blir ett MuseTalk-klipp (h264 + ljud) som börjar på samma bildruta som tomgångsloopen, så att huvudet inte hoppar.
-- Uppmätt: ca 35 bilder/s (snabbare än realtid), t.ex. 7,8 s video på 5,5 s. Första klippet efter start tar längre tid
-  medan cuDNN provar ut kärnor, därför värms servern upp vid start. Allt GPU-arbete körs i en tråd (se `face_server.py`).
+The start greeting also goes through `/api/rt`, with the field `fast`: the phrase is spoken as it is, without the brain, so
+the lips move. Before 10 December 2026 it went through `/api/say`, which asked the face for a clip it no longer makes, and the
+greeting played as sound only.
 
-## Styrning: gester (sedan 2026-11-30)
-Tvillingen kan titta höger/vänster/upp/ner, luta huvudet, nicka och skaka på huvudet. Hjärnan har verktyget
-`rorelse`, så "kan du titta till höger?" ger både ett svar och rörelsen. Höger/vänster är Robins egen.
+## Rules and safety
 
-- `twin/demo/motion_bank.py` renderar en **rörelsebank** från selfien med LivePortrait (ca 45 s): tomgång byggd av
-  korta mjuka rörelser (0,9–1,7 s) som alla börjar och slutar i fotots pose, följd av gesterna (som också börjar och
-  slutar där). Tecknet på yaw är kalibrerat med `--kalibrera`.
-- `face_server.py` håller en **tidslinje**: tomgången loopar, och en begärd gest hakas in vid nästa neutrala punkt
-  (inom ca 1 s). Läget (`X-State`) följer med från klipp till klipp. Hinner inte gesten bli klar medan tvillingen
-  pratar, kommer ett stumt klipp efter.
-- Gör om banken (t.ex. nytt foto eller fler gester): kör `motion_bank.py`, radera
-  `twin/demo/MuseTalk/results/v15/avatars/robin_bank` och starta om ansiktsservern (förbereder igen, ca 3 min).
+- **Who is talking decides what is allowed.** Robin sees everything. Children, adults in the family, acquaintances and
+  public mode each get their own rules, set in code in [brain/robin_brain/twin.py](../../brain/robin_brain/twin.py). In public
+  mode, sentences that name the family or the home town are removed before they are spoken.
+- **Other devices must be paired.** A device on the home network that is not paired gets public mode without tools. Open
+  <http://127.0.0.1:8790/parkod> on the computer to get a pairing link (`/para?kod=...`). The code is valid until the app
+  restarts.
+- **https and http share port 8790.** A phone needs https for its camera. The app answers both on the same port when it has a
+  certificate.
+- **Voices.** If the speaker is Robin, the utterance is saved as 48 kHz audio and text in `twin/voice/samtal/` (gitignored)
+  for voice training. Everyone else's voice, children included, is never saved. `test=1` saves nothing.
+- **Camera frames stay in memory.** The latest frame is kept per channel so that the brain can look when asked, and is never
+  written to disk. In public mode the twin sees only the picture the demo page shows, never the home camera.
 
-Nästa steg mot helt fri styrning: rendera LivePortrait-poser live per bildruta i stället för en förrenderad bank.
+## Tests
 
-## Persona
-`brain/data/persona.md` (gitignorerad) är version 1, byggd från Robins två självpresentationer i Pocket
-2026-11-30. Finns den används den i stället för mallen `brain/persona.md`.
+| Command | What it checks | Needs |
+|---|---|---|
+| `brain\.venv\Scripts\python.exe twin\app\test_avbrott.py` | Interrupting the twin, against a fake brain, voice and face and an empty database | Nothing running, no graphics card |
+| `brain\.venv\Scripts\python.exe twin\app\test_lyssna.py` | End-of-turn rules and text clean-up, on Robin's saved utterances in real time | Saved utterances (gitignored) |
+| `brain\.venv\Scripts\python.exe twin\app\test_rt.py "question"` | `/api/rt` as the browser sees it: time to first sound and frame, and pauses | The whole twin |
+| `brain\.venv\Scripts\python.exe twin\app\test_mobil.py` | The same with a phone's screen size: data per frame and real-time margin | The whole twin |
 
-## Robins egen röst (sedan 2026-11-30)
-`twin/voice/voice_server.py` (port 8792, egen miljö `twin/voice/.venv`) klonar Robins röst med **Chatterbox Multilingual**
-(Resemble AI, svenska) från ett 18 s referensklipp ur hans Pocket-inspelning. Ljudet hämtades via Pocket-webbappens
-"Download Audio" (kopplingen ger bara text) och ligger i `twin/voice/ljud/` (gitignorerat). Webbservern använder
-röstservern om den kör, annars Piper.
+The tests mark their requests as tests, so nothing ends up in the conversation history. For deeper analysis:
+[analys_lagg.py](analys_lagg.py) pairs the server's timeline with the browser's measurements and says what was late,
+[manniskoprov.py](manniskoprov.py) scores how close the last replies were to a human conversation, and
+[lappsynk.py](lappsynk.py) measures lip sync in a recording.
 
-- Mätt: KB-Whisper transkriberade klonen ord för ord rätt. Röstlikhet (Chatterbox VoiceEncoder, cosinus mot en annan
-  del av Robins inspelning): klon 0,83–0,92, Piper 0,80, Robin själv 0,96.
-- PyTorch: `pip install chatterbox-tts` drar in torch 2.6 för CPU. Installera om torch/torchaudio från cu128-indexet
-  efteråt (2.11 fungerar), annars kör den inte på 5090:an.
+## Measurements
 
-## Prestanda: en sak i taget på grafikkortet
-Qwen (LM Studio), rösten, ansiktet och Whisper är fyra processer på samma 32 GB-kort. Uppmätt:
-- När kortet var nästan fullt flyttade Windows ut delar av Qwen till vanligt RAM, och allt blev flera gånger
-  långsammare. Därför: Whisper i int8, ansiktet med batch 8, `torch.cuda.empty_cache()` efter varje jobb, Qwen med
-  8k kontext och 1 parallell plats, och Qwen laddas sist (efter att de andra servrarna startat). Totalt ca 29 GB.
-- När processerna räknade samtidigt (pipeline) blev det 11 s till första klippet. Strikt i tur och ordning (hjärnan
-  skriver klart svaret, sedan röst -> video för en bit i taget) gav 3,4–3,6 s.
-- Första biten får vara kort (minst 7 tecken), långa meningar delas vid kommatecken, och korta bitar slås ihop,
-  eftersom Chatterbox hakar upp sig på väldigt korta texter som bara "Ellie!".
+| Date | What | Result |
+|---|---|---|
+| 2026-12-10 | Swedish complete questions, end of turn with `TWIN_SNABB=1` (177 questions from Robin's recordings) | 192 ms median, was 320 ms |
+| 2026-12-10 | Start greeting through `/api/rt` | 83 frames with 3.3 s of sound, first packet after 0.24 s (was sound only) |
+| 2026-12-10 | 30 replies played into the real page, before the faster voice | 0.67 s median, complete questions 0.50 s, 0 pauses, 1 skipped frame, 28 of 30 got through |
+| 2026-12-07 | First reply after a quarter of an hour idle, before the wake-up request | 6 s, of which 5.8 s before the brain's first word |
+| 2026-12-07 | One new HTTP connection per request on Windows | 0.7 ms median, about 16 ms in one call of twenty. The app now keeps connections open |
 
-### Starta allt
-```powershell
-twin\demo\.venv\Scripts\python.exe twin\demo\face_server.py      # ansikte, port 8791
-twin\voice\.venv\Scripts\python.exe twin\voice\voice_server.py   # röst, port 8792
-brain\.venv\Scripts\python.exe twin\app\server.py                # webb + Whisper + hjärna, port 8790
-# sist: ladda om Qwen så att den får plats helt i grafikminnet
-lms unload robin-hjarna; lms load qwen/qwen3.8-27b --gpu max --context-length 8192 --parallel 1 --identifier robin-hjarna -y
-```
+The full chain, from your last word to sound, is measured in the [top-level README](../../README.md#where-we-have-optimised).
 
-## Igenkänning och laptop (2026-11-30)
-- **Ansikten:** familjen i `twin/private/personer/<namn>/` (lägg till med `twin/voice/lagg_in_personer.py BILD namn ...`,
-  namn från vänster till höger). FaceNet i röstservern. Test: Robin 0,99, Tula 0,995, en annan person −0,06.
-- **Röst:** bara Robin, med Chatterbox röstavtryck (Robin 0,94–0,96, en annan man 0,80; gräns 0,82).
-- Kameran avgör vem tvillingen pratar med (barnen får barnreglerna). Är det Robin sparas varje yttrande som
-  48 kHz wav + text i `twin/voice/samtal/` för röstträning, och rösten läggs till som prov. Barnens röster sparas aldrig.
-- **Laptop:** `python twin/laptop/tvilling.py` på laptopen (bara Python, inga paket). Kräver att servern körs med
-  `TWIN_HOST=0.0.0.0` och att port 8790 är öppen för lokala nätet i Windows brandvägg på 5090-datorn.
+## Limits
 
-## Qwen 9B i stället för 27B
-9B (6 GB) frigör 11 GB grafikminne, så röst och video kan räknas parallellt. Den kräver `reasoning_effort=low`
-(med `none` anropar den inga verktyg). Svenskan är något sämre än med 27B. Mätt: första klippet 3,3–5 s,
-cirka 8 s när ett verktyg används.
+- It needs the whole stack on one RTX 5090. The models, the built engine and Robin's data are not in the repository.
+- The twin can pick up an old conversation as if it were still going on.
+- Short or unclear words, and some names, are misheard. Extra words and names for the speech to text go in
+  `brain/data/tolk_ord.txt` (gitignored).
 
-## Realtid: strömmande röst utan hack (2026-11-30)
-`/api/rt`: hjärnan strömmar, varje fras går till röstserverns `/say_stream` (PCM i bitar), varje ljudbit till
-ansiktsserverns `/stream`, och ljud + bilder går som ndjson till webbläsaren (`live.html` spelar upp mot ljudklockan
-efter 0,5 s buffert).
+## History
 
-- **Hacken** kom av att Chatterbox T3 (talpolletterna) bara gick i 51 polletter/s (realtid = 25) och tappade
-  under realtid när ansiktet räknade samtidigt. `twin/voice/fast_t3.py` kör ett helt T3-steg som en inspelad
-  CUDA-graf med statisk KV-cache: samma logits (skillnad 2e-5), **138 polletter/s**. T3 och avkodningen turas om
-  (körda samtidigt trängdes de: första biten 0,82 s mot 0,35 s).
-- Uppmätt med `twin/app/test_rt.py` (simulerar webbläsarens uppspelning): tre svar på 28–37 s tal, **0 hack**.
-  Första ljud+bild 2,3–2,7 s, uppspelningen startar 2,8–3,2 s. Med 0,3 s buffert blev det små uppehåll (0,1 s).
-- Röstklonen använder `twin/voice/ljud/referens_laptop.wav` (Robin via laptopen, 48 kHz), som lät mer som Robin
-  än Pocket-klippet (16 kHz). `TWIN_VOICE_REF` skriver över.
-
-## Snabbare start (2026-11-30)
-Från fråga till första ljud+bild: **1,0–1,1 s** (förut 2,3–3,2 s), 1,8 s när ett verktyg används.
-- **Thinking bara när något ska göras.** Qwen 9B tänkte 0,4–2 s före första ordet med `reasoning_effort=low`.
-  Med `none` kommer första ordet efter 0,1 s, men verktygen träffade bara 9/16 (mot 14/16). `wants_action()` i
-  `brain/robin_brain/twin.py` väljer `low` när repliken låter som inköp, påminnelse, minne, rörelse, röstprov eller
-  intervju (och när tvillingen tar initiativet), annars `none`. Ställs med `ROBIN_REASONING` / `ROBIN_REASONING_TALK`.
-- **Cachebar prompt.** Tid, minnen och intervjuläget låg i systemprompten, så LM Studio fick räkna om hela
-  prompten (3 700 polletter) varje gång. Nu står de i `<bakgrund>` först i det nya användarmeddelandet (Qwens mall
-  tillåter bara ett systemmeddelande, först): första ordet 0,12–0,14 s i stället för 0,4–0,5 s.
-- **Första röstbiten 20 polletter** (0,64 s ljud): räcker för webbläsarens buffert på 0,5 s, så uppspelningen
-  startar på första biten. 14 gav 0,40 s och väntan på bit två; 17 gav små uppehåll.
-- Mikrofonen skickar efter 0,7 s tystnad (förut 0,9 s).
-- `test_rt.py` skickar `"test": true`: samma historik, men inget sparas (testfrågor i historiken fick modellen att
-  upprepa gamla svar).
-
-## Lyssna som Crewlos diktering (2026-11-30)
-Förut avgjorde webbläsaren att man var klar efter 0,7–0,9 s låg ljudnivå, så en paus mitt i en mening delade den
-("Men i grund och botten är ju..." blev en egen replik). Nu, efter `crewlo-l8/platform/src/platform/speech/`:
-- Webbläsaren märker bara att någon *börjar* prata och strömmar sedan ljudet (PCM16 48 kHz, bitar om 0,2 s) till
-  `/api/listen`. Texten växer fram i rutan medan man pratar.
-- `twin/app/lyssna.py`: **Silero VAD** (från faster-whisper) mäter tystnaden efter talet, KB-Whisper tolkar löpande
-  (var 0,9 s nytt tal och när en paus börjar), och slutet avgörs av både tystnad och text: 0,6 s räcker för en färdig
-  mening, 1,6 s om den slutar mitt i ("...", "och", "att", "är ju", kommatecken). Frågetecken = färdig.
-- Crewlos lista över whisper-fraser i tystnad ("Tack för att ni tittade" ...) och `refine()` (port av `refine.ts`:
-  fyllnadsljud bort, dubbla ord, självrättningar som "40, nej förlåt, 50").
-- Uppmätt (`test_lyssna.py`, Robins sparade yttranden strömmade i realtid): klar median 0,3 s efter talet, rätt
-  text (nu även "Crewlo"); en halv mening + 1,2 s paus + fortsättning blir ett yttrande, en färdig fråga + samma paus
-  delas. I webbläsaren (testkrok `__mic.feed`) skickades repliken 0,48 s efter talets slut.
-- Röstigenkänning och sparande för röstträning görs som förut när yttrandet är klart. `&test=1` sparar inget.
-
-## Nytt gränssnitt (2026-11-30)
-Upplagt som ett videosamtal (`twin/app/app.html`), i stället för små piller i hörnen:
-- **Uppe till vänster:** namn, tillstånd (prick: grön lyssnar, röd hör dig, gul tänker, blå pratar) och att det är en
-  AI-version som körs hemma.
-- **Uppe till höger:** intervjuläget (ring som visar hur långt det kommit; klick öppnar en panel med röstprov per läge
-  och ämnen, och en knapp för att slå av/på), din egen bild med namnet tvillingen känner igen, och "dölj allt" (H).
-- **Nere:** dina ord växer fram medan du pratar ("Du"), hans undertext fras för fras, och en stor mikrofonknapp vars
-  ring följer ljudnivån. Tangentbordsknappen (eller /) öppnar skrivfältet; går mikrofonen inte att öppna visas ett
-  meddelande och skrivfältet öppnas.
-- Startskärm med "Starta samtal" (barnen ser "Hej Ellie! Prata med AI-pappa"). Fungerar i mobil-/plattstorlek.
-
-## Träningsrummet och skills (2026-11-30)
-http://127.0.0.1:8790/traning (stjärnan uppe till höger i samtalet). Bakgrund och plan: `research/traning-av-tvillingen.md`,
-design: Claude Design "Tvillingens träningsrum".
-
-- **Träna:** 16 teman (livsberättelse, barnen var för sig, föräldraskap, tröst, humor, åsikter ...) med sex övningar:
-  Intervju, Rätta mig, Mest du?, Snabbkoll, Med känsla (röstprov per humör) och Berätta fritt. Svar går med rösten
-  eller text. Rättelser blir minnen som väger tyngst; val och rättelser blir träningspar (SFT/DPO, export i
-  Likhetsprovet till `brain/data/traning/`).
-- **Minnet efter DeerMem** (`brain/robin_brain/memory.py`): kategori, säkerhet, källa och tema per minne;
-  förstärkning i stället för dubbletter; rättelser ersätter det de rättar; hybridsökning FTS5 + bge-m3.
-  **Minneskomprimering** (`komprimering.py`): när det varit tyst en minut efter ett samtal blir det minnen.
-  **Profilen** "vem jag är" (`profil.py`) skrivs om en gång per dygn och står i systemprompten.
-- **Skills** (`brain/robin_brain/skills.py`, startversioner i `brain/skills/`, tränade i `brain/data/skills/`):
-  SKILL.md med beskrivning, utlösande ord, humör och vem den gäller. Inför varje replik väljs högst en (på ord,
-  eller på betydelse med tydlig marginal). Den står i `<bakgrund>`, appen visar den som ett kort, och **humöret
-  styr rösten**: röstservern har en inställning per humör och använder Robins egen inspelning i det humöret
-  (`twin/voice/ljud/humor/<humör>.wav`, byggs av övningen Med känsla när det finns minst 6 s).
-- **Ordboken** (`ordbok.py`): ord och uttryck Robin säger oftare än svenska i allmänhet (wordfreq), från hans
-  repliker, träningssvar, inspelningar och Pocket-utskrifter (`brain/data/korpus/`). Bekräftade står i prompten,
-  strukna som "säg aldrig". Dessutom 3 riktiga yttranden av Robin som liknar läget i varje prompt (stil-RAG).
-- **Likhetsprovet** (`likhet.py`): fakta och åsikter med frågor ur minnet och en domare, stil och beteende ur
-  Rätta mig, språk ur ordboken, röst ur röstservern. Historik över tid.
-- Test utan att röra riktiga data: starta servern med `TWIN_PORT`, `ROBIN_DATA`, `TWIN_SAMTAL` och `TWIN_HUMOR_DIR`
-  mot en kopia. Uppmätt på en kopia: alla övningar, minne, ordbok, skills, profil, export och likhetsprov
-  fungerade; i realtid valdes Trösta när Tula sa att hon slagit sig, och rösten pratade lugnt.
-
-## 3D-ansiktet i stället för MuseTalk (2026-11-30)
-Robins egen 3D-modell (TalkingGaussian, `twin/gaussian/`) kör som ansiktsserver i WSL. Starta `twin\gaussian\start_3d.ps1`
-och webbservern med `TWIN_FACE_URL=http://127.0.0.1:8793`. Snabbare än MuseTalk (0,15 s per sekund tal), skarpare
-ansikte, inga hack i testet. Gesterna (verktyget rorelse) vrider 3D-huvudet. MuseTalk-servern finns kvar som reserv.
-
-### Starta webbservern mot Avatar Forcing (nuvarande uppsättning, 2026-12-03)
-Standard är nu Avatar Forcing (8794) och VoxCPM (8797); Piper laddas bara som reserv om VoxCPM inte svarar.
-```powershell
-cd twin\app; $env:TWIN_HOST='0.0.0.0'; ..\..\brain\.venv\Scripts\python.exe -u server.py
-```
+The app was first built on 30 November 2026 with LM Studio as the brain, Piper as the voice, and a 2D face drawn from one
+photo. Later faces included MuseTalk, Ditto and a 3D TalkingGaussian model, and the voice was a Chatterbox clone for a while,
+before the current Avatar Forcing face and VoxCPM2 voice. Since 6 December the voice and the face share one
+process. The old 2D face is still at `/2d`, and the earlier faces are in `twin/demo`, `twin/ditto` and `twin/gaussian`.

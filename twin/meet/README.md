@@ -1,69 +1,144 @@
-# Tvillingen i Google Meet (demo)
+# The twin in Google Meet
 
-Tvillingen går med i ett Meet-möte som gäst, "Robin (AI)", och pratar med Avatar Forcing-ansiktet och VoxCPM-rösten.
-Den hör de andra via mötets ljud och svarar som i appen (första ljud och bild efter cirka 1,3–1,8 s).
+A meeting robot that joins a Google Meet call as a guest named "Robin (AI)", with the twin's face as its camera and the
+twin's voice as its microphone.
+
+## How it fits the system
+
+The robot is a thin layer on top of [the app](../app). It opens its own Chrome, injects [sida.js](sida.js) before Meet's own
+code, and passes audio and video between the meeting and the app on 8790. The app does the listening, thinking, speaking
+and drawing, exactly as in the browser.
 
 ```
-Meet-sidan i en egen Chrome  <- sida.js (injicerad före Meets kod)
-   kamera   = canvas med ansiktet (tomgång, och talbilder från /api/rt)
-   mikrofon = tvillingens röst (WebAudio)
-   mötesljud -> motesrobot.mjs -> /api/listen (Whisper, test=1) -> /api/rt (kanal=meet) -> tillbaka in i sidan
+Meet page in its own Chrome   <- sida.js, injected before Meet's code
+   camera     = a canvas with the face (listening frames, and speech frames from /api/rt)
+   microphone = the twin's voice (Web Audio)
+   meeting audio -> motesrobot.mjs -> /api/listen (test=1) -> /api/rt (kanal=meet) -> back into the page
 ```
 
-## Köra
-1. Webbappen ska vara igång och uppvärmd (8790), med ansiktet (8794) och rösten (8797).
-2. Skapa ett möte i Google Meet (meet.google.com -> *New meeting*) och kopiera länken.
-3. Starta roboten på 5090-datorn:
+Meet plays the other participants through Web Audio, not through the WebRTC tracks, so [sida.js](sida.js) taps everything
+that is connected to the page's speakers. The voice is played 110 ms ahead of its frames, because Meet's audio path is longer
+than its video path.
+
+Only Node 24 and Chrome are needed. The robot uses no npm packages.
+
+## Running it
+
+1. Start the twin and let it warm up: `.\start_tvillingen.ps1`. The app (8790), the face (8794) and the voice (8797) must be up.
+2. Create a meeting in Google Meet and copy the link.
+3. Start the robot:
    ```powershell
-   node twin\meet\motesrobot.mjs https://meet.google.com/abc-defg-hij --vem penelope
+   node twin\meet\motesrobot.mjs https://meet.google.com/abc-defg-hij
    ```
-   `--vem` är den tvillingen pratar med (`teresa`, `penelope`, `pernilla`, ... eller `gast` för någon okänd).
-4. En egen Chrome öppnas, skriver namnet och ber om att få gå med. Klicka **Admit / Släpp in** i mötet.
-5. Prata. Avsluta med Ctrl+C eller genom att stänga Chrome-fönstret.
+4. A separate Chrome window opens, continues as a guest, types the name and asks to join. Click **Admit** in the meeting.
+5. Talk. Stop with Ctrl+C or by closing the Chrome window.
 
-Styrport (bara på datorn): `POST http://127.0.0.1:8785/fraga` med en text gör som om någon i mötet sa den, till exempel för att låta honom hälsa först:
+| Flag | Default | What it does |
+|---|---|---|
+| `--vem` | `publik` | Who the twin is talking to. The app forces `publik` for Meet unless the name is listed in `TWIN_MEET_VEM` |
+| `--namn` | `Robin (AI)` | The guest name in the meeting |
+| `--sprak` | `auto` | Language per utterance (`sv`, `en`, `de`), or locked to one of them |
+| `--server` | `http://127.0.0.1:8790` | The app |
+| `--utan-spek` | | Turns off the early start, where the brain begins during your pause |
+| `--forskjut` | `110` | Milliseconds the voice plays ahead of the frames |
+| `--textning` | | Shows captions of what the twin says in its camera |
+| `--utan-skill` | | Hides the chosen skill in the camera |
+| `--hogtalare` | | Plays the meeting through this computer's speakers (muted by default, otherwise you hear it twice) |
+| `--styr` | `8785` | The control port, see below |
+| `--port`, `--chrome` | `9333`, Chrome's default path | Chrome's debugging port and executable |
+
+### The control port
+
+The robot listens on `127.0.0.1:8785`, reachable only from this computer.
+
+| Request | What it does |
+|---|---|
+| `POST /fraga` with text | As if someone in the meeting said it, for example to make the twin greet first |
+| `GET /tur` | `{"tur": true}` while the twin has the floor |
+| `POST /forskjut` with a number | Changes the lip-sync offset during the meeting |
+| `POST /dov` with `1` or `0` | Stops or resumes replying ("dov" means deaf) |
+| `POST /kort` with JSON | Shows or hides a memory card next to the face (demos) |
+
 ```powershell
-Invoke-RestMethod -Method Post http://127.0.0.1:8785/fraga -Body 'Hälsa på alla i mötet' -ContentType 'text/plain; charset=utf-8'
+Invoke-RestMethod -Method Post http://127.0.0.1:8785/fraga -Body 'Say hello to everyone in the meeting' -ContentType 'text/plain; charset=utf-8'
 ```
 
-## Vad som gäller
-- Ingen inloggning: roboten är gäst och har en egen Chrome-profil (`brain/data/meet_chrome`, gitignorerad).
-- Kanalen är begränsad som WhatsApp: inga verktyg (hemmet, listor, påminnelser, minnen) och inget privat.
-- Mötesljudet tolkas med `test=1`, så ingens röst sparas för röstträning. Samtalet sparas som ett vanligt samtal med `--vem`.
-- Halv duplex: medan han pratar lyssnar han inte (ingen avbrytning än).
+## Rules for this channel
 
-## Demon med intervjuaren "Sam"
-1. Tvillingen i mötet: `node twin\meet\motesrobot.mjs <länk> --vem publik` (offentligt läge: inga familjenamn eller orten).
-2. Intervjuaren: `node twin\meet\intervjuare.mjs <länk>`. Den går med som "Sam", visar ett titelkort, ställer frågorna i
-   `fragor.txt` (rad: `språk|fråga`, sv/en/de) och spelar in mötets egna strömmar till `twin/private/demo/` (gitignorerad).
-3. Värden släpper in båda, med egen kamera och mikrofon avstängda.
+- **Public by default.** Everyone in a meeting is treated as a stranger (`publik`): no names of family, friends or the home
+  town, no private details, and no memories or episodes saved about the guests. The app enforces this on its side, so the
+  flag alone cannot open it. Only names listed in the environment variable `TWIN_MEET_VEM` (comma-separated) get their own
+  rules.
+- **No tools.** In the `meet` channel the twin cannot control the home, lists or reminders, or change memories.
+- **No voice is kept.** The meeting audio is transcribed with `test=1`, so nobody's voice is saved for voice training.
+- **Honest about being an AI.** The guest name says "(AI)", and asked directly, the twin says it is Robin's digital twin.
+- **No login.** The robot is a guest with its own Chrome profile in `brain/data/meet_chrome` (gitignored). Each new meeting
+  starts a fresh session in the app.
+- **It can be interrupted.** If someone talks for more than about half a second while the twin speaks, and it is more than
+  "mm" or "okay", the twin stops at once. Only what it actually said goes into the history, and what the person says
+  becomes the next question.
+- **Some things leave the house.** The conversation passes through Google's servers.
 
-Sams röst är påhittad (VoxCPM utan referens, sparad som `twin/voice/ljud/roller/sam.wav`), ingen verklig persons röst.
-Frågorna läses in i förväg (`intervjuare.mjs --bara-ljud`). Svenska och tyska blir ibland otydliga med en engelsk röst,
-så varje fråga läses in tills appens tolkning (`/api/stt`) hör den på rätt språk med minst 80 % rätt (`--forsok 6`;
-ett godkänt ljud får en `.ok`-fil bredvid sig i `%TEMP%\meet_fragor`).
+## Demo with the interviewer "Sam"
 
-I tvillingens kamera (1280x720) syns, utöver ansiktet: skillen som valts för svaret (till exempel "Senior developer",
-`brain/skills/senior_utvecklare`), whiteboarden när mattehjälpen ritar (appens egen ritkod ur `app.html`) och textning av
-det han säger. Generalrepetition utan Google: `node twin\meet\test_demo.mjs` (webm i %TEMP%).
+Sam is a second robot that joins the same meeting, asks questions from a file and records the meeting's own streams, never
+the screen.
 
-## Test utan Google
-```powershell
-node twin\meet\test_mote.mjs "Hej Robin! Vad har ni gjort i helgen?"
-```
-En lokal sida gör som Meet (getUserMedia och två WebRTC-anslutningar). "Systern" ställer frågan med VoxCPM-rösten,
-och sidan spelar in det hon skulle se och höra (webm i %TEMP%). 2026-12-03: frågan hördes rätt, svaret började efter
-1,3 s, bild och röst kom fram.
+1. The twin: `node twin\meet\motesrobot.mjs <link>`
+2. The interviewer: `node twin\meet\intervjuare.mjs <link>`. It joins as "Sam", asks the questions in
+   [fragor.txt](fragor.txt) and records to `twin/private/demo/` (gitignored).
+3. The host admits both, with their own camera and microphone off.
 
-Riktigt Meet 2026-12-03: gästanslutningen fungerar (Meet visar numera "Continue as guest" före namnfältet), värden släppte in, ansiktet syntes och Meet visade talarikonen när han svarade på en fråga via styrporten. Riktig röst: Meet 2026 spelar upp mötesljudet med Web Audio, inte via WebRTC-spåren (de mätte nivå 0 medan någon pratade). sida.js tappar därför av allt som kopplas till sidans högtalare. Med det hörde han "Hejsan." och svarade efter 1,4 s.
+Each line in a question file is `language|question`, with `sv`, `en` or `de`. Optional fields between them show a scene
+(`visa=whiteboard`), interrupt the previous answer (`avbryt=seconds`) and more; see the top of
+[intervjuare.mjs](intervjuare.mjs). Other question sets are in the `fragor_*.txt` files. Choose one with `--fragor`.
 
-Riktigt Meet 2026-12-07 (repetition efter nattens latensarbete, `fragor_snabb.txt`, sex frågor): svaret hördes hos
-intervjuaren 0,70–1,09 s efter frågans slut (median 0,93 s; det lokala testmötet 0,72 s, skillnaden är Meets ljudväg åt
-båda håll). Tvillingens sida: 0 sena bilder, längsta bildavstånd 56 ms. I inspelningen: 14 korta upprepade bilder
-(0,12–0,16 s) på 245 s, 13 av dem i skarven mellan svar och lyssnande och en mitt i ett svar. Glappen i testmötet
-(1–21 per svar) var alltså testriggens egna.
+Sam's voice is made up: VoxCPM with no reference, not any real person's voice. The questions are recorded in advance
+(`intervjuare.mjs --bara-ljud`). Each recording is checked with the app's speech to text (`/api/stt`) and recorded again until
+it is heard in the right language with at least 80% of the words right, up to `--forsok 6` tries.
 
-Meet-demon 2026-12-07 (`fragor_demo3.txt`, 16 frågor, 8 min 56 s, `twin/private/demo/meet_demo_202612070806.mp4`):
-svaret hördes 0,70–1,35 s efter frågan (median 0,89 s), 0 sena bilder från tvillingen. Första tagningen hade 6,6 s
-tystnad före sista svaret: frågan fortsatte efter en paus, och en spekulation på den andra halvan höll hjärnans lås.
-`spek_ta` avbryter nu en spekulation som räknar på en annan text; i omtagningen kom svaret direkt.
+Besides the face, the twin's camera (1280x720) can show the skill chosen for the answer (for example
+[senior_utvecklare](../../brain/skills/senior_utvecklare)), a whiteboard when the maths help draws, and captions.
+
+For recorded demos, `TWIN_DEMO_SCEN` points the brain to a scene file, and `TWIN_KVITTON=0` turns off the short recorded
+reactions at the start of answers.
+
+## Tests without Google
+
+| Command | What it does |
+|---|---|
+| `node twin\meet\test_mote.mjs "Hej Robin! Vad har ni gjort i helgen?"` | A local page acts as Meet (getUserMedia and two WebRTC connections). A guest asks the question in the VoxCPM voice, and the page records what the guest would see and hear (webm in `%TEMP%`) |
+| `node twin\meet\test_demo.mjs [--fragor twin\meet\fragor_snabb.txt]` | A full rehearsal of the Sam demo on the local page, with scenes, skill and captions |
+| `python twin\meet\mat_hack.py` | Plays the demo questions through `/api/rt` and counts freezes and gaps, as `sida.js` would see them |
+| `python twin\meet\mat_inspelning.py <video>` | Finds frozen frames in a recording |
+| `python twin\meet\mat_gpu.py` | How voice, face and brain share the graphics card, alone and together |
+
+Both robots log network statistics every 10 seconds ([natstat.js](natstat.js)): frames in and out, encoder limits, dropped
+frames and freezes.
+
+## Measurements
+
+| Date | Where | Result |
+|---|---|---|
+| 2026-12-03 | Local test meeting | The question was heard right, the answer started after 1.3 s |
+| 2026-12-03 | Real Meet | Guest join works, the meeting audio is heard, and the twin answered "Hejsan." after 1.4 s |
+| 2026-12-05 | Real Meet, lip sync | Voice 0 ms ahead: sound 100 ms after the mouth. 120 ms ahead: in sync. 200 ms: sound 85 ms early. 110 ms is kept |
+| 2026-12-07 | Real Meet, six questions | Answer heard 0.70–1.09 s after the question (median 0.93 s; the local test meeting 0.72 s). 0 late frames from the twin. 14 short repeated frames in 245 s, 13 of them between answer and listening |
+| 2026-12-07 | Real Meet, demo with 16 questions (8 min 56 s) | Answer heard 0.70–1.35 s after the question (median 0.89 s), 0 late frames |
+| 2026-12-10 | Local rehearsal, Swedish, 5 questions | Median 0.88 s with the fast-reply switches off, 0.47–0.51 s with them on |
+| 2026-12-10 | Local rehearsal, English, 6 questions | Median 0.79 s with the switches on |
+
+Times are measured at the listener's end. Delay in microphones and speakers is not included. Answers in Meet often open with a
+short recorded reaction, so they are not directly comparable with the app.
+
+A finding from the 7 December demo: the first take had 6.6 s of silence before the last answer. The question went on after a
+pause, and an early start on the second half held the brain's lock. An early start that is working on a different text is now
+cancelled when the answer is requested.
+
+## Limits
+
+- Someone in the meeting has to admit the robot each time.
+- Meet changes its page now and then. The join flow (guest choice, name field, waiting room) may break and need updating in
+  [motesrobot.mjs](motesrobot.mjs).
+- Fast drafts while you talk (`TWIN_FORE`) are used in the app but not in Meet. The early start during your pause is.
+- Delay through Meet adds to the app's own times, in both directions.
