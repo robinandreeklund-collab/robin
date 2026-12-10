@@ -122,9 +122,6 @@ Dead ends are results too. These were measured and dropped:
 - **More frequent speech-to-text passes**, and **letting the voice keep free graphics memory**. No gain.
 - **Overlapping kernel launches in the engine.** No measurable gain for this model, and a risk at every upgrade.
 
-Every run is in the reports on [fast replies](research/snabba-svar-2026-12-10.md) and
-[the voice](research/rost-tensorgrafer-2026-12-10.md) (in Swedish).
-
 ## What we optimise next
 
 **The goal is under 0.5 s for every kind of reply.** Complete questions are there in the median. The rest are not. This is where we look next,
@@ -229,7 +226,6 @@ The code comments and most other documents are in Swedish.
 | [twin/meet](twin/meet), [twin/whatsapp](twin/whatsapp) | The twin in Google Meet and on WhatsApp |
 | [twin/llf](twin/llf) | Recording station for Live Link Face |
 | [twin/eval](twin/eval) | Measurements of the voice, the movements and the whole chain |
-| [research](research) | Dated investigations and results |
 | [docs](docs) | The figures on this page, drawn by `make_diagrams.py` |
 | `twin/demo`, `twin/ditto`, `twin/gaussian`, `twin/metahuman` | Earlier attempts at the face |
 

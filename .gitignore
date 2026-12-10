@@ -4,4 +4,5 @@ twin/voice/prov_modeller/
 __pycache__/
 # Robins egna anteckningar, bara lokalt
 /HANDOVER.md
+/research/
 .venv/
