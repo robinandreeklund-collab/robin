@@ -107,10 +107,24 @@ together.
 | **Turn taking** | Complete questions end after 96 ms of silence. Greetings still get 600 ms, because more often follows. | Knows you have finished after 0.27 s instead of 0.59 |
 | **Ears** | Our own streaming engine checks the previous text in one step and writes only what is new. | Text while you speak, which makes drafts possible |
 | **Brain: head start** | Reads the background in advance, drafts the answer and drops it within 5 ms if your words change. | Starts 0.09 s *before* your last word instead of 0.59 s after |
-| **Brain: engine** | Our own decoder for short steps, reused calculations and 5-bit weights in [TensorFold](brain/tensorfold). | The decoder alone: 195 → 236 tokens/s. 3 GB less memory than 8-bit |
+| **Brain: engine** | Our own decoder for short steps, reused calculations and 5-bit weights in [TensorFold](brain/tensorfold). | [16–27% faster than stock TensorFold](#against-stock-tensorfold). 3 GB less memory than 8-bit |
 | **Voice** | The voice prompt is saved instead of recalculated, and each piece of sound runs as ready-made CUDA graphs. | First sound 93 → 38 ms with everything running |
 | **Face** | CUDA graphs, a TensorRT image decoder, and a first block that needs only 0.44 s of sound. | Image decoder 24 → 8.8 ms |
 | **Playback** | Speech starts in the frame already on screen, instead of after the queued listening frames. | Within two frames of the picture on screen, and no queue to wait for |
+
+### Against stock TensorFold
+
+The brain runs in TensorFold 1.4.2 with our changes. This is the same version with and without them, on the same model and the
+same RTX 5090. Generation is 16–27% faster, and all 360 answers we compared were identical, word for word.
+
+<img alt="Bar chart, TensorFold 1.4.2 with stock kernels against the same version with our changes. Tokens per second: 131 to 167 on long prompts without drafting, 185 to 216 with drafting, 215 to 250 on short prompts with drafting. Time to first token on long prompts: 186 to 172 ms without drafting, 249 to 179 ms with drafting." src="docs/tensorfold-comparison.png" width="800">
+
+- **Most of the speed comes from our decoder for 1–8 rows**, about 12%. Reusing rotated input adds about 4%.
+- **The faster first token comes from the server, not the kernels.** It stays when all three kernel changes are switched off.
+- **Splitting the work for the card's 170 units gave nothing measurable** in this test.
+
+Stock 1.4.2 cannot load this model, so we added loading support to it and left its kernels and server untouched. The brain had
+the card to itself during the test, with the voice and face idle. Our changes are in [brain/tensorfold](brain/tensorfold).
 
 ### What did not work
 

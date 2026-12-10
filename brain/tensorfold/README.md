@@ -14,13 +14,29 @@ Bygget: Zig 0.17.0, CUDA 13.5 och MSVC 2022 Build Tools,
 | Ändring | Varför |
 |---|---|
 | FITQ för täta Qwen 3.5 (9B), MTP och ordtabellen i vanligt RAM | 9B-hjärnan i 5,0 bpw, 3 GB mindre grafikminne än Q8_0 |
-| Egen FITQ-avkodare för 1–8 rader | cirka 20 % högre ordtakt (195 -> 236 token/s) |
+| Egen FITQ-avkodare för 1–8 rader | cirka 12 % högre ordtakt (194 -> 216 token/s) |
 | Den roterade indatan återanvänds mellan lager som delar den | cirka 4 % högre ordtakt |
 | Bilder på CUDA | hjärnan ser kamerabilden |
 | `TF_CUT_TEXT`, `TF_CUT_REPLY`, `TF_CUT_MIN` | promptcachen sparas där tvillingens prompt faktiskt delar sig |
 | `/v1/hold` | hjärnan vilar medan rösten räknar fram sitt första ljud |
 | Bruten anslutning märks efter 5 ms i stället för 50 | ett svar som kastas släpper grafikkortet direkt |
 | `tensorfold.dll` | hjärnan kan köras i röstens process (`-Hjarna fitqdll`) |
+
+## Våra ändringar mot orörda 1.4.2 (2026-12-10, RTX 5090)
+
+Samma FITQ-modell i båda. Orörda 1.4.2 kan inte läsa in den, så den versionen fick bara stödet för inläsning: kärnorna och
+servern är TensorFolds egna. Median av sex växlande omgångar, och alla 360 jämförda svar var identiska med temperatur 0.
+
+| | Orörda 1.4.2 | Med våra ändringar |
+|---|---:|---:|
+| Ordtakt utan MTP, tvillingens frågor | 131 token/s | 167 token/s |
+| Ordtakt med MTP, tvillingens frågor | 185 token/s | 216 token/s |
+| Ordtakt med MTP, korta frågor | 215 token/s | 250 token/s |
+| Första ordet med MTP, tvillingens frågor | 249 ms | 179 ms |
+
+En ändring avstängd i taget (fyra omgångar, med MTP): avkodaren ger cirka 12 %, återanvänd rotation cirka 4 % och uppdelningen för
+170 enheter inget mätbart. Med alla tre avstängda är första ordet fortfarande 177 ms, så den vinsten kommer från servern.
+Växlarna är `TF_FITQ_WN=0`, `TF_Q35_FITQ_ROT_REUSE=0` och `TF_FITQ_SPLIT_OLD=1`.
 
 ## 1.4.2 mot 1.3.10 (2026-12-10, RTX 5090)
 
