@@ -39,6 +39,8 @@ def main():
         for _ in vs.tala("Hej, nu är jag igång och redo att prata.", h):
             pass
     start = time.time() - t
+    torch.cuda.empty_cache()
+    vila = torch.cuda.memory_reserved() / 2**30  # det som tas från hjärnan när rösten vilar
     torch.cuda.reset_peak_memory_stats()
     ra, forsta, rtf, bitar = [], [], [], []
     for varv in range(5):
@@ -46,7 +48,7 @@ def main():
             torch.manual_seed(100 * varv + i)
             torch.cuda.synchronize()
             # råa strömmen: första ljudbiten ur modellen, före tystnadsklippningen (som beror på vad rösten säger)
-            kw = dict(prompt_wav_path=str(vs.REF), prompt_text=vs.REF_TEXT, reference_wav_path=vs.ref_for(h))
+            kw = dict(prompt_wav_path=vs.prompt_ref(), prompt_text=vs.REF_TEXT, reference_wav_path=vs.ref_for(h))
             t0 = time.perf_counter()
             g = vs._strom(text, kw)
             with torch.no_grad():
@@ -70,7 +72,7 @@ def main():
         return {"median": round(float(np.median(x)) * 1000, 1), "p95": round(float(np.percentile(x, 95)) * 1000, 1)}
     r = {"snabb": os.environ.get("VOX_SNABB", "0"), "uppstart_s": round(start), "modellens_forsta_bit_ms": ms(ra),
          "per_ljudbit_ms": ms(bitar), "forsta_ljud_ms": ms(forsta), "rtf_median": round(float(np.median(rtf)), 3),
-         "minne_som_mest_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+         "minne_i_vila_gb": round(vila, 2), "minne_som_mest_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
          "minne_reserverat_gb": round(torch.cuda.memory_reserved() / 2**30, 2)}
     print(json.dumps(r, ensure_ascii=False, indent=1))
     (ut / "matning.json").write_text(json.dumps(r, indent=1), encoding="utf-8")

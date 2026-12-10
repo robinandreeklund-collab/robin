@@ -33,6 +33,26 @@ HERE = Path(__file__).resolve().parent
 LJUD = Path(__import__("os").environ.get("VOX_LJUD", str(HERE / "ljud")))
 REF = LJUD / "referens_video.wav"
 REF_TEXT = (LJUD / "referens_video.txt").read_text(encoding="utf-8").strip()
+# VOX_PAUS_MS: så lång paus efter sista ordet i prompten (klippets egen är 270 ms), fylld med klippets egen rumston.
+# 900: första ordet fel i 27 av 384 fraser mot 49, och talet börjar i bit 1,2 mot 2,4 (2026-12-10). 0 = klippet som det är.
+PAUS_MS = int(__import__("os").environ.get("VOX_PAUS_MS", "900"))
+NY_START = __import__("os").environ.get("VOX_NY_START", "1") == "1"  # klippningen före talet, se _talstart; 0 = som förut
+
+
+def prompt_ref() -> str:
+    """Promptens ljud, med längre slutpaus om VOX_PAUS_MS är satt (sparas bredvid klippet, i den gitignorerade mappen)."""
+    if not PAUS_MS:
+        return str(REF)
+    ut = LJUD / f"{REF.stem}_paus{PAUS_MS}.wav"
+    if not ut.exists() or ut.stat().st_mtime < REF.stat().st_mtime:
+        w, sr = sf.read(REF, dtype="float32")
+        h = sr // 100
+        slut = (np.flatnonzero(np.sqrt((w[:len(w) // h * h].reshape(-1, h) ** 2).mean(1)) > 0.02)[-1] + 1) * h
+        ton = w[slut + 5 * h:]
+        n = PAUS_MS * sr // 1000
+        ton = np.concatenate([ton, ton[::-1]] * (n // (2 * len(ton)) + 1))
+        sf.write(ut, np.concatenate([w[:slut + 5 * h], ton])[:slut + n], sr)
+    return str(ut)
 HUMOR_DIR = LJUD / "humor"
 SR_UT = 24000
 LOCK = threading.Lock()
@@ -56,7 +76,7 @@ def kort_cache(m):
     kopierar hela cachen per lager. Ett långt yttrande med referensen använder ~450 positioner. 2048 gav RTF 0,138 mot
     0,226 (39 % snabbare, research/stacken-under-huven-2026-12-06.md steg 2)."""
     tm = m.tts_model
-    dt = tm.base_lm.kv_cache.kv_cache.dtype
+    dt = tm.lm_to_dit_proj.weight.dtype
     tm.base_lm.setup_cache(1, KV_LANGD, tm.device, dt)
     tm.residual_lm.setup_cache(1, KV_LANGD, tm.device, dt)
 
@@ -65,6 +85,9 @@ def kort_cache(m):
 # Den slås ihop med basvikterna (W += B·A·alpha/r) i stället för att köras som extra lager: ingen extra räkning per
 # steg, och det fungerar efter torch.compile eftersom vikterna ändras på plats. VOX_LORA=av stänger av den.
 LORA_DIR = Path(__import__("os").environ.get("VOX_LORA", str(HERE.parent / "private" / "voice_lora" / "lora")))
+# Hur mycket av röst-LoRA:n som bakas in. 0.5: ordfel 2,95 % mot 3,67 med 1, första ordet fel i 46 av 800 klipp mot 61,
+# röstlikhet 0,911 mot 0,915 (twin/eval/prov_uttal.py 2026-12-10)
+LORA_STYRKA = float(__import__("os").environ.get("VOX_LORA_STYRKA", "0.5"))
 _LORA: list = []  # (vikt, basvikt på CPU, sammanslagen vikt på CPU)
 LORA_PA = False
 
@@ -77,7 +100,7 @@ def las_lora(m) -> bool:
     import json
     from safetensors.torch import load_file
     c = json.loads((LORA_DIR / "lora_config.json").read_text(encoding="utf-8"))
-    skala = c["alpha"] / c["r"]
+    skala = c["alpha"] / c["r"] * LORA_STYRKA
     sd = load_file(str(fil))
     vikter = {n.replace("_orig_mod.", ""): p for n, p in m.tts_model.named_parameters()}
     with torch.no_grad():
@@ -99,6 +122,8 @@ def satt_lora(pa: bool):
     global LORA_PA
     if not _LORA or pa == LORA_PA:
         return
+    if not _LORA[0][0].numel():  # vikten är ersatt av en i 8 bitar med LoRA:n inbakad
+        raise RuntimeError("röst-LoRA:n kan bara växlas med VOX_INT8=0")
     with torch.no_grad():
         for w, orig, ny in _LORA:
             w.data.copy_(ny if pa else orig, non_blocking=True)
@@ -142,9 +167,10 @@ def _strom(text: str, kw: dict, steg: int | None = None, cfg: float | None = Non
     try:
         nyckel = tuple(sorted(kw.items()))
         if kw and nyckel not in _PROMPT:
-            _PROMPT[nyckel] = M.tts_model.build_prompt_cache(prompt_text=kw.get("prompt_text"),
-                                                             prompt_wav_path=kw.get("prompt_wav_path"),
-                                                             reference_wav_path=kw.get("reference_wav_path"))
+            with _kodare():
+                _PROMPT[nyckel] = M.tts_model.build_prompt_cache(prompt_text=kw.get("prompt_text"),
+                                                                 prompt_wav_path=kw.get("prompt_wav_path"),
+                                                                 reference_wav_path=kw.get("reference_wav_path"))
         if SNABB is not None:
             for w in SNABB.tala(text, nyckel, _PROMPT.get(nyckel) if kw else None, steg or STEG, cfg or CFG):
                 skickat = True
@@ -157,6 +183,11 @@ def _strom(text: str, kw: dict, steg: int | None = None, cfg: float | None = Non
         if skickat:  # mitt i frasen: hellre ett avbrott än att den läses om från början
             raise
         print("röst: promptcachen gick inte, kör utan:", e, flush=True)
+        if SNABB is not None:
+            import vox_snabb
+            vox_snabb.aterstall(M.tts_model)
+            if M.tts_model.base_lm.kv_cache is None:
+                kort_cache(M)
         for c in M.generate_streaming(text=text, cfg_value=cfg or CFG, inference_timesteps=steg or STEG, **kw):
             yield _till_24k(c)
         return
@@ -165,6 +196,14 @@ def _strom(text: str, kw: dict, steg: int | None = None, cfg: float | None = Non
             yield _till_24k(wav.squeeze(0).cpu().numpy())
     finally:
         gen.close()
+
+
+def _kodare():
+    if SNABB is None:
+        import contextlib
+        return contextlib.nullcontext()
+    import vox_snabb
+    return vox_snabb.kodaren_pa_kortet(M.tts_model)
 
 
 def _till_24k(c):
@@ -179,18 +218,24 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | Non
     if text.endswith((",", ";")):
         text = text[:-1] + "."
     if roll == "robin":
-        kw = dict(prompt_wav_path=str(REF), prompt_text=REF_TEXT, reference_wav_path=ref_for(humor))
+        kw = dict(prompt_wav_path=prompt_ref(), prompt_text=REF_TEXT, reference_wav_path=ref_for(humor))
     else:
         rf = LJUD / "roller" / f"{roll}.wav"
         kw = dict(reference_wav_path=str(rf)) if rf.exists() else {}
     with LOCK, torch.no_grad():
-        borjat, vant = False, np.zeros(0, np.float32)
+        borjat, vant, fore = False, np.zeros(0, np.float32), np.zeros(0, np.float32)
         for w in _strom(text, kw, steg, cfg):
-            if not borjat:  # tyst eller brusigt ljud före talet hoppas över (60 ms kvar)
-                t = _tal_index(w)
-                if not len(t):
+            if not borjat:  # tyst eller brusigt ljud före talet hoppas över
+                if NY_START:
+                    w = np.concatenate([fore, w])
+                    start = _talstart(w)
+                else:
+                    t = _tal_index(w)
+                    start = max(0, t[0] - int(0.06 * SR_UT)) if len(t) else None
+                if start is None:
+                    fore = w[-int(START_MAX * SR_UT):]
                     continue
-                w = w[max(0, t[0] - int(0.06 * SR_UT)):]
+                w = w[start:]
                 borjat = True
             # Tystnad efter talet hålls tillbaka (högst SLUT_VANT s, så att uppspelningen aldrig svälter) tills nytt
             # tal kommer; tar frasen slut skickas bara SLUT_KVAR s av den. Fraserna genereras var för sig, och utan
@@ -220,6 +265,10 @@ def tala(text: str, humor: str = "neutral", roll: str = "robin", steg: int | Non
             torch.cuda.empty_cache()  # kortet delas med hjärnan, ansiktet och hörseln
 
 
+# Början: 60 ms före talet, eller 20 ms före en svag ordbörjan (högst START_MAX s före talet), även när den ligger i en
+# tidigare ljudbit. Förut söktes bara den bit där talet blev starkt: ungefär vart tredje klipp miste en del av sina
+# 60 ms, och ett svagt "Okej" försvann helt (2026-12-10).
+START_KVAR, START_SVAG, START_MAX = 0.06, 0.004, 0.2
 SLUT_VANT, SLUT_KVAR = 0.4, 0.12
 SLUT_SVAG, SLUT_TONA, SLUT_MAX = 0.004, 0.05, 0.3  # avklingningens nivågräns (RMS) och uttoningen i frasens slut (s)
 
@@ -233,6 +282,20 @@ def _tal_index(w: np.ndarray, troskel: float = 0.02) -> np.ndarray:
         return np.zeros(0, int)
     r = np.sqrt((w[: n * h].reshape(n, h) ** 2).mean(1))
     return (np.flatnonzero(r > troskel) + 1) * h
+
+
+def _talstart(w: np.ndarray) -> int | None:
+    """Sampelpositionen där ljudet ska börja, eller None om w inte har något tal än."""
+    t = _tal_index(w)
+    if not len(t):
+        return None
+    h = SR_UT // 100
+    stark = borjan = int(t[0]) - h
+    for s in reversed(_tal_index(w[:stark], START_SVAG) - h):  # bakåt genom svagt ljud, uppehåll på högst 30 ms
+        if borjan - s > 4 * h:
+            break
+        borjan = int(s)
+    return max(0, min(stark - int(START_KVAR * SR_UT), borjan - 2 * h), stark - int(START_MAX * SR_UT))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -261,8 +324,11 @@ class Handler(BaseHTTPRequestHandler):
         steg = int(parse_qs(u.query)["steg"][0]) if "steg" in parse_qs(u.query) else None  # prov: mat_rost.py
         cfg = float(parse_qs(u.query)["cfg"][0]) if "cfg" in parse_qs(u.query) else None
         if "lora" in parse_qs(u.query):  # jämförelse bas/LoRA (mat_rost.py --lora); väntar på pågående tal
-            with LOCK:
-                satt_lora(parse_qs(u.query)["lora"][0] == "1")
+            try:
+                with LOCK:
+                    satt_lora(parse_qs(u.query)["lora"][0] == "1")
+            except RuntimeError as e:
+                return self.send_error(409, explain=str(e))
         if u.path == "/reload_humor":  # klippen läses vid varje anrop, inget att ladda om
             return self._json(b'{"ok": true}')
         if u.path not in ("/say_stream", "/say"):

@@ -1942,12 +1942,12 @@ class Handler(BaseHTTPRequestHandler):
             with RT_AKTIVA_LAS:
                 RT_PAGAR.setdefault(kanal, []).append(nerkopplad)
 
-        def emit(obj):
+        def emit(obj, rad: str | None = None):  # rad: obj som redan är JSON (ett bildpaket är 1,7 MB, packas en gång)
             if nerkopplad["v"]:
                 raise ConnectionResetError("mottagaren har kopplat ner")
             with lock_out:
                 try:
-                    self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                    self.wfile.write(((rad or json.dumps(obj, ensure_ascii=False)) + "\n").encode("utf-8"))
                     self.wfile.flush()
                 except OSError:
                     nerkopplad["v"] = True
@@ -2272,7 +2272,7 @@ class Handler(BaseHTTPRequestHandler):
                 rad = json.dumps(pkt, ensure_ascii=False)
                 t_ut = time.perf_counter() - t0
                 try:
-                    emit(pkt)
+                    emit(pkt, rad)
                 except OSError:  # avbruten eller nerkopplad: inget mer att skicka (förut en traceback per avbrott)
                     return
                 spelat["t0"] = spelat["t0"] or time.perf_counter()

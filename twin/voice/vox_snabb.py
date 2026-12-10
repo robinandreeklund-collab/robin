@@ -32,6 +32,89 @@ KOMPILERA = os.environ.get("VOX_SNABB_KOMPILERA", "1") == "1"  # torch.compile i
 # första LUFT_EFTER bitarna (ansiktet börjar på 0,44 s ljud) töms därför kön och rösten väntar LUFT_MS per ljudbit.
 LUFT_MS = float(os.environ.get("VOX_LUFT_MS", "1"))
 LUFT_EFTER = 3
+KOMPILERA_PROMPT = os.environ.get("VOX_PROMPT_KOMPILERA", "1") == "1"
+INT8 = os.environ.get("VOX_INT8", "1") == "1"  # språkmodellernas vikter i 8 bitar (röst-LoRA:n måste vara inbakad först)
+LATT = os.environ.get("VOX_LATT", "1") == "1"  # det som sällan används ligger i vanligt minne
+
+
+# ---------------------------------------------------------------- grafikminnet
+
+class _OrdCpu(nn.Module):
+    """Ordtabellen (287 MB) i vanligt minne: en fras slår upp några tiotal rader."""
+
+    def __init__(self, emb):
+        super().__init__()
+        self.dev = emb.weight.device
+        self.emb = emb.to("cpu")
+
+    def forward(self, ids):
+        return self.emb(ids.to("cpu", torch.long)).to(self.dev)
+
+
+def _flytta(mod, dev):
+    mod.to(dev)
+    for m in mod.modules():  # viktnormernas uträknade vikter är inte parametrar och följer inte med
+        if hasattr(m, "weight_g"):
+            m.weight = m.weight.detach().to(dev)
+
+
+def latta(tm):
+    """Flyttar det som den snabba vägen inte räknar med från kortet: ordtabellen, ljudkodaren, originalets avkodare och
+    KV-cacher, och kortar tabellerna för positionerna (32768 rader, vi använder högst KV)."""
+    tm.base_lm.embed_tokens = _OrdCpu(tm.base_lm.embed_tokens)
+    for lm in (tm.base_lm, tm.feat_encoder.encoder, tm.feat_decoder.estimator.decoder):
+        r = lm.rope_emb
+        if r is not None:
+            r.cos_cached, r.sin_cached = r.cos_cached[:2048].clone(), r.sin_cached[:2048].clone()
+    tm.base_lm.kv_cache = tm.residual_lm.kv_cache = None
+    _flytta(tm.audio_vae, "cpu")
+    tm._latt = True
+
+
+class _Int8(nn.Module):
+    """Linjärt lager med vikten i int8 och en skala per rad; räknas i modellens vanliga precision."""
+
+    def __init__(self, lin):
+        super().__init__()
+        w = lin.weight.data.float()
+        skala = (w.abs().amax(1, keepdim=True) / 127).clamp_min(1e-12)
+        self.register_buffer("w8", (w / skala).round().clamp(-127, 127).to(torch.int8))
+        self.register_buffer("skala", skala)
+        self.bias = lin.bias
+        lin.weight.data = torch.empty(0, device=w.device, dtype=lin.weight.dtype)  # även LoRA-listan håller i vikten
+
+    def forward(self, x):
+        return F.linear(x, (self.w8 * self.skala).to(x.dtype), self.bias)
+
+
+def till_int8(mod):
+    for namn, b in list(mod.named_children()):
+        if isinstance(b, nn.Linear) or hasattr(b, "lora_A"):
+            setattr(mod, namn, _Int8(b))
+        else:
+            till_int8(b)
+
+
+class kodaren_pa_kortet:
+    """with kodaren_pa_kortet(tm): ljudkodaren ligger på kortet medan ett röstklipp kodas."""
+
+    def __init__(self, tm):
+        self.tm = tm if getattr(tm, "_latt", False) else None
+
+    def __enter__(self):
+        if self.tm is not None:
+            _flytta(self.tm.audio_vae.encoder, self.tm.device)
+
+    def __exit__(self, *a):
+        if self.tm is not None:
+            _flytta(self.tm.audio_vae.encoder, "cpu")
+            torch.cuda.empty_cache()
+
+
+def aterstall(tm):
+    """Innan paketets egen slinga används som reserv: avkodaren och kodaren tillbaka på kortet."""
+    if getattr(tm, "_latt", False):
+        _flytta(tm.audio_vae, tm.device)
 
 
 # ---------------------------------------------------------------- avkodaren
@@ -218,6 +301,11 @@ class Snabb:
         with torch.no_grad():
             self.bas, self.res = _Lm(tm.base_lm, self.dtype, self.dev), _Lm(tm.residual_lm, self.dtype, self.dev)
             self.avk = Avkodare(tm.audio_vae).eval()
+            if INT8:
+                till_int8(tm.base_lm.layers)
+                till_int8(tm.residual_lm.layers)
+            if LATT and self.cuda:
+                latta(tm)
 
             def noll(*s, dtype=self.dtype):
                 return torch.zeros(*s, dtype=dtype, device=self.dev)
@@ -314,8 +402,7 @@ class Snabb:
         for h in HINKAR:
             if h not in self.g_prompt:
                 self.pos.zero_()
-                # Promptens graf kompileras inte: en kompilering per längd tar lång tid, och det mesta av vinsten är grafen
-                self.g_prompt[h] = _Graf(self._prompt(h), self.pool, False)
+                self.g_prompt[h] = _Graf(self._prompt(h), self.pool, self.kompilera and KOMPILERA_PROMPT)
         self.pos.zero_()
         self.g_ljud[steg] = _Graf(self._ljud(steg), self.pool, self.kompilera)
         if self.g_nasta is None:

@@ -10,6 +10,7 @@ from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["VOX_INT8"] = "0"  # testet jämför med paketets egen väg, i samma precision
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from scipy.signal import resample_poly  # noqa: E402

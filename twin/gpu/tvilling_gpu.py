@@ -11,6 +11,7 @@ Prioritet: lägre tal = högre prioritet (CUDA: 0 är normal, -1 eller -2 högst
 är röstens paket plus opencv-python-headless och timm (twin/gpu/krav_vox.txt).
 """
 import argparse
+import faulthandler
 import os
 import sys
 import threading
@@ -22,8 +23,31 @@ sys.path.insert(0, str(ROT / "voice"))
 sys.path.insert(0, str(ROT / "avatarforcing"))
 
 
+def vakta(af, grans_s: float = 30.0):
+    """Står ett jobb i ansiktets kö still skrivs alla trådars läge till felloggen, högst en gång per 10 minuter. Processen
+    låste sig två gånger 2026-12-10 (vid uppstart och efter 14 repliker) utan något fel i loggen."""
+    orig, senast = af.gpu_run, [-1e9]
+
+    def las():
+        if time.time() - senast[0] > 600:
+            senast[0] = time.time()
+            print(f"LÅST: ett ansiktsjobb har väntat i {grans_s:.0f} s, trådarnas läge:", file=sys.stderr, flush=True)
+            faulthandler.dump_traceback(all_threads=True)
+
+    def gpu_run(fn):
+        t = threading.Timer(grans_s, las)
+        t.daemon = True
+        t.start()
+        try:
+            return orig(fn)
+        finally:
+            t.cancel()
+    af.gpu_run = gpu_run
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
+    faulthandler.dump_traceback_later(180, repeat=True)  # uppstarten tar cirka 70 s; tills ansiktet är redo
     ap = argparse.ArgumentParser()
     ap.add_argument("--prio-rost", type=int, default=int(os.environ.get("GPU_PRIO_ROST", "-1")))
     ap.add_argument("--prio-ansikte", type=int, default=int(os.environ.get("GPU_PRIO_ANSIKTE", "-1")))
@@ -110,6 +134,8 @@ def main():
     # 2,7 s till första ljud i stället för 0,13 s. Ansiktets grafer är redan inspelade med sina algoritmer.
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = False
+    faulthandler.cancel_dump_traceback_later()
+    vakta(af)
     print(f"ansiktet redo, grafikminne {torch.cuda.max_memory_allocated() / 2**30:.1f} GB som mest, "
           f"{torch.cuda.memory_reserved() / 2**30:.1f} GB reserverat", flush=True)
     # F21: uppstarten (uppvärmning, grafinspelning, TensorRT) toppar på ~8,2 GB, men i samtal används ~6,8. Utan det här
