@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 600" width="1040" height="600" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title id="t">How the twin works</title><desc id="d">Your voice goes to speech-to-text and turn detection, then to the brain, the voice and the face, and back to you as video and sound. While you are still speaking, the brain and the voice already prepare an answer.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8a8a8a"/></marker></defs>
+<rect width="1040" height="600" rx="12" fill="#191919"/>
+<rect x="20.0" y="24.0" width="150.0" height="552.0" rx="10" fill="#242424" stroke="#8a8a8a" stroke-width="1.5"/>
+<text x="95.0" y="62.0" font-size="22" font-weight="700" text-anchor="middle" fill="#efefef">You</text>
+<text x="95.0" y="88.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">in the browser</text>
+<text x="95.0" y="108.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">or Google Meet</text>
+<text x="95.0" y="296.0" font-size="15" font-weight="400" text-anchor="middle" fill="#efefef">microphone</text>
+<text x="95.0" y="318.0" font-size="15" font-weight="400" text-anchor="middle" fill="#efefef">and camera</text>
+<text x="95.0" y="528.0" font-size="15" font-weight="400" text-anchor="middle" fill="#efefef">screen and</text>
+<text x="95.0" y="550.0" font-size="15" font-weight="400" text-anchor="middle" fill="#efefef">speakers</text>
+<rect x="265.0" y="24.0" width="215.0" height="140.0" rx="10" fill="#338ced" stroke="none" fill-opacity="0.16"/>
+<rect x="265.0" y="24.0" width="215.0" height="140.0" rx="10" fill="none" stroke="#338ced" stroke-width="2"/>
+<circle cx="290" cy="51" r="13" fill="none" stroke="#338ced" stroke-width="2"/>
+<text x="290.0" y="56.5" font-size="15" font-weight="700" text-anchor="middle" fill="#efefef">1</text>
+<text x="312.0" y="58.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">Hear</text>
+<text x="279.0" y="88.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Speech to text, live</text>
+<text x="279.0" y="109.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">KB-Whisper for Swedish,</text>
+<text x="279.0" y="130.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Whisper turbo for others</text>
+<rect x="555.0" y="24.0" width="175.0" height="140.0" rx="10" fill="#338ced" stroke="none" fill-opacity="0.16"/>
+<rect x="555.0" y="24.0" width="175.0" height="140.0" rx="10" fill="none" stroke="#338ced" stroke-width="2"/>
+<circle cx="580" cy="51" r="13" fill="none" stroke="#338ced" stroke-width="2"/>
+<text x="580.0" y="56.5" font-size="15" font-weight="700" text-anchor="middle" fill="#efefef">2</text>
+<text x="602.0" y="58.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">Wait for you</text>
+<text x="569.0" y="88.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Are you finished?</text>
+<text x="569.0" y="109.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Silence, intonation</text>
+<text x="569.0" y="130.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">and wording</text>
+<rect x="805.0" y="24.0" width="215.0" height="552.0" rx="10" fill="#e76624" stroke="none" fill-opacity="0.16"/>
+<rect x="805.0" y="24.0" width="215.0" height="552.0" rx="10" fill="none" stroke="#e76624" stroke-width="2"/>
+<circle cx="830" cy="51" r="13" fill="none" stroke="#e76624" stroke-width="2"/>
+<text x="830.0" y="56.5" font-size="15" font-weight="700" text-anchor="middle" fill="#efefef">3</text>
+<text x="852.0" y="58.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">Think</text>
+<text x="819.0" y="88.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Qwen 3.5 9B</text>
+<text x="819.0" y="109.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">writes the answer</text>
+<rect x="819.0" y="126.0" width="187.0" height="92.0" rx="8" fill="#191919" stroke="#e76624" />
+<text x="831.0" y="152.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Memory</text>
+<text x="831.0" y="176.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">What the twin knows,</text>
+<text x="831.0" y="197.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">filtered by who asks</text>
+<rect x="819.0" y="230.0" width="187.0" height="92.0" rx="8" fill="#191919" stroke="#e76624" />
+<text x="831.0" y="256.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Eyes</text>
+<text x="831.0" y="280.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Who is there and what</text>
+<text x="831.0" y="301.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">the camera shows</text>
+<rect x="819.0" y="334.0" width="187.0" height="92.0" rx="8" fill="#191919" stroke="#e76624" />
+<text x="831.0" y="360.0" font-size="16" font-weight="700" text-anchor="start" fill="#efefef">Tools</text>
+<text x="831.0" y="384.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Home, lists, reminders.</text>
+<text x="831.0" y="405.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Only after your turn</text>
+<rect x="555.0" y="436.0" width="175.0" height="140.0" rx="10" fill="#00a888" stroke="none" fill-opacity="0.16"/>
+<rect x="555.0" y="436.0" width="175.0" height="140.0" rx="10" fill="none" stroke="#00a888" stroke-width="2"/>
+<circle cx="580" cy="463" r="13" fill="none" stroke="#00a888" stroke-width="2"/>
+<text x="580.0" y="468.5" font-size="15" font-weight="700" text-anchor="middle" fill="#efefef">4</text>
+<text x="602.0" y="470.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">Speak</text>
+<text x="569.0" y="500.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Robin's own voice</text>
+<text x="569.0" y="521.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">VoxCPM2, streamed</text>
+<text x="569.0" y="542.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">phrase by phrase</text>
+<rect x="265.0" y="436.0" width="215.0" height="140.0" rx="10" fill="#9887ef" stroke="none" fill-opacity="0.16"/>
+<rect x="265.0" y="436.0" width="215.0" height="140.0" rx="10" fill="none" stroke="#9887ef" stroke-width="2"/>
+<circle cx="290" cy="463" r="13" fill="none" stroke="#9887ef" stroke-width="2"/>
+<text x="290.0" y="468.5" font-size="15" font-weight="700" text-anchor="middle" fill="#efefef">5</text>
+<text x="312.0" y="470.0" font-size="20" font-weight="700" text-anchor="start" fill="#efefef">Show</text>
+<text x="279.0" y="500.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">Moving, lip-synced face</text>
+<text x="279.0" y="521.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Avatar Forcing,</text>
+<text x="279.0" y="542.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">25 frames per second</text>
+<rect x="265.0" y="216.0" width="465.0" height="168.0" rx="10" fill="#242424" stroke="#8a8a8a" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="283.0" y="246.0" font-size="18" font-weight="700" text-anchor="start" fill="#efefef">Head start, while you are still speaking</text>
+<text x="283.0" y="276.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">The brain reads up on the topic and drafts an answer.</text>
+<text x="283.0" y="300.0" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">The voice prepares the first phrase.</text>
+<text x="283.0" y="324.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">If your words change, the draft is thrown away.</text>
+<text x="283.0" y="348.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">Nothing is saved or done until your turn is over.</text>
+<path d="M170 94H263" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<text x="217.0" y="84.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">voice</text>
+<path d="M480 94H553" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<text x="517.0" y="84.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">text</text>
+<path d="M730 94H803" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<text x="767.0" y="84.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">go</text>
+<path d="M372 164V214" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#a)"/>
+<text x="384.0" y="195.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">words so far</text>
+<path d="M730 300H803" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#a)"/>
+<text x="767.0" y="290.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">draft</text>
+<path d="M642 384V434" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#a)"/>
+<text x="654.0" y="415.0" font-size="15" font-weight="400" text-anchor="start" fill="#b0b0b0">first phrase</text>
+<path d="M805 506H732" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<text x="769.0" y="496.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">phrases</text>
+<path d="M555 506H482" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<text x="519.0" y="496.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">sound</text>
+<path d="M170 462H263" fill="none" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#a)"/>
+<text x="217.0" y="431.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">nods while</text>
+<text x="217.0" y="450.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">you talk</text>
+<path d="M265 540H172" fill="none" stroke="#8a8a8a" stroke-width="2" marker-end="url(#a)"/>
+<text x="219.0" y="530.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">video +</text>
+<text x="219.0" y="562.0" font-size="15" font-weight="400" text-anchor="middle" fill="#b0b0b0">sound</text>
+</svg>
