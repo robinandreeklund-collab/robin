@@ -7,7 +7,8 @@
 #                                    KL 0,0035 mot bf16) i stället för samma modell i Q8_0 i llama.cpp.
 #                                    Standard: $env:TWIN_HJARNA, annars fitq (Robins val 2026-12-09).
 # Binärerna ligger utanför repot: %LOCALAPPDATA%\Tvillingen\llama.cpp\<bygge> (officiella ggml-org/llama.cpp, CUDA 13.5)
-# och %LOCALAPPDATA%\Tvillingen\fitq (TensorFold 1.3.10 + Morrowmakes FITQ-patchar, byggt för Windows).
+# och %LOCALAPPDATA%\Tvillingen\fitq (TensorFold 1.4.2 + brain/tensorfold/tvillingen.patch, byggt för
+# Windows, i mappen inst-1.4.2). $env:TWIN_FITQ_INST = 'inst' ger den förra motorn (1.3.10).
 param([switch]$Stoppa, [string]$Bygge = 'b13032', [string]$GpuKlass = 'idle',
       [ValidateSet('llama', 'fitq')][string]$Motor = $(if ($env:TWIN_HJARNA -in 'llama', 'fitq') { $env:TWIN_HJARNA } else { 'fitq' }))
 
@@ -45,7 +46,8 @@ if (Test-Hjarnan) {
     Set-GpuKlass; return
 }
 $FITQ = Join-Path $env:LOCALAPPDATA 'Tvillingen\fitq'
-$TF = "$FITQ\inst\native\bin\tensorfold-native.exe"
+$INST = if ($env:TWIN_FITQ_INST) { $env:TWIN_FITQ_INST } else { 'inst-1.4.2' }
+$TF = "$FITQ\$INST\native\bin\tensorfold-native.exe"
 if ($Motor -eq 'llama' -and -not (Test-Path $LLAMA)) { Write-Host "Hittar inte $LLAMA" -ForegroundColor Yellow; return }
 if ($Motor -eq 'fitq' -and -not (Test-Path $TF)) { Write-Host "Hittar inte $TF" -ForegroundColor Yellow; return }
 

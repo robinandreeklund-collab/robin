@@ -12,7 +12,8 @@ import time
 import urllib.request
 
 B = os.environ.get("TWIN_FITQ_DIR", os.path.join(os.environ["LOCALAPPDATA"], "Tvillingen", "fitq"))
-BIN = os.path.join(B, "inst", "native", "bin")
+INST = os.environ.get("TWIN_FITQ_INST") or "inst-1.4.2"  # "inst" = den förra motorn (1.3.10), som i brain/hjarnan.ps1
+BIN = os.path.join(B, INST, "native", "bin")
 PORT = 1234
 CUDA_BIN = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5\bin\x64"
 
@@ -28,7 +29,7 @@ MILJO = {"TENSORFOLD_MEMORY_RESERVE_GIB": "1",
          # kamerans JPEG avkodas med libjpeg-turbo (installerat i %LOCALAPPDATA%\Tvillingen\libjpeg-turbo)
          "TENSORFOLD_LIBTURBOJPEG": os.path.join(os.environ["LOCALAPPDATA"], "Tvillingen", "libjpeg-turbo", "bin", "turbojpeg.dll"),
          "CUDA_CACHE_PATH": os.path.join(B, "cache", "nv"), "XDG_CACHE_HOME": os.path.join(B, "cache"),
-         "TENSORFOLD_ROOT": os.path.join(B, "inst", "native")}
+         "TENSORFOLD_ROOT": os.path.join(B, INST, "native")}
 if os.environ.get("TWIN_FORLAS") == "1":  # läget före </bakgrund sparas (brain/robin_brain/forlas.py), som i hjarnan.ps1
     MILJO["TF_CUT_TEXT"] = "</bakgrund"
 # Bara under starten: med XDG_CACHE_HOME kvar hittar rösten inte VoxCPM2 i HF-cachen
