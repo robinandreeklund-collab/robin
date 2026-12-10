@@ -136,6 +136,8 @@ with the largest remaining waits first. The gains are estimates until they have 
 
 Speed is not everything. These also need fixing:
 
+- The process shared by the ears, voice and face has frozen twice: once with the brain inside it, and once during a normal
+  start. The cause is not known yet. A restart fixes it.
 - The twin can pick up an old conversation as if it were still going on, and answer something you never asked.
 - Short or unclear words, and some names, are misheard.
 - The greeting at the start plays without lip movement.
