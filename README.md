@@ -217,8 +217,7 @@ Stop the twin before changing a switch, because the start script leaves running 
 
 ## Finding your way around
 
-The code comments and most other documents are in Swedish. [HANDOVER.md](HANDOVER.md) holds the history, the requirements and
-the working rules.
+The code comments and most other documents are in Swedish.
 
 | Folder | Contents |
 |---|---|
