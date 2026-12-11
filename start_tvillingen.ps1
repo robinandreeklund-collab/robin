@@ -36,11 +36,16 @@ $uppFil = Join-Path $ROT 'twin\private\uppskalning.txt'  # i repot (gitignorerat
 $upp = if (Test-Path $uppFil) { (Get-Content $uppFil -Raw).Trim() } else { 'gammal' }  # standard utan fil: gammal (ULTRA klarar inte hela kedjans krav, 0,59 mot 0,55 s)
 $ANSIKTE = @{ AF_BLOCK = '5'; AF_VSR = $(if ($upp -eq 'gammal') { '0' } else { 'ULTRA' }) }
 if ($env:TWIN_ANSIKTE_GAMMALT -eq '1') { $ANSIKTE = @{ AF_BLOCK = '10'; AF_VSR = '0' } }
-foreach ($k in $ANSIKTE.Keys) { if (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item "Env:$k" $ANSIKTE[$k] } }
+# Det skriptet själv satte vid förra starten i samma terminal räknas inte som "redan satt": annars fastnade t.ex.
+# AF_VSR=ULTRA i terminalen och ett byte till gammal i uppskalning.txt gav ändå ULTRA (2026-12-11).
+foreach ($k in ("$env:TWIN_AF_SATT" -split ',')) { if ($k) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
+$afSatt = @()
+foreach ($k in $ANSIKTE.Keys) { if (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item "Env:$k" $ANSIKTE[$k]; $afSatt += $k } }
 if ($env:AF_VSR -and $env:AF_VSR -ne '0') {  # med ULTRA används varken fotots detaljer eller Real-ESRGAN: ladda dem inte
     foreach ($k in @{ AF_UPPSKALA = '0'; AF_DETALJ = '0'; AF_STORLEK = '1280' }.GetEnumerator()) {
-        if (-not [Environment]::GetEnvironmentVariable($k.Key)) { Set-Item "Env:$($k.Key)" $k.Value } }
+        if (-not [Environment]::GetEnvironmentVariable($k.Key)) { Set-Item "Env:$($k.Key)" $k.Value; $afSatt += $k.Key } }
 }
+$env:TWIN_AF_SATT = $afSatt -join ','
 
 # Namn och ord som taltolken ska känna igen (privat, gitignorerad)
 $tolkOrd = Join-Path $ROT 'brain\data\tolk_ord.txt'
