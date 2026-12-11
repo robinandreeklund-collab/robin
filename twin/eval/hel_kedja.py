@@ -5,11 +5,27 @@ i förväg, röst och ansikte körs samtidigt, som i verkligheten.
 Krävs före varje merge till main som rör appen, hjärnan, rösten, ansiktet eller taltolken (CLAUDE.md):
     $env:TWIN_TORRPROV = '1'   (i terminalen där appen startas, sedan start_tvillingen.ps1)
     LEV=1 PYTHONUTF8=1 brain/.venv/Scripts/python.exe twin/eval/hel_kedja.py <namn> 26
-Resultatet jämförs med twin/eval/hel_referens.json. Inspelningarna (twin/voice/samtal) finns bara lokalt.
+Kör tre gånger (olika namn) och jämför medianen av de tre körningarna med twin/eval/hel_referens.json:
+    brain/.venv/Scripts/python.exe twin/eval/hel_kedja.py --jamfor <namn1> <namn2> <namn3>
+En enda körning räcker inte: samma inställning gav 0,504, 0,594 och 0,551 s i medianen 2026-12-11.
+Inspelningarna (twin/voice/samtal) finns bara lokalt.
 Spara en ny referens med HEL_SPARA_REFERENS=1 när en förbättring är verifierad."""
 import base64,glob,http.client,json,random,sys,time,uuid,wave
 from pathlib import Path
 import numpy as np
+import os
+ROT=Path(__file__).resolve().parents[1]  # twin/
+REF=Path(__file__).with_name("hel_referens.json")
+def _p(namn):  # p50 och p75 för "hörs" i en sparad körning, räknat som nedan
+    ut=[json.loads(r) for r in (ROT/"private"/"turslut_sv"/f"hel_{namn}.jsonl").read_text(encoding="utf-8").splitlines() if r.strip()]
+    y=sorted(x for d in ut if d.get("av") and d["ljud"]>=d["slut"]-.05 and (x:=d.get("hors")) is not None)
+    return y[len(y)//2],y[int(len(y)*.75)]
+if len(sys.argv)>2 and sys.argv[1]=="--jamfor":  # medianen av flera körningar mot referensen (regeln i CLAUDE.md)
+    P=[_p(n) for n in sys.argv[2:]]; r=json.loads(REF.read_text(encoding="utf-8"))
+    for n,(a,b) in zip(sys.argv[2:],P): print(f"  {n}: p50 {a:.3f} p75 {b:.3f}")
+    m50=float(np.median([a for a,_ in P])); m75=float(np.median([b for _,b in P])); ok=m50-r["p50"]<=.03 and m75-r["p75"]<=.03
+    print(f"  median av {len(P)} körningar mot {r['namn']} ({r['datum']}): p50 {m50:.3f} ({m50-r['p50']:+.3f}), p75 {m75:.3f} ({m75-r['p75']:+.3f}) -> {'GODKÄND' if ok else 'SÄMRE, ingen merge förrän orsaken är hittad'}")
+    sys.exit(0 if ok else 1)
 namn,N=sys.argv[1],int(sys.argv[2]); KORT=len(sys.argv)>4; EXTRA=sys.argv[3] if len(sys.argv)>3 else ""
 ROT=Path(__file__).resolve().parents[1]  # twin/
 def las(f):
