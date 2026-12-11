@@ -16,12 +16,21 @@ import numpy as np
 import os
 ROT=Path(__file__).resolve().parents[1]  # twin/
 REF=Path(__file__).with_name("hel_referens.json")
-def _p(namn):  # p50 och p75 för "hörs" i en sparad körning, räknat som nedan
+def _hors(namn):  # replik -> "hörs" i en sparad körning, bara hela turer (som nedan)
     ut=[json.loads(r) for r in (ROT/"private"/"turslut_sv"/f"hel_{namn}.jsonl").read_text(encoding="utf-8").splitlines() if r.strip()]
-    y=sorted(x for d in ut if d.get("av") and d["ljud"]>=d["slut"]-.05 and (x:=d.get("hors")) is not None)
+    return {d["text"]:x for d in ut if d.get("av") and d["ljud"]>=d["slut"]-.05 and (x:=d.get("hors")) is not None}
+def _p(namn,bara=None):  # p50 och p75; bara = repliker som ska räknas (samma som i referensen)
+    h=_hors(namn); y=sorted(v for t,v in h.items() if bara is None or t in bara)
     return y[len(y)//2],y[int(len(y)*.75)]
 if len(sys.argv)>2 and sys.argv[1]=="--jamfor":  # medianen av flera körningar mot referensen (regeln i CLAUDE.md)
-    P=[_p(n) for n in sys.argv[2:]]; r=json.loads(REF.read_text(encoding="utf-8"))
+    r=json.loads(REF.read_text(encoding="utf-8"))
+    # Samma repliker som i referensens körning: en replik som bara kom med i den ena (t.ex. "Hallå!", 0,9 s, som
+    # avbröts i referensen O1) flyttar annars p75 med 0,04 s fast varje replik är lika snabb (2026-12-11).
+    try: bara=set(_hors(r["namn"])); r={**r,**dict(zip(("p50","p75"),_p(r["namn"],bara)))}
+    except FileNotFoundError: bara=None
+    if bara: bara&=set.intersection(*[set(_hors(n)) for n in sys.argv[2:]]); r={**r,**dict(zip(("p50","p75"),_p(r["namn"],bara)))}
+    P=[_p(n,bara) for n in sys.argv[2:]]
+    if bara: print(f"  {len(bara)} repliker som är hela i alla körningar och i referensen")
     for n,(a,b) in zip(sys.argv[2:],P): print(f"  {n}: p50 {a:.3f} p75 {b:.3f}")
     m50=float(np.median([a for a,_ in P])); m75=float(np.median([b for _,b in P])); ok=m50-r["p50"]<=.03 and m75-r["p75"]<=.03
     print(f"  median av {len(P)} körningar mot {r['namn']} ({r['datum']}): p50 {m50:.3f} ({m50-r['p50']:+.3f}), p75 {m75:.3f} ({m75-r['p75']:+.3f}) -> {'GODKÄND' if ok else 'SÄMRE, ingen merge förrän orsaken är hittad'}")
