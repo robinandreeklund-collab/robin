@@ -6,3 +6,12 @@ __pycache__/
 /HANDOVER.md
 /research/
 .venv/
+
+# Röstdemon (twin/satir): ljud, video, röstvikter och mätdata stannar lokalt
+twin/satir/**/*.mp4
+twin/satir/**/*.wav
+twin/satir/**/*.mp3
+twin/satir/**/*.npy
+twin/satir/**/*.safetensors
+twin/satir/**/*.log
+twin/satir/**/*.err

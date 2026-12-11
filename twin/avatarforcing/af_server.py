@@ -171,6 +171,8 @@ class H(BaseHTTPRequestHandler):
             elif final:
                 tail, resume = s.avsluta()
                 frames += tail
+            mel = s.__dict__.pop("mellan_ut", [])  # AF_MELLAN: en mellanbild före varje bild
+            fran["mellan"] = mel if len(mel) == len(frames) else []
             return s, frames, resume, k0
         try:
             s, frames, resume, k0 = gpu_run(job)
@@ -187,7 +189,9 @@ class H(BaseHTTPRequestHandler):
             import torch      # rösten (annars växte servern 4,2 -> 5,4 GB och tryckte ut dem i delat minne: osynkat)
             gpu_run(torch.cuda.empty_cache)
         _tj = time.perf_counter()
-        jpgs = list(_JPEG.map(lambda f: jpg(f, w, qual), frames))  # parallellt: 22 ms -> 3 ms per block
+        mel = fran.get("mellan") or []
+        jpgs = list(_JPEG.map(lambda f: jpg(f, w, qual), frames + mel))  # parallellt: 22 ms -> 3 ms per block
+        jpgs, mjpgs = jpgs[:len(frames)], jpgs[len(frames):]
         if am.TID and jpgs:
             am._TIDER.setdefault("srv:jpeg", []).append((time.perf_counter() - _tj) * 1000)
             am._TIDER.setdefault("srv:allt", []).append((time.perf_counter() - t0) * 1000)
@@ -195,10 +199,12 @@ class H(BaseHTTPRequestHandler):
             print(f"{'lyssna' if lyssna else 'ström'} {sid[:6]}: {len(jpgs)} bilder på {time.perf_counter() - t0:.2f} s",
                   flush=True)
         data = struct.pack("<I", len(jpgs)) + b"".join(struct.pack("<I", len(j)) + j for j in jpgs)
+        # mellanbilderna efter bilderna, i samma form: den som inte läser X-Mellan ser bara de vanliga bildernas del
+        data += b"".join(struct.pack("<I", len(j)) + j for j in mjpgs)
         r = resume if resume is not None else 0
         return self._send(200, data, "application/octet-stream",
                           {"X-State": json.dumps({"c": r}), "X-Resume": str(r), "X-Frames": str(len(jpgs)),
-                           "X-K": str(k0), "X-Lage": s.lage or "", **({"X-K-Fran": str(fran["k"])} if fran["k"] is not None else {}),
+                           "X-K": str(k0), "X-Lage": s.lage or "", **({"X-Mellan": str(len(mjpgs))} if mjpgs else {}), **({"X-K-Fran": str(fran["k"])} if fran["k"] is not None else {}),
                            # serverns egen tid (kö till grafikkortet + ritning + JPEG): appen räknar hoppets kostnad
                            "X-Srv-Ms": f"{(time.perf_counter() - t0) * 1000:.1f}"})
 

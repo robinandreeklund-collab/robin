@@ -39,6 +39,7 @@ sys.path.insert(0, str(WT / "eval"))
 import baslinje as bl  # noqa: E402
 
 UT = bl.UT / "diag_mun"
+BL = ("_bl" + Path(os.environ["AF_BLOCK_LORA"]).stem if os.environ.get("AF_BLOCK_LORA") else "") + ("_eu" + os.environ["AF_EURO_BETA"] if os.environ.get("AF_EURO_BETA") else "") + ("_vsr" + os.environ["AF_VSR"].lower() if os.environ.get("AF_VSR") else "") + ("_u" + os.environ["DIAG_UT"] if os.environ.get("DIAG_UT") else "") + ("" if os.environ.get("AF_BLOCK", "10") == "10" else "_b" + os.environ["AF_BLOCK"]) +      ("_s" + os.environ["AF_SKARV"] if os.environ.get("AF_SKARV") else "")  # filnamn per blocklängd och skarv (Windows skiljer inte a/A)
 BIT = int(float(os.environ.get("DIAG_BIT_S", "0.4")) * 24000)  # bitstorlek in till ansiktet (appen: 0,4 s; rösten: mindre)
 
 
@@ -50,15 +51,35 @@ def pcm_klipp(namn):
                            "-ar", "24000", "-f", "s16le", "-"], capture_output=True, check=True).stdout
 
 
+MELLAN_UT: list = []  # AF_MELLAN=1: mellanbilderna (en före varje talbild), för en video i 50 bilder/s
+
+
+def skriv_50(bilder, mellan, pcm, ut):
+    """Bilder och mellanbilder omväxlande, 50 bilder/s, samma ljud."""
+    import tempfile
+    import cv2
+    td = Path(tempfile.mkdtemp(prefix="mellan_"))
+    k = 0
+    for mb, b in zip(mellan, bilder):
+        for f in (mb, b):
+            cv2.imwrite(str(td / f"{k:06d}.jpg"), f, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            k += 1
+    (td / "a.pcm").write_bytes(pcm)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "50", "-i", str(td / "%06d.jpg"), "-f", "s16le", "-ar", "24000",
+                    "-ac", "1", "-i", str(td / "a.pcm"), "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-shortest", str(ut)], check=True)
+
+
 def rendera(am, m, pcm, hel_feat=False):
     """Som af_server med lev=1: 2 s lyssnande i tystnad, talet i bitar om 0,4 s, final."""
     s = am.Session(m, 0)
-    s.ut_w = 720
+    s.ut_w = int(os.environ.get("DIAG_UT", "720"))  # 1280 för att jämföra uppskalningen
     tyst = b"\0" * bl.BIT * 2
     m._fore = None
     for _ in range(5):
         s.lagg_ljud(tyst, "user")
         s.step(False, lyssna=True)
+    s.__dict__.pop("mellan_ut", None)  # lyssnandet före talet syns inte i videon
     bilder, start = [], None
     for i in range(0, len(pcm), BIT * 2):
         bit = pcm[i:i + BIT * 2]
@@ -80,6 +101,7 @@ def rendera(am, m, pcm, hel_feat=False):
         if fr and m._fore is None:
             m._fore = (i + len(bit)) / 2 / 24000  # ljud in före första talbilden
         bilder += fr
+        MELLAN_UT.extend(s.__dict__.pop("mellan_ut", []))
     return bilder
 
 
@@ -208,8 +230,23 @@ def main():
         t = time.perf_counter()
         torch.manual_seed(25)
         with torch.no_grad():
-            bilder = rendera(am, m, pcm, hel_feat=(v == "B"))
-        mp4 = UT / f"{namn}_{v}.mp4"
+            if os.environ.get("DIAG_PROFIL"):  # var går tiden i rendera (cProfile, de 30 tyngsta)
+                import cProfile
+                import pstats
+                pr = cProfile.Profile()
+                pr.enable()
+                bilder = rendera(am, m, pcm, hel_feat=(v == "B"))
+                pr.disable()
+                pstats.Stats(pr).sort_stats("cumulative").print_stats(30)
+            else:
+                bilder = rendera(am, m, pcm, hel_feat=(v == "B"))
+        print(f"rendera: {time.perf_counter() - t:.1f} s för {len(bilder)} bilder", flush=True)
+        mp4 = UT / f"{namn}_{v}{BL}.mp4"
+        if MELLAN_UT:
+            print(f"mellanbilder: {len(MELLAN_UT)} till {len(bilder)} bilder", flush=True)
+            if len(MELLAN_UT) >= len(bilder):
+                skriv_50(bilder, MELLAN_UT[:len(bilder)], pcm, UT / f"{namn}_{v}{BL}_50fps.mp4")
+            MELLAN_UT.clear()
         bl.skriv_video([cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes() for f in bilder], pcm, mp4)
         st = bl.spar(mp4, lm)
         n = min(len(st["jaw"]), len(sr_["jaw"]))
@@ -223,7 +260,10 @@ def main():
               f"{d['mun_mot_riktig_r']}, mun-ljud r {tt['mun_ljud_r']}, nick {tt['nick_sd']}, läppslut {tt['lapp'].get('lappslut_mbp')}, "
               f"förskjutning {tt['lapp'].get('forskjutning_ms')} ms, ljud före första bild {d['ljud_fore_forsta_bild_s']} s, "
               f"första 2 s r {d['mot_riktig_r_forsta_2s']}, {d['sek']} s", flush=True)
-    (UT / f"{namn}_{varianter}.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+        if am.EURO_FART:
+            q = np.percentile(am.EURO_FART, [50, 90, 99])
+            print(f"huvudets fart i darrfiltrets riktningar (enheter/s): median {q[0]:.3f}, p90 {q[1]:.3f}, p99 {q[2]:.3f}", flush=True)
+    (UT / f"{namn}_{varianter}{BL}.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":

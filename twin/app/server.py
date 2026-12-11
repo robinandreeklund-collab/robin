@@ -2164,9 +2164,18 @@ class Handler(BaseHTTPRequestHandler):
                 ln = struct.unpack_from("<I", data, off)[0]
                 frames.append(base64.b64encode(data[off + 4:off + 4 + ln]).decode())
                 off += 4 + ln
+            for f in frames[:int(r.getheader("X-Mellan") or 0)]:  # ansiktets mellanbilder (AF_MELLAN), en per bild
+                ln = struct.unpack_from("<I", data, off)[0]
+                mellan_av[f] = base64.b64encode(data[off + 4:off + 4 + ln]).decode()
+                off += 4 + ln
             return frames, resume
 
         ansikte_conn = [None]
+        mellan_av: dict[str, str] = {}  # bild -> mellanbilden före den (50 bilder/s i webbläsaren; tom = ingen)
+
+        def mellan(frames):
+            m = [mellan_av.pop(f, "") for f in frames]
+            return {"mellan": m} if any(m) else {}
         rost_humor: dict[str, str] = {}  # fras -> humöret rösten läste den med (känsla per mening)
         hopp_ms: list[float] = []
         k_fran = [None]  # webbläsaren släpper lyssnarbilderna från och med den här: talet fortsätter i bilden som syns
@@ -2264,7 +2273,7 @@ class Handler(BaseHTTPRequestHandler):
                 marks.setdefault("ljud_fore_bild_s", round(sent_audio[0] / 48000, 2))
                 take = min(len(pend), len(frames) * BPF)
                 audio, pend = pend[:take], pend[take:]
-                pkt = {"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames, "k": kk[0],
+                pkt = {"type": "av", "audio": base64.b64encode(audio).decode(), "sr": 24000, "frames": frames, **mellan(frames), "k": kk[0],
                        **({"k_fran": k_fran[0]} if k_fran[0] is not None else {}),
                        **({"text": text_pend} if text_pend else {}),
                        **({"marks": {**marks, **({"spek_r1": spek.roster[0].t0 - spek.t0 + (spek.roster[0].forsta or 9),
@@ -2294,7 +2303,7 @@ class Handler(BaseHTTPRequestHandler):
                 need = len(frames) * BPF
                 audio = pend[:need] + b"\0" * max(0, need - len(pend)) if frames else pend  # tystnad under gesten
                 emit({"type": "av", "audio": base64.b64encode(audio).decode() if audio else "", "sr": 24000,
-                      "frames": frames, "k": kk[0], **({"text": text_pend} if text_pend else {})})
+                      "frames": frames, **mellan(frames), "k": kk[0], **({"text": text_pend} if text_pend else {})})
             emit({"type": "end", "resume": int(resume or 0), **({"lev": True} if lsid else {})})
 
         workers = [threading.Thread(target=voice_worker, daemon=True), threading.Thread(target=face_worker, daemon=True)]

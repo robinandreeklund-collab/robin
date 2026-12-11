@@ -244,7 +244,7 @@
       sources.push(src); src.onended = () => sources.splice(sources.indexOf(src), 1);
     }
     const step = item.blobs.length ? item.dur / item.blobs.length : 0;
-    item.blobs.forEach((blob, k) => frames.push({ t: start + k * step, blob, bmp: null, p: null, k: item.k === null ? null : item.k + k }));
+    item.blobs.forEach((blob, k) => frames.push({ t: start + k * step, blob, bmp: null, p: null, k: item.k === null ? null : item.k + (item.koff ? item.koff[k] : k) }));
     tNext = start + item.dur;
     if (item.buf) talTill = tNext;
     if (item.buf && ljudFn) ljudFn(item.buf.getChannelData(0), item.buf.sampleRate, performance.now() + (start - now) * 1000);
@@ -326,11 +326,21 @@
       }
       // Bilderna sparas som JPEG och avkodas strax innan de visas (se loop). Förut avkodades alla direkt: när
       // motorn går snabbare än realtid låg hundratals färdiga 1280-bilder i minnet (flera GB) och det ryckte.
-      const blobs = ev.blobs || ev.frames.map(f => new Blob([b64bytes(f)], { type: 'image/jpeg' }));
+      let blobs = ev.blobs || ev.frames.map(f => new Blob([b64bytes(f)], { type: 'image/jpeg' })), koff = null;
+      // Mellanbilder (AF_MELLAN): en riktig pose före varje bild, 50 bilder/s. De sprids över samma ljud som bilderna,
+      // och bildnumret (k) är det för bilden efter, så att ordningen och starten i tomgången räknas som förut.
+      if (!ev.blobs && ev.mellan && ev.mellan.length === blobs.length) {
+        const ut = []; koff = [];
+        blobs.forEach((b, i) => {
+          if (ev.mellan[i]) { ut.push(new Blob([b64bytes(ev.mellan[i])], { type: 'image/jpeg' })); koff.push(i); }
+          ut.push(b); koff.push(i);
+        });
+        blobs = ut;
+      }
       stat.avkodning_ms += performance.now() - td;
       // analys_lagg.py: när paketet kom (s från frågan), dess ljudlängd och hur mycket som låg köat före det
       stat.ankomst.push([+((td - stat.t0) / 1000).toFixed(3), +dur.toFixed(3), started ? Math.round((tNext - actx.currentTime) * 1000) : null]);
-      const item = { buf, dur, blobs, text: ev.text || null, k: ev.k ?? null, kFran: ev.k_fran ?? null, svar: ev.svar ?? null };
+      const item = { buf, dur, blobs, koff, text: ev.text || null, k: ev.k ?? null, kFran: ev.k_fran ?? null, svar: ev.svar ?? null };
       if (started) schedule(item);
       else { pend.push(item); pendDur += dur; if (pendDur >= BUFFER_S) flush(); }
     });
