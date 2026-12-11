@@ -19,6 +19,20 @@ import time
 
 import numpy as np
 import torch
+
+_FANGST = None
+
+
+def _fangst():
+    """Egen ström att spela in graferna på. Utan den spelar röst, taltolk och ansikte in på PyTorchs gemensamma
+    standardström och får samma arbetsminne i cuBLAS. Körs två grafer samtidigt på var sin ström kan deras
+    multiplikationer dela flaggor i det minnet och vänta på varandra för evigt: processen låste sig så med kortet
+    på 97 % (2026-12-10 och 2026-12-11, se twin/gpu/vakt.py)."""
+    global _FANGST
+    if _FANGST is None:
+        _FANGST = torch.cuda.Stream()
+    return _FANGST
+
 import torch.nn.functional as F
 from scipy.signal import firwin
 from torch import nn
@@ -282,7 +296,7 @@ class _Graf:
                 f()
             torch.cuda.synchronize()
             g = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(g, pool=pool):
+            with torch.cuda.graph(g, pool=pool, stream=_fangst()):
                 f()
         self.g = g
 

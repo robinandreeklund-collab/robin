@@ -43,7 +43,8 @@ def ladda(m, bild_hash: str):
     graf.lappa_modconv()  # fasta faltningsvikter (krävs för bygget, samma resultat)
     kat = HERE / "private" / "trt"
     kat.mkdir(parents=True, exist_ok=True)
-    fil = kat / f"avkodare3_{bild_hash}_trt{tensorrt.__version__}_{torch.cuda.get_device_name().replace(' ', '')}.ep"
+    blk = "" if am.BLOCK == 10 else f"_b{am.BLOCK}"  # motorn har fast blocklängd: 5 och 10 får egna filer
+    fil = kat / f"avkodare3_{bild_hash}{blk}_trt{tensorrt.__version__}_{torch.cuda.get_device_name().replace(' ', '')}.ep"
     lat = m.idle_lat[:, :am.BLOCK].float() if hasattr(m, "idle_lat") else torch.zeros(
         1, am.BLOCK, m.s_r.shape[-1], device="cuda")
     f1 = [f.float().contiguous() for f in m.feats1]
@@ -52,7 +53,11 @@ def ladda(m, bild_hash: str):
         trt = tt.load(str(fil)).module()
         print(f"TensorRT-avkodaren laddad från disk på {time.time() - t0:.1f} s", flush=True)
         return lambda lat10: trt(lat10, *f1)
-    dec = m.G.motion_autoencoder
+    # Bygget görs på en kopia av avkodaren: torch_tensorrt kan lämna vikterna som tensorunderklasser, och då kraschade
+    # den vanliga avkodaren i samma process efteråt (".numpy() is not supported for tensor subclasses", 2026-12-11).
+    import copy
+    dec_orig = m.G.motion_autoencoder
+    dec = m.G.motion_autoencoder = copy.deepcopy(dec_orig)
     dtyp = next(dec.parameters()).dtype
     s_r = m.s_r
     with torch.no_grad():
@@ -67,10 +72,24 @@ def ladda(m, bild_hash: str):
             dec.to(dtyp)
             dec.dec.direction.float()
             m.s_r = s_r
+            m.G.motion_autoencoder = dec_orig
+            del dec
             torch.cuda.empty_cache()
     print(f"TensorRT-avkodaren byggd och sparad på {time.time() - t0:.0f} s", flush=True)
     trt = tt.load(str(fil)).module()
-    return lambda lat10: trt(lat10, *f1)
+    fn = lambda lat10: trt(lat10, *f1)  # noqa: E731
+    # Direkt efter bygget i samma process kan motorns utdata bli en tensorunderklass som inte går att läsa till
+    # processorn (".numpy() is not supported for tensor subclasses", 2026-12-11 med AF_BLOCK=5): då PyTorch-avkodaren
+    # den här gången, och nästa start laddar den sparade motorn från disk (det fungerar).
+    try:
+        with torch.no_grad():
+            o = fn(lat)
+        (o[0] if isinstance(o, (tuple, list)) else o).float().cpu().numpy()
+    except RuntimeError as e:
+        print(f"TensorRT-avkodaren nybyggd men går inte att läsa i den här processen ({e}); PyTorch nu, "
+              "motorn från disk vid nästa start", flush=True)
+        return None
+    return fn
 
 
 def tid(fn, n=30):

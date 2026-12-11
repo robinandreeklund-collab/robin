@@ -39,8 +39,15 @@ if DEV == "cuda" and not torch.cuda.is_available():
     DEV = "cpu"
 
 tok = AutoTokenizer.from_pretrained(MODELL)
+# Ordtabellen (250 002 x 1024, halva modellen) i vanligt minne, bara frågans rader på kortet (minne_latt.py): ~1 GB mindre
+# grafikminne för de två modellerna, samma poäng och vektorer (2026-12-10: 355 testfrågor lika, samma tid). Vikterna i
+# 8 bitar sparar 0,5 GB till men kostar 2-3 ms och ändrar ordningen i några svar: RERANKER_INT8=1.
+from minne_latt import latta
+LATT = DEV == "cuda" and os.environ.get("RERANKER_LATT", "1") == "1"
+INT8 = os.environ.get("RERANKER_INT8") == "1"
 model = AutoModelForSequenceClassification.from_pretrained(
-    MODELL, dtype=torch.float16 if DEV == "cuda" else torch.bfloat16).to(DEV).eval()
+    MODELL, dtype=torch.float16 if DEV == "cuda" else torch.bfloat16)
+model = latta(model, DEV, int8=INT8) if LATT else model.to(DEV).eval()
 LAS = threading.Lock()  # en GPU-körning i taget
 
 # Inbäddningarna (bge-m3, finjusterad) i samma tjänst, med LM Studios/OpenAI:s gränssnitt (POST /v1/embeddings), så att
@@ -48,7 +55,10 @@ LAS = threading.Lock()  # en GPU-körning i taget
 inb = None
 if INB_MODELL:
     from sentence_transformers import SentenceTransformer
-    inb = SentenceTransformer(INB_MODELL, device=DEV, model_kwargs={"torch_dtype": torch.float16 if DEV == "cuda" else torch.bfloat16})
+    inb = SentenceTransformer(INB_MODELL, device="cpu" if LATT else DEV,
+                              model_kwargs={"torch_dtype": torch.float16 if DEV == "cuda" else torch.bfloat16})
+    if LATT:
+        inb = latta(inb, DEV, int8=INT8)
     inb.max_seq_length = 512
 
 
@@ -70,6 +80,10 @@ def poang(fraga: str, texter: list[str]) -> list[float]:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Anslutningen hålls öppen mellan anropen (hjärnan och OpenAI-klienten återanvänder den): en ny anslutning per anrop
+    # kostade 15 ms i Windows (2026-12-10). Alla svar har Content-Length (_svar).
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *a):
         pass
 

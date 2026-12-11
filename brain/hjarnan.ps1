@@ -17,6 +17,7 @@ $LLAMA = Join-Path $env:LOCALAPPDATA "Tvillingen\llama.cpp\$Bygge\llama-server.e
 $MODELLER = Join-Path $env:USERPROFILE '.lmstudio\models\lmstudio-community\Qwen3.5-9B-GGUF'
 $LOGG = Join-Path $env:LOCALAPPDATA 'Tvillingen\loggar'
 New-Item -ItemType Directory -Force $LOGG | Out-Null
+. (Join-Path $PSScriptRoot 'dold_tjanst.ps1')
 
 function Test-Hjarnan { try { (Invoke-RestMethod -TimeoutSec 2 http://127.0.0.1:1234/health).status -eq 'ok' } catch { $false } }
 
@@ -93,8 +94,7 @@ if ($Motor -eq 'fitq') {
              '--temperature', '0.7', '--top-p', '0.95', '--top-k', '20', '--prompt-cache-gib', '6', '--spill-gib', '0', '--vision',
              '--drafter', "$FITQ\modeller\qwen3_5_9b\mtp", '--embedding-residency', 'host')
     Write-Host 'Startar hjärnan (FITQ, TensorFold) ...'
-    Start-Process $TF -ArgumentList $arg -WindowStyle Hidden -RedirectStandardOutput "$LOGG\hjarnan_fitq.log" `
-        -RedirectStandardError "$LOGG\hjarnan_fitq.err.log"
+    Start-DoldTjanst $TF $arg "$LOGG\hjarnan_fitq.log" "$LOGG\hjarnan_fitq.err.log"
     # bara för TensorFold: tjänster som startas senare i samma session får inte ärva cachemapparna (då hittar
     # röstprocessen inte VoxCPM2 i HF-cachen)
     foreach ($k in $miljo.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
@@ -111,8 +111,7 @@ $arg = @('-m', "$MODELLER\Qwen3.5-9B-Q8_0.gguf", '--mmproj', "$MODELLER\mmproj-Q
          '--alias', 'robin-hjarna', '--host', '127.0.0.1', '--port', '1234', '-ngl', '999', '-fa', 'on',
          '-c', '24576', '-np', '2', '--cache-reuse', '256', '--jinja')
 Write-Host 'Startar hjärnan (llama-server) ...'
-Start-Process $LLAMA -ArgumentList $arg -WindowStyle Hidden -RedirectStandardOutput "$LOGG\hjarnan_llama.log" `
-    -RedirectStandardError "$LOGG\hjarnan_llama.err.log"
+Start-DoldTjanst $LLAMA $arg "$LOGG\hjarnan_llama.log" "$LOGG\hjarnan_llama.err.log"
 $slut = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $slut -and -not (Test-Hjarnan)) { Start-Sleep -Milliseconds 700 }
 if (Test-Hjarnan) {

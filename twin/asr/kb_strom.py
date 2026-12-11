@@ -11,9 +11,26 @@ from pathlib import Path
 
 import numpy as np
 import torch
+
+_FANGST = None
+
+
+def _fangst():
+    """Egen ström att spela in graferna på. Utan den spelar röst, taltolk och ansikte in på PyTorchs gemensamma
+    standardström och får samma arbetsminne i cuBLAS. Körs två grafer samtidigt på var sin ström kan deras
+    multiplikationer dela flaggor i det minnet och vänta på varandra för evigt: processen låste sig så med kortet
+    på 97 % (2026-12-10 och 2026-12-11, se twin/gpu/vakt.py)."""
+    global _FANGST
+    if _FANGST is None:
+        _FANGST = torch.cuda.Stream()
+    return _FANGST
+
 import torch.nn.functional as F
 
 N_MEL, N_LJUD = 3000, 480000
+# Kontrollsteget (prompten och förra texten på en gång) som en graf per längd; kortare fylls ut. Utan graf tog det ~25 ms, nästan
+# bara anrop från processorn.
+LANGDER = (8, 16, 32, 64, 96, 128, 160, 192, 256)
 
 
 def mapp() -> Path:
@@ -34,6 +51,7 @@ class KBStrom:
         self.hd, self.T = self.D // self.H, c["max_target_positions"]
         self.dev, self.las = dev, threading.Lock()
         self.tok = Tokenizer.from_file(str(p / "tokenizer.json"))
+        self.tok.model.dropout = None  # filen har kvar träningens slump (0,2): ordlistans namn delades annars upp olika vid varje start
         sd = load_file(str(p / "model.safetensors"), device=dev)
         self.w = {k.removeprefix("model."): v.to(torch.float16) for k, v in sd.items()}
         del sd
@@ -58,6 +76,9 @@ class KBStrom:
         self.xk = torch.zeros(self.L, 1, self.H, 1500, self.hd, dtype=torch.float16, device=dev)
         self.xv = torch.zeros_like(self.xk)
         self.causal = torch.ones(self.T, self.T, dtype=torch.bool, device=dev).tril()
+        self.in_mel = torch.zeros(1, self.mel_n, N_MEL, dtype=torch.float16, device=dev)
+        self.in_id = torch.zeros(1, 1, dtype=torch.long, device=dev)
+        self.in_pos = torch.zeros(1, dtype=torch.long, device=dev)
         self.g_enc = self.g_steg = None
         if grafer:
             self._bygg_grafer()
@@ -121,18 +142,37 @@ class KBStrom:
 
     @torch.no_grad()
     def _bygg_grafer(self):
-        self.in_mel = torch.zeros(1, self.mel_n, N_MEL, dtype=torch.float16, device=self.dev)
-        self.in_id = torch.zeros(1, 1, dtype=torch.long, device=self.dev)
-        self.in_pos = torch.zeros(1, dtype=torch.long, device=self.dev)
         self.g_enc, self.g_steg = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
         for graf, f in ((self.g_enc, lambda: self._koda(self.in_mel)),
                         (self.g_steg, lambda: (self._avkoda(self.in_id, self.in_pos, self.causal[self.in_pos]) + self.sparr))):
             for _ in range(2):
                 f()
             torch.cuda.synchronize()
-            with torch.cuda.graph(graf):
+            with torch.cuda.graph(graf, stream=_fangst()):
                 ut = f()
         self.ut_steg = ut
+        self.g_flera = {}
+        for n in reversed(LANGDER):  # störst först: de mindre ryms i samma minne
+            ids, pos = torch.zeros(1, n, dtype=torch.long, device=self.dev), torch.arange(n, device=self.dev)
+            self._avkoda(ids, pos, self.causal[pos])
+            torch.cuda.synchronize()
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g, pool=self.g_steg.pool(), stream=_fangst()):
+                lg = self._avkoda(ids, pos, self.causal[pos])
+            self.g_flera[n] = (g, ids, pos, lg)
+
+    def _flera(self, bit: list[int], n: int) -> torch.Tensor:
+        """Logits för tokenen i bit på platserna n och framåt. Utfyllnaden hamnar på platser efter dem: den syns inte för dem
+        (masken) och skrivs över innan någon senare token läser där."""
+        L = next((x for x in LANGDER if x >= len(bit) and n + x <= self.T), None) if self.g_enc else None
+        if L is None:
+            pos = torch.arange(n, n + len(bit), device=self.dev)
+            return self._avkoda(torch.tensor([bit], device=self.dev), pos, self.causal[pos])
+        g, ids, pos, lg = self.g_flera[L]
+        ids.copy_(torch.tensor([bit + [self.eot] * (L - len(bit))]))
+        torch.arange(n, n + L, out=pos)
+        g.replay()
+        return lg[: len(bit)]
 
     NAMN_TILLAGG = 3.0
 
@@ -165,9 +205,7 @@ class KBStrom:
                 if kand or len(nasta) > 1:  # flera på en gång: prompten och/eller ett utkast att kontrollera
                     kand = kand[: self.T - n - len(nasta) - 1]
                     bit = nasta + kand
-                    pos = torch.arange(n, n + len(bit), device=self.dev)
-                    lg = self._avkoda(torch.tensor([bit], device=self.dev), pos, self.causal[pos])[len(nasta) - 1:]
-                    lg = lg + self.sparr
+                    lg = self._flera(bit, n)[len(nasta) - 1:] + self.sparr
                     if not ut:
                         lg[0] += self.sparr0
                     for r in range(len(lg)):
