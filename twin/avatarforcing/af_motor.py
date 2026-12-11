@@ -144,6 +144,10 @@ JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
 STAB_G = 1.0             # stabiliseringens utjämning per bild: 1 = ingen (den måste följa huvudet direkt)
 SKARV = int(os.environ.get("AF_SKARV", "5"))              # bilder som ett hopp vid blockskarven tonas bort över
+# AF_MELLAN=1: en mellanbild före varje bild (50 bilder/s). Mellanbildens rörelse är medel av grannarnas latenter
+# (efter justering och darrfilter) och ritas av samma avkodare: en riktig pose, inte en övertoning i pixlar.
+# Session.mellan_ut får mellanbilderna parallellt med bilderna (samma antal), så allt som räknar tid i bilder är orört.
+MELLAN = os.environ.get("AF_MELLAN", "0") == "1"
 # AF_VSR=<kvalitet> (t.ex. HIGH, ULTRA): modellens 512-bild förstoras av NVIDIA:s videouppskalning (nvidia-vfx,
 # Tensor-kärnor) i stället för fotots detaljer och Real-ESRGAN. Tom = av. Grafer stängs av för den vägen.
 VSR = "" if os.environ.get("AF_VSR", "") in ("", "0") else os.environ["AF_VSR"]  # AF_VSR=0 = av
@@ -162,6 +166,12 @@ VSR_LYSS = os.environ.get("AF_VSR_LYSS", "vila")  # vila (standard), alltid, ald
 # stela ansiktspunkters ryck från 0,118 till 0,08 (riktig video 0,075), utan fördröjning i munnen.
 DARR = [4, 13, 15, 16]
 DARR_TAU = float(os.environ.get("AF_DARR_TAU", "2.5"))
+# One Euro-filter i stället för det fasta (AF_EURO_BETA > 0): utjämningen följer farten. Nära stillastående jämnas
+# det hårdare (AF_EURO_MIN Hz; det fasta filtret motsvarar cirka 1,6 Hz), snabba rörelser släpps igenom med mindre
+# fördröjning. BETA är per enhet fart i darrfiltrets riktningar (enheter/s).
+EURO_BETA = float(os.environ.get("AF_EURO_BETA", "0"))
+EURO_MIN = float(os.environ.get("AF_EURO_MIN", "1.0"))
+EURO_FART: list = []  # farten per bild (för att välja BETA; diag_mun skriver ut fördelningen)
 REPRIS_IN, REPRIS_UT = 4, 8  # bilder: in i Robins riktiga rörelse (skratt) och tillbaka till modellens
 # Riktiga nickar (Robin 2026-12-07: "våran modell gör ju ingen nick, utan är mer som någon tic"): när tvillingen
 # lyssnar spelas Robins riktiga lyssnarrörelse (nick_data.py: stycken om 2-5 s ur lyssna_nicka-tagningarna, med nickar,
@@ -926,6 +936,7 @@ class Motor:
         tillstånd för en ström (efter justera: dess vinkelkorrigering per bild lade själv till darr, 0,08 -> 0,10).
         fri: 0..1 per bild, hur mycket av bilden som är Robins riktiga rörelse (repris) och lämnas orörd."""
         _t = _tid(None)
+        self._sista_mellan = None
         self._lugn_fri = lugn_fri
         self._stab_lf = lugn_fri  # stabil_M: lyssnarstyckenas skalrättning (LYSS_SKALA)
         lat10 = self.justera(lat10, gest, tyst, fri)
@@ -938,6 +949,15 @@ class Motor:
         side = x1 - x0
         if HEL:
             S = HEL_STORLEK if not ut or ut >= HEL_STORLEK else max(256, int(ut) // 2 * 2)
+            self._sista_mellan = None
+            if MELLAN and filt is not None:
+                fore = filt.get("mellan_fore")
+                fore = lat10[:, :1] if fore is None else fore.to(lat10.dtype)
+                mid = 0.5 * (torch.cat([fore, lat10[:, :-1]], 1) + lat10)  # mitt emellan förra bilden och denna
+                filt["mellan_fore"] = lat10[:, -1:].detach()
+                ema = getattr(self, "_stab_ema", None)
+                self._sista_mellan = self._decode_hel(mid, side, S)
+                self._stab_ema = ema  # stabiliseringens tillstånd följer bara de riktiga bilderna
             return self._decode_hel(lat10, side, S)
         if DETALJ > 0:  # finstrukturen från källfotot (se _detaljer)
             img, flow = self._dec_flode(lat10)
@@ -1117,6 +1137,19 @@ class Motor:
             a = lat10[0].float() @ Q                     # (n, 20)
             ad = a[:, DARR]
             ut = torch.empty_like(ad)
+            if EURO_BETA > 0:
+                s_, ds = (ad[0], torch.zeros_like(ad[0])) if st is None else st
+                fps, tp = 25.0, 2 * math.pi
+                ad_ = 1.0 / (1.0 + fps / (tp * 1.0))  # fartens eget filter, 1 Hz
+                for i in range(len(ad)):
+                    ds = ds + ad_ * ((ad[i] - s_) * fps - ds)
+                    EURO_FART.append(float(ds.abs().mean()))
+                    fc = EURO_MIN + EURO_BETA * ds.abs()
+                    al = 1.0 / (1.0 + fps / (tp * fc))
+                    s_ = s_ + al * (ad[i] - s_)
+                    ut[i] = s_
+                d = (ut - ad) @ Q[:, DARR].T
+                return lat10 + d[None].to(lat10.dtype), (s_, ds)
             s_ = ad[0] if st is None else st
             for i in range(len(ad)):
                 s_ = s_ + g * (ad[i] - s_)
@@ -1526,6 +1559,8 @@ class Session:
                 _tid(_t, "avkoda", slut=True)
             take = BLOCK if (not final or hel) else min(BLOCK, n_tot - self.k)
             out += frames[:take]
+            if MELLAN:
+                self.mellan_ut = getattr(self, "mellan_ut", []) + list((m._sista_mellan or frames)[:take])
             self.last_lat = vis[:, take - 1].to(x.dtype)  # det som visades (avslutningen glider därifrån)
             self.k += BLOCK
             self.pos += BLOCK
@@ -1541,11 +1576,15 @@ class Session:
         idx = [(r + j) % N for j in range(n)]
         w = torch.tensor([0.5 - 0.5 * math.cos(math.pi * (j + 1) / n) for j in range(n)], device="cuda")[None, :, None]
         lat = self.last_lat[:, None] * (1 - w) + m.idle_lat[:, idx] * w
-        out = []
+        out, mel = [], []
         with torch.no_grad(), m._ac():
             for i in range(0, n, BLOCK):
                 blk = lat[:, i:i + BLOCK]
                 if blk.shape[1] < BLOCK:
                     blk = torch.cat([blk, blk[:, -1:].expand(1, BLOCK - blk.shape[1], -1)], 1)
                 out += m.decode(blk, self._gest(self.k + i), np.ones(BLOCK), self._filt, ut=getattr(self, "ut_w", None))
+                if MELLAN:
+                    mel += list(m._sista_mellan or [])
+        if MELLAN:
+            self.mellan_ut = getattr(self, "mellan_ut", []) + mel[:n]
         return out[:n], (r + n) % N
