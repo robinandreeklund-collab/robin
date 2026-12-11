@@ -46,6 +46,21 @@ import torch.nn.functional as F  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 
 import inference as af  # noqa: E402
+
+if os.environ.get("AF_BLOCK", "10") != "10":  # originalets KV-uppdatering flyttar alltid 10 rader: skrivs om för valfri blocklängd (rör inte 10)
+    from models.avatarforcing import flow_transformer as _ft  # noqa: E402
+
+    def _kv_upd(kv_cache, k_new, v_new):
+        n = k_new.shape[2] - 2  # nya rader: som originalet tas alla utom de 2 sista
+        if n + 2 >= kv_cache["k"].shape[2]:
+            c = kv_cache["k"].shape[2]
+            kv_cache["k"][:] = k_new[:, :, -c - 2:-2]
+            kv_cache["v"][:] = v_new[:, :, -c - 2:-2]
+            return
+        for x, new in ((kv_cache["k"], k_new), (kv_cache["v"], v_new)):
+            x[:, :, :-n] = x[:, :, n:].clone()
+            x[:, :, -n:] = new[:, :, :-2]
+    _ft.Attention.update_kv_cache = staticmethod(_kv_upd)
 import sr  # noqa: E402
 import lora  # noqa: E402
 import graf  # noqa: E402
@@ -72,7 +87,7 @@ os.chdir(_cwd)
 FPS = 25
 SR = 16000
 HOP = SR // FPS          # 640 prov per bild
-BLOCK = 10               # bilder per block
+BLOCK = int(os.environ.get("AF_BLOCK", "10"))  # bilder per block (modellen är tränad på 10; 5 provas, README "What is next" 3)
 CLIP = 50                # första blocket / kontextlängd
 CTX_F = int(os.environ.get("AF_CTX_F", "38"))              # bildrutor bakåt i ljudfönstret
 LA_F = int(os.environ.get("AF_LA_F", "5"))                # bildrutor framåt (framförhållning)
@@ -129,6 +144,18 @@ JAMN = 0.0               # utjämning av huvudvinklarna: av (provat 0,7 med STAB
 JAMN_G = 0.45            # medlets snabbhet per bild (lägre = jämnare men trögare)
 STAB_G = 1.0             # stabiliseringens utjämning per bild: 1 = ingen (den måste följa huvudet direkt)
 SKARV = int(os.environ.get("AF_SKARV", "5"))              # bilder som ett hopp vid blockskarven tonas bort över
+# AF_VSR=<kvalitet> (t.ex. HIGH, ULTRA): modellens 512-bild förstoras av NVIDIA:s videouppskalning (nvidia-vfx,
+# Tensor-kärnor) i stället för fotots detaljer och Real-ESRGAN. Tom = av. Grafer stängs av för den vägen.
+VSR = "" if os.environ.get("AF_VSR", "") in ("", "0") else os.environ["AF_VSR"]  # AF_VSR=0 = av
+# Lyssnarbilderna med ULTRA tog kortet från hjärnan när en tur började (2026-12-11, hel_kedja: "hörs" p50 0,613 mot
+# 0,504 utan ULTRA; kortet 53 % upptaget medan tvillingen bara lyssnade). Därför vilar ULTRA för lyssnarbilderna från
+# att användaren tystnat (VSR_TYST_S tyst efter tal inom VSR_FONSTER_S) tills hen pratar igen eller talet börjar; de
+# bilderna ritas då som utan VSR (i grafen) och släpps ändå oftast när talet börjar (k_fran). Talbilderna har alltid VSR.
+VSR_TYST_S = float(os.environ.get("AF_VSR_TYST_S", "0.25"))
+VSR_FONSTER_S = float(os.environ.get("AF_VSR_FONSTER_S", "4"))
+VSR_LYSS = os.environ.get("AF_VSR_LYSS", "vila")  # vila (standard), alltid, aldrig: ULTRA på lyssnarbilderna
+# SKARV får vara längre än ett block: det som återstår av rättelsen räknas då med i nästa skarvs hopp (rättelsen
+# utgår alltid från det som visats). Med 5 bilder per block räcker 5 inte för att tona bort hoppet mjukt.
 # Darrfilter: modellen darrar i sidled i tre-fyra alfa-riktningar (yaw-kopplade 4, 15, 16 och inre brynen 13):
 # 1,5-2,6x så ryckigt och 1,6-3,5x så snabbt som Robins riktiga video i samma kodning, medan mun, ögon och nickar
 # låg på riktig nivå (analysera_ryck.py riktningar). Ett kausalt lågpass (en pol, DARR_TAU bilder) på just dem tog
@@ -215,7 +242,7 @@ class Motor:
         os.chdir(REPO)
         opt = OmegaConf.merge(OmegaConf.load("configs/inference.yaml"), OmegaConf.create({
             "mae_ckpt_path": "pretrained_dir/motion_autoencoder.pth", "ckpt_path": "pretrained_dir/flow_transformer.pth",
-            "result_dir": str(PRIV), "rank": 0, "ngpus": 1}))
+            "result_dir": str(PRIV), "rank": 0, "ngpus": 1, "num_frames_per_block": BLOCK}))
         af.opt = opt
         agent = af.InferenceAgent(opt)
         os.chdir(_cwd)
@@ -261,6 +288,21 @@ class Motor:
             elev.ladda(self.G.flow_transformer, ck["dl"])
             self.elev_steg = [float(t) for t in ck["steg"]]
             print(f"elev: {Path(ef).name}, {len(self.elev_steg)} steg {self.elev_steg}", flush=True)
+        # 5-block-eleven (destill5.py): LoRA som gör två halvblock som lärarens hela block. Alltid på med AF_BLOCK=5;
+        # AF_BLOCK_LORA=0 kör modellen utan den (nollprovet), eller en sökväg till en annan fil.
+        bl = os.environ.get("AF_BLOCK_LORA", "1")
+        bf = (str(PRIV / "destill" / f"block{BLOCK}.pt") if bl == "1" else bl) if BLOCK != 10 and bl != "0" else ""
+        if bf and Path(bf).exists():
+            import elev
+            ck = torch.load(bf, map_location="cpu", weights_only=False)
+            elev.lagg_till(self.G.flow_transformer, ck["r"], float(ck["r"]))
+            elev.ladda(self.G.flow_transformer, ck["dl"])
+            if self.elev_steg is None and os.environ.get("AF_BLOCK_LORA_IHOP", "1") == "1":
+                n = elev.sla_ihop(self.G.flow_transformer)  # alltid på: in i vikterna, ingen extra kostnad
+                print(f"5-block-elev: {Path(bf).name}, ihopslagen i {n} lager", flush=True)
+            else:
+                elev.DLinear.PA[0] = True
+                print(f"5-block-elev: {Path(bf).name}", flush=True)
         lora.SKALA[0] = 0.0
         torch.cuda.empty_cache()
         self.nfe, self.a_cfg, self.u_cfg = nfe, a_cfg, u_cfg
@@ -540,6 +582,10 @@ class Motor:
                 # båda dog med "Offset increment outside graph capture" (Meet-tagningen 2026-12-07)
                 s._forsta_tal = not lyssna
                 s.step(False, lyssna=lyssna)
+                if lyssna and VSR and VSR_LYSS != "alltid":  # avkodningens graf för lyssnarbilderna utan ULTRA
+                    s._vsr_tvinga = True
+                    s.lagg_ljud(pcm, "user")
+                    s.step(False, lyssna=True)
         self._varmar = False
         lora.SKALA[0] = 0.0
         print(f"förvärmning (grafer för lyssnande och tal): {time.perf_counter() - t:.1f} s", flush=True)
@@ -806,7 +852,8 @@ class Motor:
             self._stab_ema = st
             sc, tx, ty = Mn[:, 0, 0], Mn[:, 0, 2], Mn[:, 1, 2]
         stt = torch.from_numpy(np.stack([sc, tx, ty]).astype(np.float32)).cuda()
-        if GRAF:
+        vsr = bool(VSR) and getattr(self, "_vsr_nu", True)  # se VSR_TYST_S: lyssnarbilderna kan rita utan
+        if GRAF and not vsr:  # NVIDIA:s uppskalning (AF_VSR) går inte att spela in i en CUDA-graf
             # en graf per utstorlek (mötet 600 px, datorn 1280): bilden ritas direkt i den storlek mottagaren vill ha.
             # Förut alltid 1280 och sedan förminskning på processorn: graf 27, kopia 5 och JPEG 8 ms per block.
             # Grafer spelas bara in under uppvärmningen (forvarm): en inspelning mitt i drift krockar med röstens
@@ -814,22 +861,43 @@ class Motor:
             gd = self.__dict__.setdefault("_hel_grafer", {})
             if S not in gd:
                 if S == HEL_STORLEK or getattr(self, "_varmar", False):  # (1280 spelas in redan när tomgången ritas)
-                    gd[S] = graf.Inspelad(lambda l, s3, S=S: self._hel_gpu(l, s3, side, S), pool=self._graf_pool)
+                    gd[S] = graf.Inspelad(lambda l, s3, S=S: self._hel_gpu(l, s3, side, S, vsr=False), pool=self._graf_pool)
                 else:
                     S = HEL_STORLEK
             _t = _tid(_t, "avk:stabil")
             arr = gd[S](lat10.float(), stt)
             _t = _tid(_t, "avk:graf")
         else:
-            arr = self._hel_gpu(lat10, stt, side, S)
+            arr = self._hel_gpu(lat10, stt, side, S, vsr=vsr)
         ut = list(arr.cpu().numpy())
         _tid(_t, "avk:kopia")
         return ut
 
-    def _hel_gpu(self, lat10: torch.Tensor, stt: torch.Tensor, side: int, S: int = HEL_STORLEK) -> torch.Tensor:
+    def _vsr(self, img: torch.Tensor, ut: int) -> torch.Tensor:
+        """(n,3,512,512) i [-1,1] -> (n,3,ut,ut) i [-1,1] med NVIDIA:s videouppskalning, en bild i taget i ordning."""
+        import nvvfx
+        d = self.__dict__.setdefault("_vsr_eff", {})
+        if ut not in d:
+            e = nvvfx.VideoSuperRes(quality=getattr(nvvfx.VideoSuperRes.QualityLevel, VSR))
+            e.output_width = e.output_height = ut
+            e.load()
+            d[ut] = e
+        ut_b = []
+        with torch.autocast("cuda", enabled=False):
+            for x in img.float():
+                r = d[ut].run(((x + 1) * 0.5).clamp(0, 1).contiguous())
+                ut_b.append(torch.from_dlpack(r.image).clone())
+        return torch.stack(ut_b) * 2 - 1
+
+    def _hel_gpu(self, lat10: torch.Tensor, stt: torch.Tensor, side: int, S: int = HEL_STORLEK,
+                 vsr: bool | None = None) -> torch.Tensor:
         """lat10 (1,10,D), stt (3,10): skala, dx, dy (stabiliseringen i rutans pixlar) -> (10, S, S, 3) uint8 BGR."""
         work = min(side, int(round(S / (1 - 2 * HEL_INSET))))
-        if DETALJ > 0:
+        if (bool(VSR) if vsr is None else vsr):
+            img = self._vsr(self.G.decode_block(lat10, self.s_r, self.feats10, lat10.shape[1], 1), min(work, 2048))
+            if img.shape[-1] != work:
+                img = F.interpolate(img, size=(work, work), mode="bilinear", align_corners=False)
+        elif DETALJ > 0:
             img, flow = self._trt(lat10.float()) if self._trt is not None else self._dec_flode(lat10)
             img = self._detaljer(img, flow, work)
         else:
@@ -1180,7 +1248,7 @@ class Session:
             fart = 0.5 * ((p[:, -1] - p[:, -2]) + (v[:, 1] - v[:, 0]))
             hopp = v[:, 0] - (p[:, -1] + fart)
             w = torch.tensor([0.5 + 0.5 * math.cos(math.pi * j / SKARV) for j in range(SKARV)] +
-                             [0.0] * (v.shape[1] - SKARV), device=v.device)
+                             [0.0] * max(0, v.shape[1] - SKARV), device=v.device)[:v.shape[1]]
             v = v - w[None, :, None] * hopp[:, None, :]
         self._visad = v[:, -2:].detach()
         if self.lage == "lyssna":  # de senaste visade bilderna, för talet som börjar mitt i kön (till_tal)
@@ -1329,6 +1397,21 @@ class Session:
     def gest_kvar(self) -> int:
         return max([s0 + len(c) - self.k for s0, c in self.gester] + [0])
 
+    def _vsr_vila(self) -> bool:
+        """True när lyssnarbilderna ska ritas utan ULTRA (se VSR_TYST_S): användaren har tystnat efter tal nyss."""
+        if not VSR or VSR_LYSS == "alltid":
+            return False
+        if VSR_LYSS == "aldrig" or getattr(self, "_vsr_tvinga", False):
+            return True
+        u = self.user[-int(VSR_FONSTER_S * SR):]
+        if len(u) < int(VSR_TYST_S * SR):
+            return False
+        n = int(0.05 * SR)  # 50 ms-bitar
+        r = np.sqrt((u[:len(u) // n * n].reshape(-1, n) ** 2).mean(1))
+        tal = r > 0.01
+        sist = int(VSR_TYST_S / 0.05)
+        return bool(tal[:-sist].any() and not tal[-sist:].any())
+
     def lagg_ljud(self, pcm24: bytes, vem: str = "avatar"):
         from scipy.signal import resample_poly
         if not pcm24:
@@ -1436,6 +1519,7 @@ class Session:
                 _t = _tid(_t, "drift+skarv")
                 fri_s = None if lyssna else getattr(self, "_fri", None)  # skrattet: stabiliseras helt (REPRIS_STABIL)
                 fri = fri_s if self._fri_l is None else (self._fri_l if fri_s is None else np.maximum(fri_s, self._fri_l))
+                m._vsr_nu = not (lyssna and self._vsr_vila())
                 frames = m.decode(vis, self._gest(self.k), np.ones(BLOCK) if lyssna else self._tyst(self.k), self._filt,
                                   ut=getattr(self, "ut_w", None), fri=fri, stab_fri=fri if LYSS_STABIL else fri_s,
                                   lugn_fri=self._fri_l)

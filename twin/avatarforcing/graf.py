@@ -16,6 +16,20 @@ Det som gör det möjligt:
 """
 import torch
 
+_FANGST = None
+
+
+def _fangst():
+    """Egen ström att spela in graferna på. Utan den spelar röst, taltolk och ansikte in på PyTorchs gemensamma
+    standardström och får samma arbetsminne i cuBLAS. Körs två grafer samtidigt på var sin ström kan deras
+    multiplikationer dela flaggor i det minnet och vänta på varandra för evigt: processen låste sig så med kortet
+    på 97 % (2026-12-10 och 2026-12-11, se twin/gpu/vakt.py)."""
+    global _FANGST
+    if _FANGST is None:
+        _FANGST = torch.cuda.Stream()
+    return _FANGST
+
+
 import lora
 
 FT = None  # flow_transformer-modulen (sätts av installera)
@@ -230,7 +244,7 @@ class Brus:
                 d["v"].copy_(v)
             self.noise.copy_(nz)
             self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self.graph, pool=self.pool), \
+            with torch.cuda.graph(self.graph, pool=self.pool, stream=_fangst()), \
                     torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
                 self.out = self._kropp()
         finally:
@@ -331,7 +345,7 @@ class BrusElev:
             d["v"].copy_(v)
         self.noise.copy_(nz)
         self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph, pool=self.pool), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        with torch.cuda.graph(self.graph, pool=self.pool, stream=_fangst()), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             self.out = self._kropp()
 
 
@@ -352,7 +366,7 @@ class Inspelad:
                     self.fn(*self.ins)
             torch.cuda.current_stream().wait_stream(st)
             self.g = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self.g, pool=self.pool), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            with torch.cuda.graph(self.g, pool=self.pool, stream=_fangst()), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
                 self.out = self.fn(*self.ins)
         else:
             for d, s in zip(self.ins, args):

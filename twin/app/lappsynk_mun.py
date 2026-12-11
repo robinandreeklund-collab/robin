@@ -9,7 +9,10 @@ import numpy as np
 import torch
 
 mp4, ut = sys.argv[1], sys.argv[2]
+if torch.cuda.is_available():  # tak på 3 GB: utan det växte ansiktsletaren till 16 GB och trängde undan tvillingen (2026-12-11)
+    torch.cuda.set_per_process_memory_fraction(3 * 2**30 / torch.cuda.get_device_properties(0).total_memory)
 fa = face_alignment.FaceAlignment(face_alignment.LandmarksType.TWO_D, device="cuda" if torch.cuda.is_available() else "cpu")
+torch.backends.cudnn.benchmark = False  # face_alignment slår på det, och då provar cuDNN stora arbetsminnen för varje ny bildstorlek
 cap = cv2.VideoCapture(mp4)
 vals, box, i = [], None, 0
 while True:

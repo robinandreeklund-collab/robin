@@ -10,6 +10,8 @@ Kräver att twin/private/ har model.json + photo.jpg (+ teeth.png), byggda med t
 - Svaret strömmas: varje mening blir ljud så fort den är klar, så tvillingen börjar prata direkt.
 """
 import http.client
+import lokal_anslutning  # varje nytt anrop till tjänsterna på 127.0.0.1 kostade en klocktick (15 ms) i Windows
+lokal_anslutning.installera()
 import json
 import os
 import re
@@ -115,6 +117,7 @@ class Ears:
         path = snapshot_download("KBLab/kb-whisper-large", allow_patterns=[
             "model.bin", "config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"])
         self.model = WhisperModel(path, device="cuda", compute_type="int8_float16")  # halva minnet; kortet delas med Qwen
+        self.model.hf_tokenizer.model.dropout = None  # KB-Whispers fil har kvar träningens slump: ordlistan delades upp olika varje gång
 
     def warm(self):
         if STROM and self.strom_finns():  # den strömmande taltolken sköter svenskan: ingen andra KB-Whisper på kortet

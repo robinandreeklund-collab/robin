@@ -114,7 +114,7 @@ Three decisions shape the design:
 | Brain | Qwen 3.5 9B, 5 bits per weight (FITQ), in TensorFold 1.4.2 with our changes | 1234 | [brain/tensorfold](brain/tensorfold) |
 | Memory search | bge-m3 and a reranker | 8799 | [reranker_server.py](brain/reranker_server.py) |
 | Voice | VoxCPM2 with a LoRA trained on Robin's voice | 8797 | [twin/voice](twin/voice) |
-| Face | Avatar Forcing with CUDA graphs and TensorRT | 8794 | [twin/avatarforcing](twin/avatarforcing) |
+| Face | Avatar Forcing, five frames per block, with CUDA graphs and TensorRT; upscaled by Real-ESRGAN or NVIDIA's ULTRA | 8794 | [twin/avatarforcing](twin/avatarforcing) |
 | Shared GPU process and its watchdog | PyTorch, one CUDA stream per part | – | [twin/gpu](twin/gpu) |
 | Face and speaker recognition | local, on the processor | 8792 | [twin/voice](twin/voice) |
 | Home control | Home Assistant in WSL | 8123 | [hemmet.py](brain/robin_brain/hemmet.py) |
@@ -151,7 +151,7 @@ together.
 | **Brain: head start** | Reads the background in advance, drafts the answer and drops it within 5 ms if your words change. | Starts 0.09 s *before* your last word instead of 0.59 s after |
 | **Brain: engine** | Our own decoder for short steps, reused calculations and 5-bit weights in [TensorFold](brain/tensorfold). | [16–27% faster than stock TensorFold](#against-stock-tensorfold). 3 GB less memory than 8-bit |
 | **Voice** | The voice prompt is saved instead of recalculated, and each piece of sound runs as ready-made CUDA graphs. | First sound 93 → 38 ms with everything running |
-| **Face** | CUDA graphs, a TensorRT image decoder, and a first block that needs only 0.44 s of sound. | Image decoder 24 → 8.8 ms |
+| **Face** | CUDA graphs, a TensorRT image decoder, and five frames per block instead of ten, with the model retrained for it. | Image decoder 24 → 8.8 ms. The mouth starts 0.4 s earlier |
 | **Playback** | Speech starts in the frame already on screen, instead of after the queued listening frames. | Within two frames of the picture on screen, and no queue to wait for |
 
 ### Against stock TensorFold
@@ -229,16 +229,20 @@ below are estimates until they have been measured.
 |---|---|---|
 | **1. Better turn taking in Swedish** | Short statements wait 0.6 s on purpose, and the twin still cuts in too early in about one reply in eight. A better judge of "finished or just pausing?" would improve both. | Largest for short replies, not estimated |
 | **2. Draw the face in advance** | It takes about 0.16 s from the voice's first sound until you hear it. The first frames could be ready before your turn ends. | About 0.07 s, mostly on replies that are already fast |
-| **3. A face model with shorter blocks** | The face is drawn ten frames at a time. Five would need less sound before it can start, but the model must be retrained. | Not estimated |
+| **3. A sharper face for free** | NVIDIA's ULTRA upscaling gives more detail in hair and skin without the old upscaler's stripes, but it costs 0.09 s, mostly because it keeps the card busy while the twin listens. | 0.09 s, then it can be the default |
 | **4. A richer face** | Training on recordings from an iPhone with [Live Link Face](twin/llf), for more expressions and natural movement. | Realism rather than speed |
 | **5. Less crowding on the graphics card** | The brain drops from 250 to 61 tokens/s while the voice is speaking. | Steadier long answers rather than a faster start |
 | **6. Follow TensorFold** | [A script](brain/tensorfold/bevaka.py) checks for new versions and whether our changes still fit on top. | Depends on what they release |
 
 ### Known problems
 
-- The process shared by the ears, voice and face has frozen twice: once with the brain inside it, and once during a normal
-  start. The cause is not known yet. A [watchdog](twin/gpu/vakt.py) now records exactly where every part stood if it happens
-  again, and a restart fixes it.
+- The process shared by the ears, voice and face froze three times. The likely cause, found on 11 December 2026: all three
+  recorded their CUDA graphs on PyTorch's one shared capture stream, so they shared one cuBLAS workspace, and two graphs
+  replayed at the same time could wait on each other forever. Each part now records on a capture stream of its own. 26
+  replies in a row have run without a freeze since; the [watchdog](twin/gpu/vakt.py) stays in case it comes back.
+- Anything else drawing on the graphics card slows the whole chain. On 11 December 2026, 30 hidden browser windows left
+  behind by a screenshot script halved the brain's writing speed during replies. [The whole-chain test](twin/eval/hel_kedja.py)
+  now warns before measuring if the card is already busy.
 - The twin can pick up an old conversation as if it were still going on, and answer something you never asked.
 - Short or unclear words, and some names, are misheard.
 - If two memories contradict each other, the answer can switch between them.

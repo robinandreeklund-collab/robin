@@ -15,10 +15,12 @@ som tänkte efter mitt i en mening fick den delad ("Men i grund och botten är j
   Crewlos refine.ts.
 """
 import io
+import math
 import os
 import re
 import threading
 import time
+import types
 import wave
 
 import numpy as np
@@ -205,17 +207,75 @@ def refine(spoken: str) -> str:
 
 
 # ---------------- lyssnarsessioner ----------------
+class _Lopande:
+    """Silero för ett ljud som växer. Svarar som SileroVADModel på hela ljudet, men räknar bara de nya fönstren: modellens
+    minne sparas. De två sista fönstren räknas om nästa gång: det sista är utfyllt med nollor, och i det näst sista kan
+    omsamplingens sista prov ändras när mer ljud kommer."""
+    F, K = 512, 64  # fönster och sammanhang (prov i 16 kHz)
+
+    def __init__(self, modell):
+        self.sess, self.n = modell.session, 0
+        self.h = self.c = np.zeros((1, 1, 128), np.float32)
+        self.p = np.zeros(0, np.float32)
+
+    def _fonster(self, a, i, j):
+        x = np.zeros((j - i, self.K + self.F), np.float32)
+        x[:, self.K:] = a[i * self.F:j * self.F].reshape(-1, self.F)
+        if i:
+            x[0, :self.K] = a[i * self.F - self.K:i * self.F]
+        x[1:, :self.K] = x[:-1, -self.K:]
+        return x
+
+    def __call__(self, a):
+        antal = len(a) // self.F
+        if antal - 2 > self.n:
+            p, self.h, self.c = self.sess.run(None, {"input": self._fonster(a, self.n, antal - 2), "h": self.h, "c": self.c})
+            self.p, self.n = np.concatenate([self.p, p]), antal - 2
+        x = self._fonster(a, self.n, antal)
+        x[-1, -self.K:] = 0  # som i faster-whisper, där sista fönstrets slut nollas
+        return np.concatenate([self.p, self.sess.run(None, {"input": x, "h": self.h, "c": self.c})[0]])
+
+
 def _vad():
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
-    opts = VadOptions(threshold=0.5, min_silence_duration_ms=int(PAUS_START_S * 1000), speech_pad_ms=60, min_speech_duration_ms=120)
-    return lambda a: get_speech_timestamps(a, opts)
+    """Röstdetektor för ett yttrande: anropas med hela ljudet hittills, som bara får växa."""
+    from faster_whisper import vad as v
+    opts = v.VadOptions(threshold=0.5, min_silence_duration_ms=int(PAUS_START_S * 1000), speech_pad_ms=60, min_speech_duration_ms=120)
+    lopande = _Lopande(v.get_vad_model())
+    # faster-whispers egen regel för tal och paus, men med den löpande modellen
+    g = v.get_speech_timestamps
+    f = types.FunctionType(g.__code__, {**g.__globals__, "get_vad_model": lambda: lopande}, g.__name__, g.__defaults__, g.__closure__)
+    return lambda a: f(a, opts)
+
+
+class _Omsampling:
+    """resample_poly för ett ljud som växer: samma prov som för hela ljudet, men bara slutet räknas om."""
+
+    def __init__(self, sr: int):
+        g = math.gcd(sr, SR_ASR)
+        self.upp, self.ner = SR_ASR // g, sr // g
+        self.kant = -(-10 * max(self.upp, self.ner) // self.upp) + 1  # filtrets halva längd i inprov
+        self.svans, self.bas = np.zeros(0, np.float32), 0              # inprov från bas (jämnt delbart med ner)
+        self.ut = np.zeros(0, np.float32)
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        if self.upp == self.ner:
+            self.ut = np.concatenate([self.ut, x])
+            return self.ut
+        from scipy.signal import resample_poly
+        self.svans = np.concatenate([self.svans, x])
+        y = resample_poly(self.svans, self.upp, self.ner).astype(np.float32)
+        hoppa = -(-self.kant * self.upp // self.ner) if self.bas else 0  # början saknar ljudet före
+        self.ut = np.concatenate([self.ut[:self.bas // self.ner * self.upp + hoppa], y[hoppa:]])
+        ny = max(0, (len(self.svans) - 2 * self.kant) // self.ner - 1) * self.ner
+        self.svans, self.bas = self.svans[ny:], self.bas + ny
+        return self.ut
 
 
 # TWIN_SNABB=1: kortare turslut på svenska efter hela frågor (hel_fraga). Röstdetektorns tystnad börjar ~95 ms efter att ljudet
-# tystnat, så 96 ms är ~190 ms riktig tystnad. Robins turer (2026-12-10, 177 frågor och 334 pauser mitt i turer från dagar
-# som inte användes när regeln valdes): frågorna klara efter 192 ms i median i st f 320, 9 avbrutna pauser båda sätten.
+# tystnat. Mätt på Robins riktiga repliker utan våra egna uppspelningar (twin/turslut_sv/mat_pauser.py, 2026-12-10): 95 hela
+# frågor klara 96 ms efter talet i median, och Smart Turn ändrade inget beslut där. Den (~30 ms) körs därför inte efter frågor.
 SNABB = os.environ.get("TWIN_SNABB", "0") == "1"
-SNABB_FRAGA = (64, 96)  # hel fråga eller uppmaning: tystnad när Smart Turn hör ett avslut, och annars
+SNABB_FRAGA = 64         # hel fråga eller uppmaning
 SNABB_HALSNING = 600     # bara "Hej!", "Ja.", "Robin?": det kommer nästan alltid mer
 HALSNING = re.compile(r"^\W*((hej|hallå|tja|tjena|hejsan|okej|ok|ja|jo|nej|du|robin|hello|hi)\b\W*)+$", re.I)
 UPPMANING = re.compile(r"^(kan du|förklara|berätta|visa|läs|spela|släck|tänd|sätt på|stäng av|ge mig|hjälp mig)\b", re.I)
@@ -254,20 +314,18 @@ class Session:
         self.final, self.closed = False, False
         self.lock = threading.Lock()
         self.t0 = self.seen = time.time()
-        self.vad = _vad()
+        self.vad, self.omsampla = _vad(), _Omsampling(sr)
         self.marks: dict[str, float] = {}
 
     # ljud in
     def add(self, pcm: bytes, final: bool) -> dict:
-        from scipy.signal import resample_poly
         with self.lock:
             self.seen = time.time()
             if pcm:
                 x = np.frombuffer(pcm, "<i2").copy()
                 self.raw.append(x)
                 self.n_raw += len(x)
-                full = np.concatenate(self.raw).astype(np.float32) / 32768
-                self.a16 = (resample_poly(full, SR_ASR, self.sr).astype(np.float32) if self.sr != SR_ASR else full)
+                self.a16 = self.omsampla(x.astype(np.float32) / 32768)
                 self.speech = self.vad(self.a16)
             self.final = self.final or final
             self._maybe_transcribe()
@@ -444,26 +502,24 @@ class Session:
         # när texten redan ser färdig ut. Hör modellen ett avslut räcker 200 ms tystnad; annars gäller gränserna ovan.
         sprak = getattr(self, "lang", None) or "sv"
         snabb = SNABB and sprak == "sv"
-        if (need < LONG_MS and trailing_ms >= (SNABB_FRAGA[0] if snabb else SMART_MS) and covered and partial.rstrip()[-1:] in ("?", ".", "!")
-                and turslut.finns(sprak)):
-            if getattr(self, "_smart_n", None) != n:  # en gång per ljudbit
-                self._smart_n = n
-                try:
-                    self._smart_p, ms = turslut.sannolikhet(self.a16[:n], sprak)
-                    self.marks["smart_ms"] = ms
-                except Exception as e:  # noqa: BLE001 - utan modellen gäller tystnadsgränserna
-                    print("turslut:", e, flush=True)
-                    self._smart_p = 0.0
+        self._smart_p = -1.0
+        if need < LONG_MS and covered and partial.rstrip()[-1:] in ("?", ".", "!") and turslut.finns(sprak):
+            kort = SMART_MS if partial.rstrip().endswith("?") else (SMART_PUNKT_SV_MS if sprak == "sv" else SMART_PUNKT_MS)
             if snabb and HALSNING.match(partial):
                 need = SNABB_HALSNING
             elif snabb and hel_fraga(partial):
-                need = SNABB_FRAGA[0] if self._smart_p >= SMART_P_SV else SNABB_FRAGA[1]
-            elif self._smart_p >= (SMART_P_SV if sprak == "sv" else SMART_P):
-                need = SMART_MS if partial.rstrip().endswith("?") else (SMART_PUNKT_SV_MS if sprak == "sv" else SMART_PUNKT_MS)
+                need = SNABB_FRAGA
+            elif kort <= trailing_ms < need:  # bara när svaret kan avgöra: före kort är det för tidigt, efter need är det klart
+                try:
+                    self._smart_p, self.marks["smart_ms"] = turslut.sannolikhet(self.a16[:n], sprak)
+                except Exception as e:  # noqa: BLE001 - utan modellen gäller tystnadsgränserna
+                    print("turslut:", e, flush=True)
+                if self._smart_p >= (SMART_P_SV if sprak == "sv" else SMART_P):
+                    need = kort
         if trailing_ms >= need and covered:
             return {**self._done(partial), "tystnad_ms": int(trailing_ms), "asr_ms": getattr(self, "asr_ms", None),
                     "asr_ljud_s": getattr(self, "asr_ljud_s", None),
-                    "smart_p": round(getattr(self, "_smart_p", -1), 2)}
+                    "smart_p": round(self._smart_p, 2)}
         return {**base, "state": "listening", "tystnad_ms": int(trailing_ms), "behover_ms": need, "tackt": covered,
                 "tal_s": round(sum(s["end"] - s["start"] for s in self.speech) / SR_ASR, 2),  # avbrott: hur mycket tal
                 "sprak": getattr(self, "lang", None) or "sv"}

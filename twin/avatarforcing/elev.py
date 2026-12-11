@@ -60,3 +60,22 @@ def ladda(tr: nn.Module, sd: dict):
             a, b = sd[n]
             m.A.weight.data.copy_(a)
             m.B.weight.data.copy_(b)
+
+
+def sla_ihop(tr: nn.Module) -> int:
+    """Lägger in elevens tillägg i de underliggande vikterna (W += scale * B @ A) och tar bort DLinear-lagren, så att
+    en elev som alltid är på (5-block-eleven) inte kostar några extra matrismultiplikationer. Ansiktets egen LoRA
+    (lora.LoRALinear) ligger kvar, eftersom den slås av och på mellan tal och lyssnande."""
+    import torch
+    n = 0
+    with torch.no_grad():
+        for parent in list(tr.modules()):
+            for namn, barn in list(parent.named_children()):
+                if not isinstance(barn, DLinear):
+                    continue
+                lin = barn.base.base if isinstance(barn.base, lora.LoRALinear) else barn.base
+                d = (barn.B.weight.float() @ barn.A.weight.float()) * barn.scale
+                lin.weight.add_(d.to(lin.weight.device, lin.weight.dtype))
+                setattr(parent, namn, barn.base)
+                n += 1
+    return n

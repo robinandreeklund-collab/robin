@@ -6,6 +6,7 @@
 #   .\start_tvillingen.ps1 -Hjarna fitq   Qwen 3.5 9B FITQ 5.0 bpw i TensorFold som hjärna (standard; -Hjarna llama eller $env:TWIN_HJARNA = 'llama' ger Q8_0 i llama.cpp)
 #   .\start_tvillingen.ps1 -Hjarna fitqdll   samma FITQ-hjärna, men som tensorfold.dll i röstens och ansiktets process (låste sig i prov 2026-12-10, använd inte i drift)
 #                                            (twin/gpu/fitq_hjarna.py): en CUDA-kontext, ingen tidsdelning
+#   .\byt_uppskalning.ps1 gammal | ultra     byt ansiktets uppskalning och starta om bara röst och ansikte (valet sparas)
 param([switch]$Status, [switch]$Stoppa,
       [ValidateSet('llama', 'fitq', 'fitqdll')][string]$Hjarna = $(if ($env:TWIN_HJARNA) { $env:TWIN_HJARNA } else { 'fitq' }))
 
@@ -25,6 +26,22 @@ foreach ($k in $SNABBA.Keys) {
     if ($env:TWIN_SNABBA_SVAR -eq '0' -or ($Hjarna -eq 'llama' -and $k -in 'TWIN_FORLAS', 'TWIN_HALL_MS')) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
     elseif (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item "Env:$k" $SNABBA[$k] }
 }
+# Ansiktet (2026-12-11, Robin: "så som standard kör vi 5block och med nvidia upscaling som grund"): 5 bilder per
+# block med den tränade 5-block-eleven (munnen börjar 0,4 s tidigare) och NVIDIA:s uppskalning ULTRA i stället för
+# fotots detaljer och Real-ESRGAN (twin/avatarforcing/README.md). Det som redan är satt i miljön gäller; tillbaka till
+# det gamla: $env:AF_BLOCK = '10'; $env:AF_VSR = '0' före start, eller TWIN_ANSIKTE_GAMMALT=1 för båda.
+# Uppskalningen väljs med byt_uppskalning.ps1 (gammal = Real-ESRGAN och fotots detaljer, ultra = NVIDIA), sparat i
+# twin\private\uppskalning.txt. Robin 2026-12-11: "Vi sparar båda ... jag vill lätt kunna byta till den gamla".
+$uppFil = Join-Path $ROT 'twin\private\uppskalning.txt'  # i repot (gitignorerat): Claude-appens AppData är en egen kopia
+$upp = if (Test-Path $uppFil) { (Get-Content $uppFil -Raw).Trim() } else { 'gammal' }  # standard utan fil: gammal (ULTRA klarar inte hela kedjans krav, 0,59 mot 0,55 s)
+$ANSIKTE = @{ AF_BLOCK = '5'; AF_VSR = $(if ($upp -eq 'gammal') { '0' } else { 'ULTRA' }) }
+if ($env:TWIN_ANSIKTE_GAMMALT -eq '1') { $ANSIKTE = @{ AF_BLOCK = '10'; AF_VSR = '0' } }
+foreach ($k in $ANSIKTE.Keys) { if (-not [Environment]::GetEnvironmentVariable($k)) { Set-Item "Env:$k" $ANSIKTE[$k] } }
+if ($env:AF_VSR -and $env:AF_VSR -ne '0') {  # med ULTRA används varken fotots detaljer eller Real-ESRGAN: ladda dem inte
+    foreach ($k in @{ AF_UPPSKALA = '0'; AF_DETALJ = '0'; AF_STORLEK = '1280' }.GetEnumerator()) {
+        if (-not [Environment]::GetEnvironmentVariable($k.Key)) { Set-Item "Env:$($k.Key)" $k.Value } }
+}
+
 # Namn och ord som taltolken ska känna igen (privat, gitignorerad)
 $tolkOrd = Join-Path $ROT 'brain\data\tolk_ord.txt'
 if (-not $env:TWIN_TOLK_ORD -and (Test-Path $tolkOrd)) { $env:TWIN_TOLK_ORD = (Get-Content $tolkOrd -Raw -Encoding UTF8).Trim() }
@@ -46,6 +63,8 @@ $TJANSTER = @(
        Env = @{ TWIN_FACE_URL = 'http://127.0.0.1:8794'; TWIN_TTS_URL = 'http://127.0.0.1:8797'; TWIN_HOST = '0.0.0.0';
               ROBIN_HJARNAN_SER = '1' }; Match = '(?<![\w])server\.py' }
 )
+
+. (Join-Path $ROT 'brain\dold_tjanst.ps1')
 
 function Test-Port([int]$port) {
     $c = New-Object System.Net.Sockets.TcpClient
@@ -109,8 +128,7 @@ foreach ($t in $TJANSTER) {
     $env:PYTHONIOENCODING = 'utf-8'
     $fil = ($t.Namn -replace '[^\wåäöÅÄÖ]+', '_').Trim('_')
     Write-Host "Startar $($t.Namn) ..."
-    Start-Process $py -WorkingDirectory $t.Mapp -WindowStyle Hidden -ArgumentList $t.Arg `
-        -RedirectStandardOutput "$LOGG\$fil.log" -RedirectStandardError "$LOGG\$fil.err.log"
+    Start-DoldTjanst $py $t.Arg "$LOGG\$fil.log" "$LOGG\$fil.err.log" $t.Mapp
     foreach ($k in $spara.Keys) { [Environment]::SetEnvironmentVariable($k, $spara[$k]) }
     if (-not (Wait-Port $t.Port 420)) { Write-Host "$($t.Namn) svarar inte efter 7 minuter: se $LOGG\$fil.err.log" -ForegroundColor Red }
 }

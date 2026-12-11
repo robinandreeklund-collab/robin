@@ -111,6 +111,34 @@ _MAT_LOCK = threading.Lock()
 
 
 _RERANK_NERE = {"t": 0.0}
+_RERANK_TRAD = threading.local()  # en öppen anslutning per tråd till minnestjänsten (HTTP/1.1)
+
+
+def _rerank_anrop(body: bytes, timeout: float) -> bytes:
+    """POST /rerank på trådens öppna anslutning. Har tjänsten stängt den (omstart) görs ett nytt försök på en ny."""
+    import http.client
+    import urllib.parse
+    u = urllib.parse.urlparse(config.RERANKER_URL)
+    for forsok in (0, 1):
+        c = getattr(_RERANK_TRAD, "c", None)
+        if c is None:
+            c = _RERANK_TRAD.c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+        try:
+            c.timeout = timeout
+            if c.sock is not None:
+                c.sock.settimeout(timeout)
+            c.request("POST", "/rerank", body, {"Content-Type": "application/json"})
+            r = c.getresponse()
+            data = r.read()
+            if r.status != 200:
+                raise OSError(f"minnestjänsten svarade {r.status}")
+            return data
+        except (http.client.HTTPException, OSError) as fel:
+            c.close()
+            _RERANK_TRAD.c = None
+            if forsok or isinstance(fel, TimeoutError):  # tidsgränsen: inget nytt försök (svaret väntar inte två gånger)
+                raise
+    raise OSError("kom aldrig hit")
 INB_MS: dict = {}  # textnyckel -> så lång tid inbäddningen tog (den görs ofta i förväg och ligger sedan i cachen)
 
 
@@ -123,10 +151,7 @@ def rerank(query: str, texter: list[str], timeout: float = 0.4) -> list[float] |
     if not config.RERANKER_URL or not texter or _RERANK_NERE["t"]:
         return None
     try:
-        req = urllib.request.Request(config.RERANKER_URL + "/rerank", headers={"Content-Type": "application/json"},
-                                     data=_json.dumps({"fraga": query, "texter": texter}).encode("utf-8"))
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            p = _json.loads(r.read()).get("poang")
+        p = _json.loads(_rerank_anrop(_json.dumps({"fraga": query, "texter": texter}).encode("utf-8"), timeout)).get("poang")
         return p if isinstance(p, list) and len(p) == len(texter) else None
     except Exception:  # noqa: BLE001 - utan reranker gäller bge-m3-ordningen
         _rerank_nere()
